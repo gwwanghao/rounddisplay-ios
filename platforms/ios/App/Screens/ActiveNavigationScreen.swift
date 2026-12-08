@@ -9,8 +9,9 @@ struct ActiveNavigationScreen: View {
     let present: (MotoSheet) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    /// Mirrors the round display's double-tap: close follow or route overview.
+    @State private var mapOverview = false
 
     var body: some View {
         ScrollView {
@@ -20,7 +21,6 @@ struct ActiveNavigationScreen: View {
                 mirror
                 if model.isDemoActive {
                     demoSpeedPanel
-                    navStyleSwitcher
                 }
                 metrics
                 statusGrid
@@ -43,14 +43,6 @@ struct ActiveNavigationScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button { dismiss() } label: {
-                    Image(systemName: "chevron.down")
-                }
-                .accessibilityLabel("收起导航页面")
-                .accessibilityHint("导航继续运行，并显示悬浮窗")
-                .accessibilityIdentifier("ride-minimize-button")
-            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { present(.maps) } label: {
                     Image(systemName: "map")
@@ -123,13 +115,20 @@ struct ActiveNavigationScreen: View {
 
     private var mirror: some View {
         let side: CGFloat = dynamicTypeSize.isAccessibilitySize ? 200 : 270
-        return RoundFaceView(face: RoundFace.current(for: model))
+        return RoundFaceView(face: RoundFace.current(for: model, overview: mapOverview))
             .frame(width: side, height: side)
             .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
             .padding(.vertical, 6)
+            .contentShape(Circle())
+            .onTapGesture(count: 2) { mapOverview.toggle() }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("圆屏画面")
             .accessibilityValue(mirrorAccessibilityValue)
+            .accessibilityHint("双击切换近景与全览")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(named: Text(mapOverview ? "切换到近景" : "切换到全览")) {
+                mapOverview.toggle()
+            }
     }
 
     /// Lets the rider change the demo cruise speed while it runs; the
@@ -153,13 +152,6 @@ struct ActiveNavigationScreen: View {
         }
         .padding(14)
         .motoCard()
-    }
-
-    /// Demo rides expose all sixteen fixed theme/layout combinations.
-    private var navStyleSwitcher: some View {
-        NavigationStylePickers(model: model)
-            .padding(14)
-            .motoCard()
     }
 
     private var mirrorAccessibilityValue: String {

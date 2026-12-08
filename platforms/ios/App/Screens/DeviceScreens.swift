@@ -43,7 +43,7 @@ struct LiveDeviceStage: View {
                     .accessibilityLabel("正在加载圆屏预览")
             }
         }
-        .task(id: model.displayNavStyle) {
+        .task {
             face = RoundFace.current(for: model)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 900_000_000)
@@ -222,23 +222,17 @@ struct DisplayPagesView: View {
             }
 
             Section {
-                NavigationStylePickers(model: model)
-
                 HStack {
                     Spacer()
-                    NavStylePreview(style: model.displayNavStyle)
+                    ClassicFacePreview()
                     Spacer()
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 10, trailing: 0))
             } header: {
-                Text("圆屏导航主题与布局")
+                Text("圆屏导航主题")
             } footer: {
-                if model.deviceReady && !model.device.supportsNavigationStyle {
-                    Text("选择已保存在手机，更新圆屏固件后自动同步。")
-                } else {
-                    Text("4 套主题 × 4 种固定布局，共 16 种画面；连接圆屏后自动同步。")
-                }
+                Text("固定为「经典」地图极简主题；导航时双击圆屏可在近景与全览之间切换。")
             }
 
             Section {
@@ -505,62 +499,38 @@ func settingsLabel(_ title: String, systemImage: String, value: String? = nil) -
 
 // MARK: - Round-display previews
 
-/// Independent theme and layout controls still write the same 0...15 BLE value.
-struct NavigationStylePickers: View {
-    @ObservedObject var model: AppModel
+/// A miniature of the single「经典」round-face theme: the real
+/// `RoundFaceCanvas` rendering of design screen S2 (右转 300 m), scaled down,
+/// so the phone previews exactly what the round face draws.
+private struct ClassicFacePreview: View {
+    private static let face: RoundFace = {
+        var ride = RoundFace.Ride(
+            status: .navigating,
+            maneuverSymbol: "arrow.turn.up.right",
+            distanceValue: "300",
+            distanceUnit: "m",
+            progressPermille: 886,
+            route: [],
+            traffic: "preview"
+        )
+        ride.speedLimitKPH = 60
+        ride.speedKPH = 45
+        ride.lanes = [1, 3, 3, 3, 5]
+        ride.laneLit = [false, true, true, true, false]
+        ride.zoneActive = true
+        ride.zoneAverageKPH = 58
+        ride.zoneLimitKPH = 60
+        ride.zoneProgressPermille = 620
+        ride.demoState = 1
+        return RoundFace(content: .ride(ride))
+    }()
 
     var body: some View {
-        VStack(spacing: 8) {
-            Picker("主题", selection: theme) {
-                ForEach(RoundFace.NavigationTheme.allCases) { theme in
-                    Text(theme.title).tag(theme.rawValue)
-                }
-            }
-            .pickerStyle(.menu)
-            .accessibilityLabel("圆屏主题")
-            .accessibilityIdentifier("navigation-theme-picker")
-
-            Picker("布局", selection: layout) {
-                ForEach(RoundFace.NavigationLayout.allCases) { layout in
-                    Text(layout.title).tag(layout.rawValue)
-                }
-            }
-            .pickerStyle(.menu)
-            .accessibilityLabel("圆屏布局")
-            .accessibilityIdentifier("navigation-layout-picker")
-        }
-    }
-
-    private var theme: Binding<Int> {
-        Binding(
-            get: { (model.displayNavStyle >> 2) & 3 },
-            set: { value in
-                let theme = RoundFace.NavigationTheme(rawValue: value)!
-                let layout = RoundFace.NavigationLayout(rawValue: model.displayNavStyle & 3)!
-                model.setDisplayNavigationStyle(RoundFace.style(theme: theme, layout: layout))
-            }
-        )
-    }
-
-    private var layout: Binding<Int> {
-        Binding(
-            get: { model.displayNavStyle & 3 },
-            set: { value in
-                let theme = RoundFace.NavigationTheme(rawValue: (model.displayNavStyle >> 2) & 3)!
-                let layout = RoundFace.NavigationLayout(rawValue: value)!
-                model.setDisplayNavigationStyle(RoundFace.style(theme: theme, layout: layout))
-            }
-        )
-    }
-}
-
-/// Settings and DeviceStage render the exact same face implementation as a ride.
-private struct NavStylePreview: View {
-    let style: Int
-
-    var body: some View {
-        RoundFaceView(face: RoundFace.preview(style: style))
+        RoundFaceCanvas(face: Self.face)
+            .frame(width: 466, height: 466)
+            .scaleEffect(200.0 / 466.0)
             .frame(width: 200, height: 200)
+            .clipShape(Circle())
             .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
             .accessibilityHidden(true)
     }

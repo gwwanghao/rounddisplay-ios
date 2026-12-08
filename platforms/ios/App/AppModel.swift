@@ -56,8 +56,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var displayPages = RoundDisplayPages.load(from: .standard)
     @Published private(set) var displayBrightness: Int =
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
-    @Published private(set) var displayNavStyle: Int =
-        AppModel.restoredPreference("DisplayNavStyle", valid: 0...15, fallback: 0)
     @Published private(set) var displayBootLogo: Int =
         AppModel.restoredPreference("DisplayBootLogo", valid: 0...3, fallback: 0)
     /// Screen-module calibration: tenths of a degree and pixel offsets.
@@ -72,7 +70,7 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("BootCustomSlot", valid: 0...1, fallback: 0)
 
     /// Reads a display preference and carries over the pre-rename key once so
-    /// an app update keeps the rider's brightness, style and boot mark.
+    /// an app update keeps the rider's brightness and boot mark.
     nonisolated private static func restoredPreference(
         _ suffix: String,
         valid: ClosedRange<Int>,
@@ -659,14 +657,6 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    func setDisplayNavigationStyle(_ style: Int) {
-        let style = min(15, max(0, style))
-        guard style != displayNavStyle else { return }
-        displayNavStyle = style
-        UserDefaults.standard.set(style, forKey: "rounddisplay.DisplayNavStyle")
-        synchronizeDisplaySettings()
-    }
-
     func setBootCustomSlot(_ slot: Int) {
         let slot = min(1, max(0, slot))
         guard slot != bootCustomSlot else { return }
@@ -750,7 +740,10 @@ final class AppModel: ObservableObject {
         bluetooth.updateDisplaySettings(
             brightness: UInt8(displayBrightness),
             order: displayPages.extendedOrder,
-            navStyle: UInt8(displayNavStyle),
+            // The wire byte stays in the frame for firmware compatibility but
+            // is pinned to 0:「经典」is the only theme, and any style value
+            // arriving from the display is ignored (never read back).
+            navStyle: 0,
             bootLogo: UInt8(displayBootLogo),
             rotationTenths: Int16(displayCalibrationRotation),
             offsetX: Int8(displayCalibrationOffsetX),

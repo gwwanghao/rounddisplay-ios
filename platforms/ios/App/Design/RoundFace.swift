@@ -1,8 +1,11 @@
 import MotoNavigationCore
 import SwiftUI
 
-/// The fixed 466 × 466 face shared by the phone mirror and the DeviceStage texture.
-/// `navStyle` is encoded as theme << 2 | layout, exactly as on the round display.
+/// What the handlebar display is showing, reduced to the values the phone can
+/// mirror faithfully. Used as the 3D model's screen texture and as the flat
+/// mirror during a ride. Geometry is authored directly on the 466 px round
+/// canvas of the 3.0「经典」design sheet (centre 233,233, heading-up), with the
+/// rider anchored at design (233, 308).
 struct RoundFace: Equatable {
     enum Lifecycle: Equatable {
         case phoneOffline, connecting, connected, ready, planning
@@ -28,45 +31,10 @@ struct RoundFace: Equatable {
         }
     }
 
-    enum NavigationTheme: Int, CaseIterable, Identifiable {
-        case nightVoyage, morningMist, obsidianNight, neonVice
-
-        var id: Int { rawValue }
-        var title: String {
-            switch self {
-            case .nightVoyage: return "夜航"
-            case .morningMist: return "晨雾"
-            case .obsidianNight: return "玄夜"
-            case .neonVice: return "霓虹街区"
-            }
-        }
-    }
-
-    enum NavigationLayout: Int, CaseIterable, Identifiable {
-        case minimal, splitMap, hudArc, informationGrid
-
-        var id: Int { rawValue }
-        var title: String {
-            switch self {
-            case .minimal: return "01 夜航极简"
-            case .splitMap: return "02 地图分屏"
-            case .hudArc: return "03 HUD 光弧"
-            case .informationGrid: return "04 栅格信息"
-            }
-        }
-    }
-
     enum RideStatus: Equatable { case navigating, rerouting, offline, arrived }
-    enum RideSignal: Equatable { case none, red, green, yellow }
 
-    /// Rendering support only. No current route/BLE source populates this yet;
-    /// the zero-value keeps zone UI hidden rather than inventing live telemetry.
-    struct SpeedZone: Equatable {
-        var inZone = false
-        var remainingM: Double = 0
-        var progress = 0.0
-        var averageKPH = 0
-        var limitKPH = 0
+    enum RideSignal: Equatable {
+        case none, red, green, yellow
     }
 
     struct Ride: Equatable {
@@ -74,27 +42,46 @@ struct RoundFace: Equatable {
         var maneuverSymbol: String?
         var distanceValue: String
         var distanceUnit: String
+        /// 0…1000, quantised so texture updates stay rare.
         var progressPermille: Int
+        /// Route window in canvas pixels.
         var route: [CGPoint]
         var traffic: String
-        var speedLimitKPH = 0
-        var speedKPH = 0
-        var remainingDurationS = 0
-        var remainingDistanceM = 0.0
-        var roadName = ""
-        var instructionText = ""
+        var speedLimitKPH: Int = 0
+        /// Current speed in km/h, from the phone's location updates.
+        var speedKPH: Int = 0
+        /// Remaining ride time in seconds, shown as hours:minutes.
+        var remainingDurationS: Int = 0
+        /// Remaining ride distance in metres, from the shared core.
+        var remainingDistanceM: Double = 0
+        /// Whole-route length in metres, shown by the trip capsule.
+        var totalDistanceM: Double = 0
+        /// Current road name for the bottom label.
+        var roadName: String = ""
+        /// LaneTurn raw values (1 left, 3 straight, 5 right).
         var lanes: [Int] = []
-        var recommendedLane = -1
+        var recommendedLane: Int = -1
+        /// Per-lane "drivable" flags mirroring the design's lit lane cells.
+        /// Empty falls back to highlighting `recommendedLane`.
+        var laneLit: [Bool] = []
         var signal: RideSignal = .none
-        var signalCountdown = 0
-        var headingDeg = 0.0
+        var signalCountdown: Int = 0
+        /// Average-speed enforcement zone (in_zone). The zone card only shows
+        /// while this is true.
+        var zoneActive: Bool = false
+        var zoneAverageKPH: Int = 0
+        var zoneLimitKPH: Int = 0
+        /// zone_progress, 0…1000.
+        var zoneProgressPermille: Int = 0
+        /// Fused map/IMU heading, used by the compass beside the traffic light.
+        var headingDeg: Double = 0
+        /// Real OSM geometry projected into canvas coordinates, so the map
+        /// underlay can show the actual street network.
         var mapRoads: [RoundFaceMapRoad] = []
         var mapBuildings: [RoundFaceMapBuilding] = []
-        var speedZone = SpeedZone()
-
-        var isSpeeding: Bool {
-            speedLimitKPH > 0 && speedKPH > speedLimitKPH
-        }
+        /// Demo mirror only: 0…3 selects the four finalized design screens
+        /// (S1 巡航直行 / S2 右转提示 / S3 红灯读秒 / S4 超速告警). -1 = live data.
+        var demoState: Int = -1
     }
 
     enum Content: Equatable {
@@ -103,52 +90,12 @@ struct RoundFace: Equatable {
     }
 
     var content: Content
-    var navStyle = 0
-
-    var navigationTheme: NavigationTheme {
-        NavigationTheme(rawValue: (navStyle >> 2) & 3)!
-    }
-    var navigationLayout: NavigationLayout {
-        NavigationLayout(rawValue: navStyle & 3)!
-    }
-
-    static func style(theme: NavigationTheme, layout: NavigationLayout) -> Int {
-        (theme.rawValue << 2) | layout.rawValue
-    }
 
     static let canvas: CGFloat = 466
-    static let vehicle = CGPoint(x: 233, y: 242 * 466 / 360)
+    /// Rider anchor: the current-position dart rides the route start at
+    /// design (233, 308) on the classic sheet.
+    static let vehicle = CGPoint(x: 233, y: 308)
     static let pixelsPerMeter: Double = 0.44 * 466 / 360
-
-    /// Deterministic sample data is restricted to settings thumbnails.
-    static func preview(style: Int) -> RoundFace {
-        let ride = Ride(
-            status: .navigating,
-            maneuverSymbol: "arrow.up",
-            distanceValue: "300",
-            distanceUnit: "m",
-            progressPermille: 420,
-            route: [
-                vehicle,
-                CGPoint(x: 238, y: 270),
-                CGPoint(x: 246, y: 220),
-                CGPoint(x: 238, y: 155),
-                CGPoint(x: 233, y: 88),
-            ],
-            traffic: "free_flow",
-            speedLimitKPH: 60,
-            speedKPH: 45,
-            remainingDurationS: 720,
-            remainingDistanceM: 4_200,
-            roadName: "科技路",
-            instructionText: "科技路 · 直行",
-            lanes: [1, 3, 5],
-            recommendedLane: 1,
-            signal: .red,
-            signalCountdown: 23
-        )
-        return RoundFace(content: .ride(ride), navStyle: style)
-    }
 }
 
 struct RoundFaceMapRoad: Equatable {
@@ -161,51 +108,51 @@ struct RoundFaceMapBuilding: Equatable {
     let points: [CGPoint]
 }
 
-// MARK: - App state
+// MARK: - Deriving the face from app state
 
 extension RoundFace {
     @MainActor
-    static func current(for model: AppModel) -> RoundFace {
+    static func current(for model: AppModel, overview: Bool = false) -> RoundFace {
         if model.isNavigationActive {
             let snapshot = model.navigation
             switch snapshot.stateName {
             case "navigating", "rerouting", "arrived":
-                let riderOrigin = riderOrigin(snapshot)
+                let riderOrigin = Self.riderOrigin(snapshot)
                 var ride = ride(
                     from: snapshot,
                     fallbackRoadName: riderOrigin.flatMap {
                         model.surroundingMap.nearestRoadName(around: $0)
-                    }
+                    },
+                    overview: overview
                 )
                 if model.isDemoActive {
                     applyDemoGuidance(to: &ride, snapshot: snapshot)
                 }
-                if let scene = model.surroundingMap.currentScene {
-                    ride.mapRoads = projectedRoads(scene, snapshot: snapshot)
-                    ride.mapBuildings = projectedBuildings(scene, snapshot: snapshot)
+                let scene = model.surroundingMap.currentScene
+                if let scene {
+                    ride.mapRoads = projectedRoads(scene, snapshot: snapshot,
+                                                   overview: overview)
+                    ride.mapBuildings = projectedBuildings(scene, snapshot: snapshot,
+                                                           overview: overview)
                 }
-                return RoundFace(content: .ride(ride), navStyle: model.displayNavStyle)
+                return RoundFace(content: .ride(ride))
             default:
-                return RoundFace(content: .lifecycle(.planning), navStyle: model.displayNavStyle)
+                return RoundFace(content: .lifecycle(.planning))
             }
         }
         switch model.device.connection {
         case .connected:
-            return RoundFace(
-                content: .lifecycle(model.deviceReady ? .ready : .connected),
-                navStyle: model.displayNavStyle
-            )
+            return RoundFace(content: .lifecycle(model.deviceReady ? .ready : .connected))
         case .connecting:
-            return RoundFace(content: .lifecycle(.connecting), navStyle: model.displayNavStyle)
+            return RoundFace(content: .lifecycle(.connecting))
         case .idle, .scanning, .failed, .bluetoothUnavailable:
-            return RoundFace(content: .lifecycle(.phoneOffline), navStyle: model.displayNavStyle)
+            return RoundFace(content: .lifecycle(.phoneOffline))
         }
     }
 
-    private static func ride(
-        from snapshot: MotoNavCoreSnapshot,
-        fallbackRoadName: String? = nil
-    ) -> Ride {
+    private static func ride(from snapshot: MotoNavCoreSnapshot,
+                             fallbackRoadName: String? = nil,
+                             overview: Bool = false) -> Ride {
         let status: RideStatus
         switch snapshot.stateName {
         case "rerouting": status = .rerouting
@@ -229,27 +176,34 @@ extension RoundFace {
                 unit = "m"
             }
         }
+
         let progress = snapshot.totalDistanceM > 0
             ? min(1, max(0, snapshot.routeProgressM / snapshot.totalDistanceM))
             : 0
+
         return Ride(
             status: status,
             maneuverSymbol: symbol,
             distanceValue: value,
             distanceUnit: unit,
             progressPermille: Int((progress * 1_000).rounded()),
-            route: projectedRoute(snapshot),
+            route: projectedRoute(snapshot, overview: overview),
             traffic: snapshot.trafficName,
             speedLimitKPH: Int(snapshot.speedLimitKPH),
             speedKPH: Int((snapshot.speedMPS * 3.6).rounded()),
             remainingDurationS: Int(snapshot.remainingDurationS),
             remainingDistanceM: max(0, snapshot.remainingDistanceM),
-            roadName: snapshot.roadName.isEmpty ? (fallbackRoadName ?? "") : snapshot.roadName,
-            instructionText: snapshot.instructionText,
+            totalDistanceM: max(0, snapshot.totalDistanceM),
+            roadName: snapshot.roadName.isEmpty
+                ? (fallbackRoadName ?? "")
+                : snapshot.roadName,
             headingDeg: snapshot.headingDeg.isFinite ? snapshot.headingDeg : 0
         )
     }
 
+    /// The rider's current GCJ-02 fix carried by the route view. Projecting the
+    /// cached road network around this live origin keeps the round map moving
+    /// every navigation tick instead of stepping once per map-scene refresh.
     private static func riderOrigin(_ snapshot: MotoNavCoreSnapshot) -> OfflineMapPointE6? {
         guard snapshot.hasRouteView else { return nil }
         let latitude = snapshot.routeViewOriginLatitudeDeg
@@ -258,95 +212,149 @@ extension RoundFace {
               (-85.0 ... 85.0).contains(latitude), (-180.0 ... 180.0).contains(longitude),
               abs(latitude) > 0.000_1, abs(longitude) > 0.000_1
         else { return nil }
-        return OfflineMapPointE6(
-            latitudeE6: Int32((latitude * 1_000_000).rounded()),
-            longitudeE6: Int32((longitude * 1_000_000).rounded())
-        )
+        return OfflineMapPointE6(latitudeE6: Int32((latitude * 1_000_000).rounded()),
+                                 longitudeE6: Int32((longitude * 1_000_000).rounded()))
     }
 
-    private static func applyDemoGuidance(to ride: inout Ride, snapshot: MotoNavCoreSnapshot) {
+    /// Demo mirror: cycles the four finalized design screens of the classic
+    /// sheet (S1 巡航直行 → S2 右转提示 → S3 红灯读秒 → S4 超速告警), 8 s each,
+    /// so the in-app face matches `previews/s1.png … s4.png` one to one. The
+    /// simulated ride / BLE demo data flow below this layer is untouched.
+    private static func applyDemoGuidance(
+        to ride: inout Ride,
+        snapshot: MotoNavCoreSnapshot
+    ) {
         guard ride.status == .navigating || ride.status == .rerouting else { return }
-        ride.lanes = [1, 2, 3, 4, 5]
-        let type = snapshot.maneuverTypeName
-        if type.contains("left") || type.contains("uturn") {
-            ride.recommendedLane = 0
-        } else if type.contains("right") {
-            ride.recommendedLane = 4
-        } else {
-            ride.recommendedLane = 2
+        let now = snapshot.nowMs
+        let state = Int(now / 8_000) % 4
+        ride.demoState = state
+        // Lane strip is identical on all four design screens: five lanes
+        // (left / 3× straight / right) with the middle three lit.
+        ride.lanes = [1, 3, 3, 3, 5]
+        ride.laneLit = [false, true, true, true, false]
+        ride.zoneActive = true
+        switch state {
+        case 0: // S1 巡航直行 · 800 m · 45/60 · arc 160°→214°
+            ride.maneuverSymbol = "arrow.up"
+            ride.distanceValue = "800"
+            ride.distanceUnit = "m"
+            ride.speedKPH = 45
+            ride.speedLimitKPH = 60
+            ride.signal = .none
+            ride.signalCountdown = 0
+            ride.zoneAverageKPH = 58
+            ride.zoneLimitKPH = 60
+            ride.zoneProgressPermille = 620
+            ride.progressPermille = 771
+        case 1: // S2 右转提示 · 300 m · 45/60 · arc 160°→222°
+            ride.maneuverSymbol = "arrow.turn.up.right"
+            ride.distanceValue = "300"
+            ride.distanceUnit = "m"
+            ride.speedKPH = 45
+            ride.speedLimitKPH = 60
+            ride.signal = .none
+            ride.signalCountdown = 0
+            ride.zoneAverageKPH = 58
+            ride.zoneLimitKPH = 60
+            ride.zoneProgressPermille = 620
+            ride.progressPermille = 886
+        case 2: // S3 红灯读秒 · 526 m · 30/40 · pin counts 23 s down · arc 160°→204°
+            ride.maneuverSymbol = "arrow.up"
+            ride.distanceValue = "526"
+            ride.distanceUnit = "m"
+            ride.speedKPH = 30
+            ride.speedLimitKPH = 40
+            ride.signal = .red
+            ride.signalCountdown = max(1, 23 - Int((now % 8_000) / 1_000))
+            ride.zoneAverageKPH = 58
+            ride.zoneLimitKPH = 60
+            ride.zoneProgressPermille = 620
+            ride.progressPermille = 629
+        default: // S4 超速告警 · 300 m · 68/60 red + halo · zone 62/60 all red · arc 160°→230°
+            ride.maneuverSymbol = "arrow.turn.up.right"
+            ride.distanceValue = "300"
+            ride.distanceUnit = "m"
+            ride.speedKPH = 68
+            ride.speedLimitKPH = 60
+            ride.signal = .none
+            ride.signalCountdown = 0
+            ride.zoneAverageKPH = 62
+            ride.zoneLimitKPH = 60
+            ride.zoneProgressPermille = 800
+            ride.progressPermille = 1_000
         }
-        guard snapshot.hasNextManeuver, snapshot.distanceToManeuverM <= 160 else { return }
-        let phase = Int(snapshot.nowMs % 14_000)
-        let red = phase < 8_000
-        let half = red ? phase : phase - 8_000
-        ride.signal = red ? .red : .green
-        ride.signalCountdown = max(1, (8_000 - half + 999) / 1_000)
     }
 
-    private static func projectedRoute(_ snapshot: MotoNavCoreSnapshot) -> [CGPoint] {
+    private static func projectedRoute(_ snapshot: MotoNavCoreSnapshot,
+                                       overview: Bool) -> [CGPoint] {
         guard snapshot.hasRouteView, snapshot.routeViewPoints.count >= 2 else { return [] }
-        let project = projector(
-            originLatitude: snapshot.routeViewOriginLatitudeDeg,
-            originLongitude: snapshot.routeViewOriginLongitudeDeg,
-            headingDeg: snapshot.headingDeg
-        )
-        return snapshot.routeViewPoints.map {
-            project($0.longitudeDeg, $0.latitudeDeg)
+        let originLatitude = snapshot.routeViewOriginLatitudeDeg
+        let originLongitude = snapshot.routeViewOriginLongitudeDeg
+        let metersPerDegree = Double.pi / 180 * 6_378_137.0
+        let ppm = pixelsPerMeter * (overview ? 0.55 : 1)
+        let longitudeScale = cos(originLatitude * .pi / 180) * metersPerDegree * ppm
+        let latitudeScale = metersPerDegree * ppm
+        let heading = (snapshot.headingDeg.isFinite ? snapshot.headingDeg : 0) * .pi / 180
+        let sinHeading = sin(heading)
+        let cosHeading = cos(heading)
+        return snapshot.routeViewPoints.map { point in
+            let east = (point.longitudeDeg - originLongitude) * longitudeScale
+            let north = (point.latitudeDeg - originLatitude) * latitudeScale
+            let right = east * cosHeading - north * sinHeading
+            let forward = east * sinHeading + north * cosHeading
+            // Whole pixels keep the face Equatable-stable between tiny GPS updates.
+            return CGPoint(
+                x: (vehicle.x + right).rounded(),
+                y: (vehicle.y - forward).rounded()
+            )
         }
     }
 
     private static func projectedRoads(
         _ scene: OfflineMapSceneWindow,
-        snapshot: MotoNavCoreSnapshot
+        snapshot: MotoNavCoreSnapshot,
+        overview: Bool
     ) -> [RoundFaceMapRoad] {
-        let anchor = riderOrigin(snapshot) ?? scene.origin
-        let project = projector(
-            originLatitude: Double(anchor.latitudeE6) / 1_000_000,
-            originLongitude: Double(anchor.longitudeE6) / 1_000_000,
-            headingDeg: snapshot.headingDeg
-        )
+        let project = sceneProjector(scene, snapshot: snapshot, overview: overview)
         return scene.roads.map { road in
-            RoundFaceMapRoad(
-                kind: road.roadClass,
-                name: road.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                points: road.points.map {
-                    project(Double($0.longitudeE6) / 1_000_000, Double($0.latitudeE6) / 1_000_000)
-                }
-            )
+            RoundFaceMapRoad(kind: road.roadClass,
+                             name: road.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                             points: road.points.map(project))
         }
     }
 
     private static func projectedBuildings(
         _ scene: OfflineMapSceneWindow,
-        snapshot: MotoNavCoreSnapshot
+        snapshot: MotoNavCoreSnapshot,
+        overview: Bool
     ) -> [RoundFaceMapBuilding] {
-        let anchor = riderOrigin(snapshot) ?? scene.origin
-        let project = projector(
-            originLatitude: Double(anchor.latitudeE6) / 1_000_000,
-            originLongitude: Double(anchor.longitudeE6) / 1_000_000,
-            headingDeg: snapshot.headingDeg
-        )
+        let project = sceneProjector(scene, snapshot: snapshot, overview: overview)
         return scene.buildings.map { building in
-            RoundFaceMapBuilding(points: building.points.map {
-                project(Double($0.longitudeE6) / 1_000_000, Double($0.latitudeE6) / 1_000_000)
-            })
+            RoundFaceMapBuilding(points: building.points.map(project))
         }
     }
 
-    private static func projector(
-        originLatitude: Double,
-        originLongitude: Double,
-        headingDeg: Double
-    ) -> (Double, Double) -> CGPoint {
+    private static func sceneProjector(
+        _ scene: OfflineMapSceneWindow,
+        snapshot: MotoNavCoreSnapshot,
+        overview: Bool
+    ) -> (OfflineMapPointE6) -> CGPoint {
+        // The scene window is only refreshed when the rider has moved far
+        // enough to need new coverage. Re-anchor it on the live fix so the
+        // street network scrolls with each 5 Hz navigation snapshot.
+        let anchor = riderOrigin(snapshot) ?? scene.origin
+        let originLatitude = Double(anchor.latitudeE6) / 1_000_000
+        let originLongitude = Double(anchor.longitudeE6) / 1_000_000
         let metersPerDegree = Double.pi / 180 * 6_378_137.0
-        let longitudeScale = cos(originLatitude * .pi / 180) * metersPerDegree * pixelsPerMeter
-        let latitudeScale = metersPerDegree * pixelsPerMeter
-        let heading = (headingDeg.isFinite ? headingDeg : 0) * .pi / 180
+        let ppm = pixelsPerMeter * (overview ? 0.55 : 1)
+        let longitudeScale = cos(originLatitude * .pi / 180) * metersPerDegree * ppm
+        let latitudeScale = metersPerDegree * ppm
+        let heading = (snapshot.headingDeg.isFinite ? snapshot.headingDeg : 0) * .pi / 180
         let sinHeading = sin(heading)
         let cosHeading = cos(heading)
-        return { longitude, latitude in
-            let east = (longitude - originLongitude) * longitudeScale
-            let north = (latitude - originLatitude) * latitudeScale
+        return { point in
+            let east = (Double(point.longitudeE6) / 1_000_000 - originLongitude) * longitudeScale
+            let north = (Double(point.latitudeE6) / 1_000_000 - originLatitude) * latitudeScale
             let right = east * cosHeading - north * sinHeading
             let forward = east * sinHeading + north * cosHeading
             return CGPoint(
@@ -374,1062 +382,798 @@ extension RoundFace {
     }
 }
 
-// MARK: - Scaling
+// MARK: - Drawing
 
+/// The display drawn on a fixed 466 × 466 canvas, then scaled to fit.
 struct RoundFaceView: View {
     let face: RoundFace
+    /// When true the caller draws a real map behind this view; the canvas keeps
+    /// only guidance overlays (arrow, distance, lanes, signals, speed).
+    var realMap: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
-            RoundFaceCanvas(face: face)
+            RoundFaceCanvas(face: face, realMap: realMap)
                 .scaleEffect(side / RoundFace.canvas, anchor: .center)
                 .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(Circle())
-        .environment(\.colorScheme, face.navigationTheme == .morningMist ? .light : .dark)
+        .environment(\.colorScheme, .dark)
     }
 }
 
-// MARK: - Palette
+// MARK: Classic palette (design sheet §2, single theme)
 
-private func faceColor(_ hex: UInt32, opacity: Double = 1) -> Color {
-    Color(
-        red: Double((hex >> 16) & 0xFF) / 255,
-        green: Double((hex >> 8) & 0xFF) / 255,
-        blue: Double(hex & 0xFF) / 255
-    ).opacity(opacity)
+/// The one and only round-face theme:「经典」dark map-first minimal.
+/// Hex values mirror the design sheet colour table exactly.
+enum ClassicTheme {
+    /// Radial background gradient stops (cx 50% cy 42% r 66%).
+    static let bg0 = Color(red: 0x14 / 255, green: 0x17 / 255, blue: 0x1B / 255)
+    static let bg1 = Color(red: 0x05 / 255, green: 0x07 / 255, blue: 0x0A / 255)
+    /// Map street blocks.
+    static let block = Color(red: 0x10 / 255, green: 0x13 / 255, blue: 0x17 / 255)
+    /// Map POI highlight blocks.
+    static let blockEdge = Color(red: 0x17 / 255, green: 0x1B / 255, blue: 0x20 / 255)
+    /// Minor / major road strokes.
+    static let road = Color(red: 0x27 / 255, green: 0x2B / 255, blue: 0x31 / 255)
+    static let roadMajor = Color(red: 0x31 / 255, green: 0x36 / 255, blue: 0x3D / 255)
+    /// Route, maneuver glyphs and primary text (white).
+    static let route = Color(red: 0xF5 / 255, green: 0xF7 / 255, blue: 0xFA / 255)
+    /// Travelled grey tail behind the position dart.
+    static let routeTail = Color(red: 0x6B / 255, green: 0x71 / 255, blue: 0x78 / 255)
+    /// Current-position dart fill / dark outline.
+    static let arrow = Color(red: 0xC9 / 255, green: 0xCE / 255, blue: 0xD4 / 255)
+    static let arrowEdge = Color(red: 0x05 / 255, green: 0x07 / 255, blue: 0x0A / 255)
+    static let text = route
+    /// Secondary text (unit "m").
+    static let dim = Color(red: 0x8A / 255, green: 0x91 / 255, blue: 0x99 / 255)
+    /// Dark red: signal pin, overspeed digits, halo, zone bar.
+    static let red = Color(red: 0xB3 / 255, green: 0x27 / 255, blue: 0x1F / 255)
+    /// Speed-limit ring.
+    static let limitRing = Color(red: 0xA6 / 255, green: 0x2B / 255, blue: 0x22 / 255)
+    static let limitBg = Color(red: 0xF4 / 255, green: 0xF6 / 255, blue: 0xF8 / 255)
+    static let limitText = Color(red: 0x1A / 255, green: 0x1D / 255, blue: 0x21 / 255)
+    /// Rim hairline ring.
+    static let ring = Color.white.opacity(0.06)
+    /// Unavailable lane glyph.
+    static let laneOff = Color(red: 0x3A / 255, green: 0x40 / 255, blue: 0x46 / 255)
+    /// Translucent white plate alphas.
+    static let white08 = Color.white.opacity(0.08)
+    static let white10 = Color.white.opacity(0.10)
+    static let white12 = Color.white.opacity(0.12)
+    static let white14 = Color.white.opacity(0.14)
+    static let white16 = Color.white.opacity(0.16)
 }
-
-fileprivate struct RoundFacePalette {
-    let center: Color
-    let edge: Color
-    let mapSurface: Color
-    let road: Color
-    let roadDetail: Color
-    let route: Color
-    let routeCasing: Color
-    let ink: Color
-    let secondary: Color
-    let inactiveLane: Color
-    let card: Color
-    let cardBorder: Color
-    let divider: Color
-    let detail: Color
-    let clock: Color
-    let isLight: Bool
-
-    var speedRed: Color { faceColor(isLight ? 0xE03131 : 0xFF453A) }
-    var limitRed: Color { faceColor(isLight ? 0xE03131 : 0xFF3B30) }
-
-    init(theme: RoundFace.NavigationTheme) {
-        switch theme {
-        case .nightVoyage, .obsidianNight:
-            center = theme == .obsidianNight ? .black : faceColor(0x14202B)
-            edge = theme == .obsidianNight ? .black : faceColor(0x05080C)
-            mapSurface = theme == .obsidianNight ? .black : faceColor(0x0C141C)
-            road = faceColor(0x172230)
-            roadDetail = faceColor(0x22303E)
-            route = faceColor(0x2FE3A0)
-            routeCasing = faceColor(0x143D30)
-            ink = faceColor(0xF7FAFC)
-            secondary = faceColor(0x77828F)
-            inactiveLane = faceColor(0x46525F)
-            card = .white.opacity(0.06)
-            cardBorder = .white.opacity(0.09)
-            divider = .white.opacity(0.08)
-            detail = route
-            clock = faceColor(0x8B97A6)
-            isLight = false
-        case .morningMist:
-            center = .white
-            edge = faceColor(0xE9EEF5)
-            mapSurface = faceColor(0xFBFDFF)
-            road = faceColor(0xDCE4EE)
-            roadDetail = faceColor(0xC7D2DF)
-            route = faceColor(0x0E9E6C)
-            routeCasing = .white
-            ink = faceColor(0x17212C)
-            secondary = faceColor(0x7A8694)
-            inactiveLane = faceColor(0xA9B4C2)
-            card = .white.opacity(0.95)
-            cardBorder = faceColor(0xE3E9F1)
-            divider = faceColor(0xE8EDF3)
-            detail = route
-            clock = faceColor(0x6E7A8B)
-            isLight = true
-        case .neonVice:
-            center = faceColor(0x1C0E30)
-            edge = faceColor(0x060109)
-            mapSurface = faceColor(0x120821)
-            road = faceColor(0x241436)
-            roadDetail = faceColor(0x33204A)
-            route = faceColor(0xFF3D9A)
-            routeCasing = faceColor(0x4A1233)
-            ink = faceColor(0xF7FAFC)
-            secondary = faceColor(0xA79BB8)
-            inactiveLane = faceColor(0x6A5680)
-            card = faceColor(0xFF3D9A, opacity: 0.12)
-            cardBorder = faceColor(0xFF3D9A, opacity: 0.24)
-            divider = faceColor(0xFF3D9A, opacity: 0.14)
-            detail = faceColor(0x2BE4FF)
-            clock = faceColor(0xFFD23F)
-            isLight = false
-        }
-    }
-}
-
-// MARK: - Face and layouts
 
 struct RoundFaceCanvas: View {
     let face: RoundFace
+    var realMap: Bool = false
 
-    private var palette: RoundFacePalette {
-        RoundFacePalette(theme: face.navigationTheme)
-    }
+    static let black = Color(red: 0x05 / 255, green: 0x06 / 255, blue: 0x07 / 255)
+    static let white = Color(red: 0xF3 / 255, green: 0xF4 / 255, blue: 0xEF / 255)
+    static let soft = Color(red: 0xAE / 255, green: 0xB2 / 255, blue: 0xB0 / 255)
+    static let green = Color(red: 0x69 / 255, green: 0xD4 / 255, blue: 0x94 / 255)
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            background
+        ZStack {
+            if !realMap {
+                backgroundGradient
+            }
             switch face.content {
             case let .lifecycle(lifecycle):
                 lifecycleLayer(lifecycle)
             case let .ride(ride):
-                switch face.navigationLayout {
-                case .minimal: minimalLayout(ride)
-                case .splitMap: splitMapLayout(ride)
-                case .hudArc: hudLayout(ride)
-                case .informationGrid: gridLayout(ride)
+                if !realMap {
+                    // Content clip circle r 231.5 (design sheet §3).
+                    mapUnderlay(ride)
+                        .frame(width: 463, height: 463)
+                        .clipShape(Circle())
                 }
+                rideWidgets(ride)
             }
+            // Outer 1 px rim ring, r 231.5.
+            Circle()
+                .stroke(ClassicTheme.ring, lineWidth: 1)
+                .frame(width: 463, height: 463)
         }
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
         .clipShape(Circle())
-        .environment(\.colorScheme, palette.isLight ? .light : .dark)
     }
 
-    @ViewBuilder private var background: some View {
-        if face.navigationTheme == .obsidianNight {
-            Circle().fill(.black)
-        } else {
-            Circle().fill(
-                RadialGradient(
-                    colors: [palette.center, palette.edge],
-                    center: UnitPoint(x: 0.5, y: 0.38),
-                    startRadius: 8,
-                    endRadius: 350
-                )
-            )
-        }
+    /// Background radial gradient #14171B → #05070A, cx 50% cy 42% r 66%.
+    private var backgroundGradient: some View {
+        RadialGradient(
+            colors: [ClassicTheme.bg0, ClassicTheme.bg1],
+            center: UnitPoint(x: 0.5, y: 0.42),
+            startRadius: 0,
+            endRadius: 0.66 * RoundFace.canvas
+        )
     }
 
-    // MARK: Lifecycle
+    // MARK: Lifecycle (no route yet)
 
     private func lifecycleLayer(_ lifecycle: RoundFace.Lifecycle) -> some View {
-        ZStack(alignment: .topLeading) {
+        // Match the physical 466 px face. The phone has no board-battery telemetry.
+        ZStack {
             Text("roundDisplay")
-                .font(.system(size: 15))
+                .font(.system(size: 15, weight: .regular))
                 .tracking(0.3)
-                .foregroundStyle(palette.secondary)
+                .foregroundStyle(ClassicTheme.dim)
                 .position(x: 233, y: 65)
-            RoundFaceLifecycleGlyph(lifecycle: lifecycle, palette: palette)
+            lifecycleSymbol(lifecycle)
                 .frame(width: 194, height: 194)
                 .position(x: 233, y: 194)
             Text(lifecycle.title)
-                .font(.system(size: 28))
+                .font(.system(size: 28, weight: .regular))
                 .tracking(0.6)
-                .foregroundStyle(lifecycle == .connected ? palette.route : palette.ink)
+                .foregroundStyle(lifecycle == .connected ? ClassicTheme.route : ClassicTheme.text)
                 .position(x: 233, y: 296)
             Text(lifecycle.subtitle)
                 .font(.system(size: 16))
-                .foregroundStyle(lifecycle == .connected ? palette.route : palette.secondary)
+                .foregroundStyle(lifecycle == .connected ? ClassicTheme.route : ClassicTheme.dim)
                 .position(x: 233, y: 339)
         }
     }
 
-    // MARK: 01 夜航极简
-
-    private func minimalLayout(_ ride: RoundFace.Ride) -> some View {
-        ZStack(alignment: .topLeading) {
-            map(ride)
-            laneStrip(ride, width: 170, height: 56, iconSize: 42, center: CGPoint(x: 233, y: 102))
-            compass(ride, center: CGPoint(x: 372, y: 146))
-            remainingPill(ride, center: CGPoint(x: 233, y: 162))
-            signalPill(ride, size: CGSize(width: 118, height: 40), center: CGPoint(x: 207, y: 216))
-            speedLimit(ride, radius: 34, center: CGPoint(x: 96, y: 236))
-            if ride.maneuverSymbol != nil {
-                arrow(ride, size: 64, center: CGPoint(x: 290, y: 216))
-                distance(ride, size: 19, width: 112, center: CGPoint(x: 208, y: 257), alignment: .trailing)
-            }
-            roadLabel(ride, leading: 350, y: 298)
-            Group {
-                speedNumber(ride, size: 84, center: CGPoint(x: 233, y: 326))
-                speedUnit(center: CGPoint(x: 233, y: 383), size: 15)
-                if ride.isSpeeding {
-                    warningLabel(center: CGPoint(x: 96, y: ride.speedZone.inZone ? 276 : 293))
-                }
-                if ride.speedZone.inZone {
-                    zoneCard(ride, center: CGPoint(x: 97, y: ride.isSpeeding ? 324 : 300))
-                }
-                rideStatus(ride, center: CGPoint(x: 233, y: 420))
-            }
-        }
-    }
-
-    // MARK: 02 地图分屏
-
-    private func splitMapLayout(_ ride: RoundFace.Ride) -> some View {
-        ZStack(alignment: .topLeading) {
-            map(ride)
-            card(width: 186, height: 68, radius: 24, center: CGPoint(x: 233, y: 84))
-            if ride.maneuverSymbol != nil {
-                arrow(ride, size: 48, center: CGPoint(x: 170, y: 84))
-                distance(ride, size: 22, width: 112, center: CGPoint(x: 256, y: 78), alignment: .leading)
-                Text(guidanceSubtitle(ride))
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(width: 116, alignment: .leading)
-                    .position(x: 258, y: 101)
-            }
-            compass(ride, center: CGPoint(x: 372, y: 150))
-            signalPill(ride, size: CGSize(width: 120, height: 44), center: CGPoint(x: 124, y: 202))
-            roadLabel(ride, leading: 247, y: 194)
-            card(width: 294, height: 128, radius: 28, center: CGPoint(x: 233, y: 328))
-            Group {
-                laneStrip(
-                    ride, width: 176, height: 40, iconSize: 25,
-                    center: CGPoint(x: 233, y: 292), showsBackground: false
-                )
-                divider(width: 250, center: CGPoint(x: 233, y: 316))
-                divider(width: 56, center: CGPoint(x: 187, y: 354), vertical: true)
-                divider(width: 56, center: CGPoint(x: 288, y: 354), vertical: true)
-                speedNumber(ride, size: 46, center: CGPoint(x: 140, y: 349))
-                speedUnit(center: CGPoint(x: 140, y: 379), size: 11)
-                speedLimit(ride, radius: 23, center: CGPoint(x: 326, y: 352))
-                if ride.speedZone.inZone {
-                    compactZone(ride, width: 88, center: CGPoint(x: 233, y: 354))
-                } else {
-                    remainingColumn(ride, center: CGPoint(x: 233, y: 352), valueSize: 17)
-                }
-                if ride.isSpeeding {
-                    warningLabel(center: CGPoint(x: 326, y: 296), compact: true)
-                }
-                rideStatus(ride, center: CGPoint(x: 233, y: 422))
-            }
-        }
-    }
-
-    // MARK: 03 HUD 光弧
-
-    private func hudLayout(_ ride: RoundFace.Ride) -> some View {
-        ZStack(alignment: .topLeading) {
-            map(ride)
-            Circle()
-                .stroke(palette.roadDetail, style: StrokeStyle(lineWidth: 3, dash: [3, 54.1]))
-                .frame(width: 436, height: 436)
-                .position(x: 233, y: 233)
-            ArcShape(startDegrees: 230, sweepDegrees: 80)
-                .stroke(palette.route.opacity(0.30), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .frame(width: 440, height: 440)
-                .position(x: 233, y: 233)
-            ArcShape(startDegrees: 230, sweepDegrees: 80 * Double(ride.progressPermille) / 1_000)
-                .stroke(palette.route.opacity(0.8), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .frame(width: 440, height: 440)
-                .position(x: 233, y: 233)
-            compass(ride, center: CGPoint(x: 98, y: 94))
-            if ride.maneuverSymbol != nil {
-                arrow(ride, size: 56, center: CGPoint(x: 233, y: 82))
-                distance(ride, size: 20, width: 100, center: CGPoint(x: 313, y: 83), alignment: .leading)
-            }
-            laneStrip(
-                ride, width: 112, height: 48, iconSize: 32,
-                center: CGPoint(x: 233, y: 121), showsBackground: false,
-                recommendationUnderline: true
-            )
-            if ride.speedZone.inZone {
-                compactZone(ride, width: 96, center: CGPoint(x: 353, y: 168), showsCard: true)
-            } else {
-                remainingPill(ride, center: CGPoint(x: 353, y: 166), expanded: true)
-            }
-            Group {
-                speedLimit(ride, radius: 33, center: CGPoint(x: 94, y: 244))
-                signalPill(ride, size: CGSize(width: 118, height: 40), center: CGPoint(x: 111, y: 312))
-                roadLabel(ride, leading: 340, y: 260)
-                speedNumber(ride, size: 78, center: CGPoint(x: 233, y: 313))
-                speedUnit(center: CGPoint(x: 233, y: 374), size: 14)
-                if ride.isSpeeding {
-                    warningLabel(center: CGPoint(x: 283, y: 366), compact: true)
-                }
-                rideStatus(ride, center: CGPoint(x: 233, y: 416))
-            }
-        }
-    }
-
-    // MARK: 04 栅格信息
-
-    private func gridLayout(_ ride: RoundFace.Ride) -> some View {
-        ZStack(alignment: .topLeading) {
-            Circle()
-                .fill(palette.mapSurface)
-                .frame(width: 192, height: 192)
-                .position(x: 233, y: 226)
-            map(ride)
-            Circle()
-                .stroke(palette.cardBorder, lineWidth: 2)
-                .frame(width: 192, height: 192)
-                .position(x: 233, y: 226)
-            laneStrip(ride, width: 210, height: 48, iconSize: 40, center: CGPoint(x: 233, y: 86))
-            compass(ride, center: CGPoint(x: 74, y: 84))
-            if ride.maneuverSymbol != nil {
-                arrow(ride, size: 60, center: CGPoint(x: 76, y: 237))
-                distance(ride, size: 17, width: 106, center: CGPoint(x: 76, y: 274), alignment: .center)
-            }
-            signalPill(ride, size: CGSize(width: 110, height: 40), center: CGPoint(x: 395, y: 188))
-            Group {
-                divider(width: 62, center: CGPoint(x: 180, y: 361), vertical: true)
-                divider(width: 62, center: CGPoint(x: 286, y: 361), vertical: true)
-                Text("限速")
-                    .font(.system(size: 10))
-                    .tracking(1)
-                    .foregroundStyle(palette.secondary)
-                    .position(x: 121, y: 334)
-                speedLimit(ride, radius: 21, center: CGPoint(x: 121, y: 364))
-                Text(ride.isSpeeding ? "超速" : "车速")
-                    .font(.system(size: 10, weight: ride.isSpeeding ? .semibold : .regular))
-                    .tracking(1)
-                    .foregroundStyle(ride.isSpeeding ? palette.speedRed : palette.secondary)
-                    .position(x: 233, y: 334)
-                speedNumber(ride, size: 42, center: CGPoint(x: 233, y: 360))
-                speedUnit(center: CGPoint(x: 233, y: 390), size: 10)
-                if ride.speedZone.inZone {
-                    compactZone(ride, width: 92, center: CGPoint(x: 345, y: 360))
-                } else {
-                    remainingColumn(ride, center: CGPoint(x: 345, y: 358), valueSize: 19)
-                }
-                rideStatus(ride, center: CGPoint(x: 233, y: 423))
-            }
-        }
-    }
-
-    private func map(_ ride: RoundFace.Ride) -> some View {
-        RoundFaceMapView(
-            ride: ride,
-            layout: face.navigationLayout,
-            palette: palette
-        )
-    }
-
-    // MARK: Shared widgets
-
-    private func card(
-        width: CGFloat,
-        height: CGFloat,
-        radius: CGFloat,
-        center: CGPoint
-    ) -> some View {
-        RoundedRectangle(cornerRadius: radius)
-            .fill(palette.card)
-            .overlay(RoundedRectangle(cornerRadius: radius).stroke(palette.cardBorder, lineWidth: 1))
-            .frame(width: width, height: height)
-            .shadow(color: palette.isLight ? .black.opacity(0.07) : .clear, radius: 8, y: 5)
-            .position(center)
-    }
-
-    private func divider(width: CGFloat, center: CGPoint, vertical: Bool = false) -> some View {
-        Capsule()
-            .fill(palette.divider)
-            .frame(width: vertical ? 1 : width, height: vertical ? width : 1)
-            .position(center)
-    }
-
-    private func laneStrip(
-        _ ride: RoundFace.Ride,
-        width: CGFloat,
-        height: CGFloat,
-        iconSize: CGFloat,
-        center: CGPoint,
-        showsBackground: Bool = true,
-        recommendationUnderline: Bool = false
-    ) -> some View {
-        let lanes = Array(ride.lanes.prefix(5))
-        let spacing = lanes.count > 1
-            ? max(4, (width - CGFloat(lanes.count) * iconSize - 24) / CGFloat(lanes.count - 1))
-            : 0
-        return HStack(spacing: spacing) {
-            ForEach(Array(lanes.enumerated()), id: \.offset) { index, turn in
-                VStack(spacing: 2) {
-                    RoundFaceArrow(
-                        symbol: laneSymbol(turn),
-                        color: index == ride.recommendedLane ? palette.route : palette.inactiveLane,
-                        strokeWidth: 6
-                    )
-                    .frame(width: iconSize, height: iconSize)
-                    if recommendationUnderline {
-                        Capsule()
-                            .fill(index == ride.recommendedLane ? palette.route : .clear)
-                            .frame(width: iconSize * 0.85, height: 3)
-                    }
-                }
-            }
-        }
-        .frame(width: width, height: height)
-        .background {
-            if showsBackground {
-                RoundedRectangle(cornerRadius: height / 2)
-                    .fill(palette.card)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: height / 2)
-                            .stroke(palette.cardBorder, lineWidth: 1)
-                    )
-            }
-        }
-        .position(center)
-        .accessibilityHidden(true)
-    }
-
-    private func laneSymbol(_ turn: Int) -> String {
-        switch turn {
-        case 1: return "arrow.turn.up.left"
-        case 2: return "arrow.up.left"
-        case 4: return "arrow.up.right"
-        case 5: return "arrow.turn.up.right"
-        default: return "arrow.up"
-        }
-    }
-
-    private func arrow(_ ride: RoundFace.Ride, size: CGFloat, center: CGPoint) -> some View {
-        RoundFaceArrow(symbol: ride.maneuverSymbol, color: palette.route, strokeWidth: 10)
-            .frame(width: size, height: size)
-            .shadow(color: palette.isLight ? .clear : palette.route.opacity(0.30), radius: 7)
-            .position(center)
-    }
-
-    private func distance(
-        _ ride: RoundFace.Ride,
-        size: CGFloat,
-        width: CGFloat,
-        center: CGPoint,
-        alignment: Alignment
-    ) -> some View {
-        Text(distanceText(ride))
-            .font(.system(size: size, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(palette.ink)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .frame(width: width, alignment: alignment)
-            .position(center)
-    }
-
-    private func distanceText(_ ride: RoundFace.Ride) -> String {
-        if ride.status == .arrived { return "已到达" }
-        guard !ride.distanceValue.isEmpty else { return "" }
-        return "\(ride.distanceValue) \(ride.distanceUnit)"
-    }
-
-    private func guidanceSubtitle(_ ride: RoundFace.Ride) -> String {
-        if !ride.instructionText.isEmpty { return ride.instructionText }
-        let direction: String
-        switch ride.maneuverSymbol {
-        case "arrow.turn.up.left", "arrow.turn.down.left", "arrow.up.left": direction = "左转"
-        case "arrow.turn.up.right", "arrow.turn.down.right", "arrow.up.right": direction = "右转"
-        case "arrow.uturn.down": direction = "掉头"
-        case "flag.checkered": direction = "到达"
-        default: direction = "直行"
-        }
-        return ride.roadName.isEmpty ? direction : "\(ride.roadName) · \(direction)"
-    }
-
-    private func roadLabel(_ ride: RoundFace.Ride, leading: CGFloat, y: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            Circle().fill(palette.detail).frame(width: 5, height: 5).position(x: leading, y: y - 2)
-            Text(ride.roadName.isEmpty ? "导航中" : ride.roadName)
-                .font(.system(size: 12))
-                .tracking(0.5)
-                .foregroundStyle(palette.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .frame(width: 92, alignment: .leading)
-                .position(x: leading + 54, y: y)
-        }
-    }
-
-    private func compass(_ ride: RoundFace.Ride, center: CGPoint) -> some View {
-        ZStack {
-            Circle().fill(palette.card)
-            Circle().stroke(palette.cardBorder, lineWidth: 1)
-            Text("N")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(palette.detail)
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: -8))
-                path.addLine(to: CGPoint(x: 3, y: 5))
-                path.addLine(to: CGPoint(x: 0, y: 2))
-                path.addLine(to: CGPoint(x: -3, y: 5))
-                path.closeSubpath()
-            }
-            .fill(palette.detail.opacity(0.45))
-            .rotationEffect(.degrees(-ride.headingDeg))
-            .offset(y: 11)
-        }
-        .frame(width: 26, height: 26)
-        .position(center)
-    }
-
-    private func remainingPill(
-        _ ride: RoundFace.Ride,
-        center: CGPoint,
-        expanded: Bool = false
-    ) -> some View {
-        HStack(spacing: expanded ? 4 : 8) {
-            if !expanded {
-                Image(systemName: "clock")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.clock)
-            }
-            VStack(spacing: 2) {
-                if expanded {
-                    Text("剩余").font(.system(size: 10)).foregroundStyle(palette.secondary)
-                }
-                Text(remainingText(ride))
-                    .font(.system(size: expanded ? 15 : 13, weight: expanded ? .semibold : .regular))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-        }
-        .frame(width: expanded ? 90 : 122, height: expanded ? 52 : 32)
-        .background {
-            RoundedRectangle(cornerRadius: expanded ? 16 : 16)
-                .fill(palette.card)
-                .overlay(
-                    RoundedRectangle(cornerRadius: expanded ? 16 : 16)
-                        .stroke(palette.cardBorder, lineWidth: palette.isLight ? 1 : 0)
-                )
-        }
-        .position(center)
-    }
-
-    private func remainingColumn(
-        _ ride: RoundFace.Ride,
-        center: CGPoint,
-        valueSize: CGFloat
-    ) -> some View {
-        VStack(spacing: 8) {
-            Text("剩余").font(.system(size: 10)).tracking(1).foregroundStyle(palette.secondary)
-            Text(remainingText(ride))
-                .font(.system(size: valueSize, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(palette.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-        }
-        .frame(width: 94)
-        .position(center)
-    }
-
-    private func remainingText(_ ride: RoundFace.Ride) -> String {
-        guard ride.remainingDurationS > 0 else { return "--" }
-        let minutes = max(1, (ride.remainingDurationS + 30) / 60)
-        if minutes >= 60 {
-            return String(format: "%d时%02d分", minutes / 60, minutes % 60)
-        }
-        return "\(minutes) 分钟"
-    }
-
-    private func signalPill(
-        _ ride: RoundFace.Ride,
-        size: CGSize,
-        center: CGPoint
-    ) -> some View {
-        Group {
-            if ride.signal != .none {
-                HStack(spacing: 10) {
-                    HStack(spacing: 10) {
-                        Circle().fill(lampColor(.red, active: ride.signal)).frame(width: 10, height: 10)
-                        Circle().fill(lampColor(.yellow, active: ride.signal)).frame(width: 10, height: 10)
-                        Circle().fill(lampColor(.green, active: ride.signal)).frame(width: 10, height: 10)
-                    }
-                    Text(ride.signalCountdown > 0 ? "\(ride.signalCountdown)s" : "—")
-                        .font(.system(size: 16, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(palette.ink)
-                }
-                .frame(width: size.width, height: size.height)
-                .background {
-                    Capsule().fill(palette.card)
-                        .overlay(Capsule().stroke(palette.cardBorder, lineWidth: palette.isLight ? 1 : 0))
-                }
-                .position(center)
-            }
-        }
-    }
-
-    private func lampColor(_ lamp: RoundFace.RideSignal, active: RoundFace.RideSignal) -> Color {
-        let isActive = lamp == active
-        if palette.isLight && !isActive { return faceColor(0xD5DCE5) }
-        switch lamp {
-        case .red: return faceColor(isActive ? 0xFF453A : 0x542B2B)
-        case .yellow: return faceColor(isActive ? 0xFFD23F : 0x5C4A21)
-        case .green: return faceColor(isActive ? 0x2FE3A0 : 0x1E3A2E)
-        case .none: return .clear
-        }
-    }
-
-    private func speedLimit(
-        _ ride: RoundFace.Ride,
-        radius: CGFloat,
-        center: CGPoint
-    ) -> some View {
-        Group {
-            if ride.speedLimitKPH > 0 {
-                ZStack {
-                    if ride.isSpeeding {
-                        Circle()
-                            .stroke(palette.speedRed.opacity(palette.isLight ? 0.18 : 0.22), lineWidth: 7)
-                            .frame(width: (radius + 8) * 2, height: (radius + 8) * 2)
-                    }
-                    Circle().fill(.white)
-                    Circle().stroke(palette.limitRed, lineWidth: max(5, radius * 0.235))
-                    Text("\(ride.speedLimitKPH)")
-                        .font(.system(size: radius * 0.88, weight: .bold))
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.65)
-                        .foregroundStyle(faceColor(0x101418))
-                }
-                .frame(width: radius * 2, height: radius * 2)
-                .position(center)
-            }
-        }
-    }
-
-    private func speedNumber(_ ride: RoundFace.Ride, size: CGFloat, center: CGPoint) -> some View {
-        Text("\(ride.speedKPH)")
-            .font(.system(size: size, weight: .semibold))
-            .monospacedDigit()
-            .tracking(0.5)
-            .foregroundStyle(ride.isSpeeding ? palette.speedRed : palette.ink)
-            .lineLimit(1)
-            .minimumScaleFactor(0.65)
-            .position(center)
-    }
-
-    private func speedUnit(center: CGPoint, size: CGFloat) -> some View {
-        Text("km/h")
-            .font(.system(size: size))
-            .tracking(size / 6)
-            .foregroundStyle(palette.secondary)
-            .position(center)
-    }
-
-    private func warningLabel(center: CGPoint, compact: Bool = false) -> some View {
-        Text("超速")
-            .font(.system(size: compact ? 10 : 11, weight: .semibold))
-            .tracking(compact ? 1 : 1.5)
-            .foregroundStyle(palette.speedRed)
-            .frame(width: compact ? 44 : 48, height: compact ? 20 : 22)
-            .background {
-                Capsule().fill(palette.speedRed.opacity(0.16))
-                    .overlay(Capsule().stroke(palette.speedRed.opacity(0.40), lineWidth: 1))
-            }
-            .position(center)
-    }
-
-    private func zoneCard(_ ride: RoundFace.Ride, center: CGPoint) -> some View {
-        compactZone(ride, width: 128, center: center, showsCard: true, large: true)
-    }
-
-    private func compactZone(
-        _ ride: RoundFace.Ride,
-        width: CGFloat,
-        center: CGPoint,
-        showsCard: Bool = false,
-        large: Bool = false
-    ) -> some View {
-        let zone = ride.speedZone
-        let limit = zone.limitKPH > 0 ? zone.limitKPH : ride.speedLimitKPH
-        let averageOver = limit > 0 && zone.averageKPH > limit
-        return VStack(spacing: large ? 5 : 4) {
-            HStack {
-                Text("区间测速")
-                Spacer(minLength: 2)
-                Text("剩 \(zoneDistance(zone.remainingM))")
-            }
-            .font(.system(size: large ? 10 : 9))
-            .foregroundStyle(palette.secondary)
-            HStack(spacing: 3) {
-                Text("\(zone.averageKPH)")
-                    .font(.system(size: large ? 16 : 14, weight: .semibold))
-                    .foregroundStyle(averageOver ? palette.speedRed : palette.ink)
-                Text("/ \(limit > 0 ? String(limit) : "—")")
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.secondary)
-            }
-            zoneProgress(width: width - (large ? 24 : 8), progress: zone.progress)
-        }
-        .monospacedDigit()
-        .frame(width: width, height: large ? 58 : 54)
-        .padding(.horizontal, showsCard && large ? 7 : 0)
-        .background {
-            if showsCard {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(palette.card)
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.cardBorder, lineWidth: 1))
-            }
-        }
-        .position(center)
-    }
-
-    private func zoneDistance(_ meters: Double) -> String {
-        if meters >= 1_000 { return String(format: "%.1f km", meters / 1_000) }
-        return "\(max(0, Int(meters.rounded()))) m"
-    }
-
-    private func zoneProgress(width: CGFloat, progress: Double) -> some View {
-        let fraction = min(1, max(0, progress))
-        return ZStack(alignment: .leading) {
-            Capsule().fill(palette.divider)
-            Capsule().fill(palette.route).frame(width: width * fraction)
-        }
-        .frame(width: width, height: 3)
-    }
-
-    private func rideStatus(_ ride: RoundFace.Ride, center: CGPoint) -> some View {
-        Group {
-            if ride.status == .rerouting || ride.status == .offline || ride.status == .arrived {
-                Text(ride.status == .rerouting ? "重新规划" : ride.status == .offline ? "离线导航" : "已到达")
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(1)
-                    .foregroundStyle(ride.status == .arrived ? palette.route : palette.clock)
-                    .position(center)
-            }
-        }
-    }
-}
-
-// MARK: - Map rendering
-
-private struct RoundFaceMapClip: Shape {
-    let layout: RoundFace.NavigationLayout
-
-    func path(in rect: CGRect) -> Path {
-        if layout == .informationGrid {
-            return Path(ellipseIn: CGRect(x: 137, y: 130, width: 192, height: 192))
-        }
-        return Path(ellipseIn: rect)
-    }
-}
-
-private struct RoundFaceMapView: View {
-    let ride: RoundFace.Ride
-    let layout: RoundFace.NavigationLayout
-    let palette: RoundFacePalette
-
-    var body: some View {
-        Canvas { context, _ in
-            if ride.mapRoads.isEmpty {
-                decorativeRoads(in: &context)
-            } else {
-                for building in ride.mapBuildings where building.points.count >= 3 {
-                    let path = mappedPath(building.points, close: true)
-                    context.fill(path, with: .color(palette.road.opacity(0.45)))
-                }
-                for road in ride.mapRoads where road.points.count >= 2 {
-                    context.stroke(
-                        mappedPath(road.points),
-                        with: .color(palette.road),
-                        style: StrokeStyle(
-                            lineWidth: roadWidth(road.kind), lineCap: .round, lineJoin: .round
-                        )
-                    )
-                }
-            }
-            if ride.route.count >= 2 {
-                let route = mappedPath(ride.route)
-                let widths = routeWidths
-                context.stroke(
-                    route, with: .color(palette.route.opacity(0.14)),
-                    style: StrokeStyle(lineWidth: widths.outer + 10, lineCap: .round, lineJoin: .round)
-                )
-                context.stroke(
-                    route, with: .color(palette.routeCasing),
-                    style: StrokeStyle(lineWidth: widths.outer, lineCap: .round, lineJoin: .round)
-                )
-                context.stroke(
-                    route, with: .color(palette.route),
-                    style: StrokeStyle(lineWidth: widths.inner, lineCap: .round, lineJoin: .round)
-                )
-            }
-            drawRider(in: &context)
-        }
-        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
-        .clipShape(RoundFaceMapClip(layout: layout))
-        .allowsHitTesting(false)
-    }
-
-    private var routeWidths: (outer: CGFloat, inner: CGFloat) {
-        switch layout {
-        case .minimal: return (22, 9)
-        case .splitMap: return (18, 8)
-        case .hudArc: return (26, 10)
-        case .informationGrid: return (14, 6)
-        }
-    }
-
-    private func mapPoint(_ point: CGPoint) -> CGPoint {
-        let base = RoundFace.vehicle
-        switch layout {
-        case .minimal:
-            return CGPoint(x: point.x + 85, y: point.y + 133)
-        case .splitMap:
-            return CGPoint(x: point.x, y: point.y - 51)
-        case .hudArc:
-            return CGPoint(x: point.x + 97, y: point.y + 157)
-        case .informationGrid:
-            let center = CGPoint(x: 233, y: 233)
-            return CGPoint(
-                x: center.x + (point.x - base.x) * 0.55,
-                y: center.y + (point.y - base.y) * 0.55 + 33
-            )
-        }
-    }
-
-    private func mappedPath(_ points: [CGPoint], close: Bool = false) -> Path {
-        var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: mapPoint(first))
-        for point in points.dropFirst() { path.addLine(to: mapPoint(point)) }
-        if close { path.closeSubpath() }
-        return path
-    }
-
-    private func roadWidth(_ kind: String) -> CGFloat {
-        let base: CGFloat = layout == .informationGrid ? 3 : 5
-        switch kind {
-        case "motorway", "motorway_link", "trunk", "trunk_link": return base * 2
-        case "primary", "primary_link": return base * 1.6
-        case "secondary", "secondary_link": return base * 1.3
-        default: return base
-        }
-    }
-
-    private func drawRider(in context: inout GraphicsContext) {
-        let point = mapPoint(RoundFace.vehicle)
-        let radius: CGFloat = layout == .informationGrid ? 6 : 9
-        let outer = Path(ellipseIn: CGRect(
-            x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2
-        ))
-        context.fill(outer, with: .color(palette.mapSurface))
-        context.stroke(outer, with: .color(palette.route), lineWidth: layout == .informationGrid ? 3 : 5)
-        if layout == .splitMap {
-            context.fill(Path(ellipseIn: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)), with: .color(palette.route))
-        }
-    }
-
-    private func decorativeRoads(in context: inout GraphicsContext) {
-        let lines: [[CGPoint]]
-        switch layout {
-        case .minimal:
-            lines = [
-                [CGPoint(x: -20, y: 318), CGPoint(x: 150, y: 294), CGPoint(x: 320, y: 262), CGPoint(x: 486, y: 214)],
-                [CGPoint(x: 74, y: -20), CGPoint(x: 96, y: 130), CGPoint(x: 88, y: 330), CGPoint(x: 52, y: 486)],
-                [CGPoint(x: 330, y: -30), CGPoint(x: 346, y: 120), CGPoint(x: 330, y: 330), CGPoint(x: 306, y: 500)],
-                [CGPoint(x: -20, y: 150), CGPoint(x: 486, y: 118)],
-                [CGPoint(x: -20, y: 412), CGPoint(x: 486, y: 372)],
-            ]
-        case .splitMap:
-            lines = [
-                [CGPoint(x: 73, y: -20), CGPoint(x: 73, y: 486)],
-                [CGPoint(x: 153, y: -20), CGPoint(x: 153, y: 486)],
-                [CGPoint(x: 233, y: -20), CGPoint(x: 233, y: 486)],
-                [CGPoint(x: 313, y: -20), CGPoint(x: 313, y: 486)],
-                [CGPoint(x: 393, y: -20), CGPoint(x: 393, y: 486)],
-                [CGPoint(x: -20, y: 96), CGPoint(x: 486, y: 96)],
-                [CGPoint(x: -20, y: 176), CGPoint(x: 486, y: 176)],
-                [CGPoint(x: -20, y: 256), CGPoint(x: 486, y: 256)],
-                [CGPoint(x: -20, y: 430), CGPoint(x: 486, y: 60)],
-            ]
-        case .hudArc:
-            lines = [
-                [CGPoint(x: -10, y: 380), CGPoint(x: 120, y: 340), CGPoint(x: 320, y: 320), CGPoint(x: 476, y: 300)],
-                [CGPoint(x: 60, y: 130), CGPoint(x: 180, y: 152), CGPoint(x: 300, y: 140), CGPoint(x: 420, y: 106)],
-                [CGPoint(x: 120, y: -10), CGPoint(x: 160, y: 120), CGPoint(x: 150, y: 330), CGPoint(x: 130, y: 476)],
-                [CGPoint(x: 350, y: -10), CGPoint(x: 330, y: 140), CGPoint(x: 340, y: 340), CGPoint(x: 360, y: 476)],
-                [CGPoint(x: -10, y: 210), CGPoint(x: 476, y: 186)],
-            ]
-        case .informationGrid:
-            lines = [
-                [CGPoint(x: 190, y: 128), CGPoint(x: 190, y: 324)],
-                [CGPoint(x: 233, y: 128), CGPoint(x: 233, y: 324)],
-                [CGPoint(x: 276, y: 128), CGPoint(x: 276, y: 324)],
-                [CGPoint(x: 135, y: 178), CGPoint(x: 331, y: 178)],
-                [CGPoint(x: 135, y: 274), CGPoint(x: 331, y: 274)],
-                [CGPoint(x: 137, y: 302), CGPoint(x: 329, y: 146)],
-            ]
-        }
-        for (index, line) in lines.enumerated() {
-            var path = Path()
-            path.addLines(line)
-            context.stroke(
-                path, with: .color(palette.road),
-                style: StrokeStyle(
-                    lineWidth: index < 3 ? (layout == .informationGrid ? 7 : 10) : 6,
-                    lineCap: .round, lineJoin: .round
-                )
-            )
-        }
-    }
-}
-
-// MARK: - Vector glyphs
-
-private struct RoundFaceArrow: View {
-    let symbol: String?
-    let color: Color
-    let strokeWidth: CGFloat
-
-    var body: some View {
-        if symbol == "flag.checkered" {
-            Image(systemName: "flag.checkered")
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(color)
-        } else {
-            Canvas { context, size in
-                let scale = size.width / 64
-                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                    CGPoint(x: x * scale, y: y * scale)
-                }
-                func stroke(_ path: Path) {
-                    context.stroke(
-                        path, with: .color(color),
-                        style: StrokeStyle(
-                            lineWidth: strokeWidth * scale, lineCap: .round, lineJoin: .round
-                        )
-                    )
-                }
-                var shaft = Path()
-                var head = Path()
-                switch symbol {
-                case "arrow.turn.up.left", "arrow.turn.down.left":
-                    shaft.move(to: point(41, 57))
-                    shaft.addLine(to: point(41, 36))
-                    shaft.addQuadCurve(to: point(30, 25), control: point(41, 25))
-                    shaft.addLine(to: point(18, 25))
-                    head.move(to: point(30, 13))
-                    head.addLine(to: point(18, 25))
-                    head.addLine(to: point(30, 37))
-                case "arrow.turn.up.right", "arrow.turn.down.right", "arrow.triangle.turn.up.right.circle":
-                    shaft.move(to: point(23, 57))
-                    shaft.addLine(to: point(23, 36))
-                    shaft.addQuadCurve(to: point(34, 25), control: point(23, 25))
-                    shaft.addLine(to: point(46, 25))
-                    head.move(to: point(34, 13))
-                    head.addLine(to: point(46, 25))
-                    head.addLine(to: point(34, 37))
-                case "arrow.uturn.down":
-                    shaft.move(to: point(44, 57))
-                    shaft.addLine(to: point(44, 30))
-                    shaft.addQuadCurve(to: point(28, 14), control: point(44, 14))
-                    shaft.addQuadCurve(to: point(12, 30), control: point(12, 14))
-                    shaft.addLine(to: point(12, 35))
-                    head.move(to: point(6.5, 29.5))
-                    head.addLine(to: point(16, 39))
-                    head.addLine(to: point(25.5, 29.5))
-                case "arrow.up.left":
-                    shaft.move(to: point(40.9, 55))
-                    shaft.addLine(to: point(22.7, 16.1))
-                    head.move(to: point(17.3, 32.9))
-                    head.addLine(to: point(22.7, 16.1))
-                    head.addLine(to: point(39.1, 22.8))
-                case "arrow.up.right":
-                    shaft.move(to: point(23.1, 55))
-                    shaft.addLine(to: point(41.3, 16.1))
-                    head.move(to: point(46.7, 32.9))
-                    head.addLine(to: point(41.3, 16.1))
-                    head.addLine(to: point(24.9, 22.8))
-                default:
-                    shaft.move(to: point(32, 57))
-                    shaft.addLine(to: point(32, 16))
-                    head.move(to: point(19, 29))
-                    head.addLine(to: point(32, 15))
-                    head.addLine(to: point(45, 29))
-                }
-                stroke(shaft)
-                stroke(head)
-            }
-        }
-    }
-}
-
-private struct RoundFaceLifecycleGlyph: View {
-    let lifecycle: RoundFace.Lifecycle
-    let palette: RoundFacePalette
-
-    var body: some View {
+    private func lifecycleSymbol(_ lifecycle: RoundFace.Lifecycle) -> some View {
         Canvas { context, size in
+            // The shared LVGL renderer measures its symbol in a 150-unit square.
             context.scaleBy(x: size.width / 150, y: size.height / 150)
+            let graphite = Color(red: 0x30 / 255, green: 0x35 / 255, blue: 0x39 / 255)
             func disc(_ x: CGFloat, _ y: CGFloat, _ diameter: CGFloat, _ color: Color) {
-                context.fill(Path(ellipseIn: CGRect(
-                    x: x - diameter / 2, y: y - diameter / 2, width: diameter, height: diameter
-                )), with: .color(color))
+                let rect = CGRect(x: x - diameter / 2, y: y - diameter / 2,
+                                  width: diameter, height: diameter)
+                context.fill(Path(ellipseIn: rect), with: .color(color))
             }
             func line(_ points: [CGPoint], _ color: Color, width: CGFloat) {
                 var path = Path()
                 path.addLines(points)
-                context.stroke(path, with: .color(color), style: StrokeStyle(
-                    lineWidth: width, lineCap: .round, lineJoin: .round
-                ))
+                context.stroke(path, with: .color(color),
+                               style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
             }
             switch lifecycle {
             case .phoneOffline, .connecting:
-                disc(31, 74, 54, palette.secondary)
-                disc(31, 74, 48, palette.mapSurface)
-                line([CGPoint(x: 23, y: 82), CGPoint(x: 31, y: 62), CGPoint(x: 39, y: 82),
-                      CGPoint(x: 31, y: 78), CGPoint(x: 23, y: 82)], palette.ink, width: 2)
-                context.stroke(Path(roundedRect: CGRect(x: 103, y: 41, width: 34, height: 65), cornerRadius: 6),
-                               with: .color(palette.ink), lineWidth: 2)
-                for index in 0 ..< 3 {
-                    disc(CGFloat(68 + 11 * index), 74, 3,
-                         palette.detail.opacity(lifecycle == .connecting ? 0.4 + 0.26 * Double(index) : 0.78))
+                disc(31, 74, 54, Self.soft)
+                disc(31, 74, 50, graphite)
+                disc(31, 74, 43, Self.black)
+                line([CGPoint(x: 23, y: 82), CGPoint(x: 31, y: 62),
+                      CGPoint(x: 39, y: 82), CGPoint(x: 31, y: 78), CGPoint(x: 23, y: 82)],
+                     Self.white, width: 2)
+                let phone = CGRect(x: 103, y: 41, width: 34, height: 65)
+                context.stroke(Path(roundedRect: phone, cornerRadius: 6),
+                               with: .color(Self.white), lineWidth: 2)
+                line([CGPoint(x: 117, y: 46), CGPoint(x: 123, y: 46)], Self.soft, width: 2)
+                line([CGPoint(x: 115, y: 101), CGPoint(x: 125, y: 101)], Self.soft, width: 2)
+                let ice = Color(red: 0xB8 / 255, green: 0xED / 255, blue: 0xF5 / 255)
+                for i in 0..<3 {
+                    let opacity = lifecycle == .connecting ? 0.4 + 0.26 * Double(i) : 0.78
+                    disc(CGFloat(68 + 11 * i), 74, 3, ice.opacity(opacity))
                 }
             case .connected:
-                context.stroke(Path(ellipseIn: CGRect(x: 6.5, y: 4.5, width: 137, height: 137)),
-                               with: .color(palette.route.opacity(0.5)), lineWidth: 3)
-                disc(75, 73, 92, palette.route)
+                let halo = CGRect(x: 6.5, y: 4.5, width: 137, height: 137)
+                context.stroke(Path(ellipseIn: halo), with: .color(Self.green.opacity(0.5)), lineWidth: 3)
+                disc(75, 73, 92, Self.green)
                 line([CGPoint(x: 53, y: 74), CGPoint(x: 69, y: 89), CGPoint(x: 99, y: 55)],
-                     palette.mapSurface, width: 9)
+                     Self.black, width: 9)
             case .ready, .planning:
                 let route = [CGPoint(x: 34, y: 113), CGPoint(x: 50, y: 91),
                              CGPoint(x: 80, y: 98), CGPoint(x: 111, y: 48)]
-                line(route, palette.roadDetail, width: 12)
-                line(route, palette.ink, width: 5)
-                disc(34, 113, 16, palette.ink)
-                context.stroke(Path(ellipseIn: CGRect(x: 100.5, y: 37.5, width: 21, height: 21)),
-                               with: .color(palette.ink), lineWidth: 5)
-                disc(111, 48, 7, palette.ink)
+                line(route, graphite, width: 12)
+                line(route, Self.white, width: 5)
+                if lifecycle == .ready {
+                    disc(34, 113, 25, Self.white.opacity(0.74))
+                }
+                disc(34, 113, 16, Self.white)
+                let end = CGRect(x: 100.5, y: 37.5, width: 21, height: 21)
+                context.stroke(Path(ellipseIn: end), with: .color(Self.white), lineWidth: 5)
+                disc(111, 48, 7, Self.white)
             }
         }
     }
-}
 
-struct ArcShape: Shape {
-    var startDegrees: Double
-    var sweepDegrees: Double
+    // MARK: Map underlay
 
-    func path(in rect: CGRect) -> Path {
+    /// Static decorative street grid (design sheet §3 / gen.js `mapBg`, seed 1:
+    /// rotate -7°, skew 26 / -14, majors v[1,4] h[2]) used by the demo mirror
+    /// and whenever no projected OSM scene is available.
+    private var staticMap: some View {
+        Canvas { context, _ in
+            var ctx = context
+            ctx.translateBy(x: 233, y: 233)
+            ctx.rotate(by: .degrees(-7))
+            ctx.translateBy(x: -233, y: -233)
+            let v: [CGFloat] = [70, 140, 210, 280, 350, 420]
+            let h: [CGFloat] = [64, 134, 204, 274, 344, 414]
+            for i in 0 ..< v.count - 1 {
+                for j in 0 ..< h.count - 1 {
+                    let rect = CGRect(x: v[i] + 5, y: h[j] + 5,
+                                      width: v[i + 1] - v[i] - 10,
+                                      height: h[j + 1] - h[j] - 10)
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 4),
+                             with: .color(ClassicTheme.block))
+                }
+            }
+            let vMajor: [Int] = [1, 4]
+            let hMajor: [Int] = [2]
+            for i in v.indices {
+                var path = Path()
+                path.move(to: CGPoint(x: v[i], y: -40))
+                path.addLine(to: CGPoint(x: v[i] + 26, y: 506))
+                let major = vMajor.contains(i)
+                ctx.stroke(path, with: .color(major ? ClassicTheme.roadMajor : ClassicTheme.road),
+                           style: StrokeStyle(lineWidth: major ? 9 : 4))
+            }
+            for j in h.indices {
+                var path = Path()
+                path.move(to: CGPoint(x: -40, y: h[j]))
+                path.addLine(to: CGPoint(x: 506, y: h[j] - 14))
+                let major = hMajor.contains(j)
+                ctx.stroke(path, with: .color(major ? ClassicTheme.roadMajor : ClassicTheme.road),
+                           style: StrokeStyle(lineWidth: major ? 9 : 4))
+            }
+            let pois: [CGRect] = [
+                CGRect(x: 86, y: 80, width: 40, height: 40),
+                CGRect(x: 226, y: 150, width: 40, height: 40),
+                CGRect(x: 296, y: 290, width: 40, height: 40),
+                CGRect(x: 156, y: 360, width: 40, height: 40),
+            ]
+            for poi in pois {
+                ctx.fill(Path(roundedRect: poi, cornerRadius: 3),
+                         with: .color(ClassicTheme.blockEdge))
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    @ViewBuilder
+    private func mapUnderlay(_ ride: RoundFace.Ride) -> some View {
+        if ride.demoState >= 0 || ride.mapRoads.isEmpty {
+            staticMap
+        } else {
+            liveMap(ride)
+        }
+    }
+
+    /// Real projected OSM geometry recoloured into the classic palette.
+    private func liveMap(_ ride: RoundFace.Ride) -> some View {
+        ZStack {
+            if !ride.mapBuildings.isEmpty {
+                Path { path in
+                    for building in ride.mapBuildings where building.points.count >= 3 {
+                        guard let first = building.points.first else { continue }
+                        path.move(to: first)
+                        for point in building.points.dropFirst() {
+                            path.addLine(to: point)
+                        }
+                        path.closeSubpath()
+                    }
+                }
+                .fill(ClassicTheme.block)
+                .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+            }
+            ForEach(Array(ride.mapRoads.enumerated()), id: \.offset) { _, road in
+                Path { path in
+                    guard let first = road.points.first else { return }
+                    path.move(to: first)
+                    for point in road.points.dropFirst() {
+                        path.addLine(to: point)
+                    }
+                }
+                .stroke(
+                    isMajorRoad(road.kind) ? ClassicTheme.roadMajor : ClassicTheme.road,
+                    style: StrokeStyle(
+                        lineWidth: isMajorRoad(road.kind) ? 9 : 4,
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    private func isMajorRoad(_ kind: String) -> Bool {
+        switch kind {
+        case "motorway", "motorway_link", "trunk", "trunk_link",
+             "primary", "primary_link":
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: Ride widgets (centres per design sheet §4, 466 grid)
+
+    private func rideWidgets(_ ride: RoundFace.Ride) -> some View {
+        ZStack {
+            routeLayer(ride)
+            if !ride.lanes.isEmpty {
+                laneStrip(ride)
+            }
+            distanceRow(ride)
+            progressArc(ride)
+            if ride.signal == .red, ride.signalCountdown > 0 {
+                signalPin(ride)
+            }
+            if ride.status == .navigating || ride.status == .rerouting {
+                speedDisc(ride)
+            }
+            cameraIcon
+            if ride.speedLimitKPH > 0 {
+                limitDisc(ride)
+            }
+            if ride.zoneActive {
+                zoneCard(ride)
+            }
+            if ride.status == .arrived {
+                Text("已到达目的地")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(ClassicTheme.text)
+                    .fixedSize()
+                    .position(x: 233, y: 150)
+            }
+            if ride.status == .rerouting || ride.status == .offline {
+                Text(ride.status == .rerouting ? "重新规划中" : "信号弱 · 离线")
+                    .font(.system(size: 17, weight: .bold))
+                    .tracking(1)
+                    .foregroundStyle(ClassicTheme.text)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(ClassicTheme.white08))
+                    .position(x: 233, y: 330)
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    private func isSpeeding(_ ride: RoundFace.Ride) -> Bool {
+        ride.speedLimitKPH > 0 && ride.speedKPH > ride.speedLimitKPH
+    }
+
+    // MARK: Route, travelled tail and position dart
+
+    /// Demo states reuse the finalized design paths (gen.js S1…S4); live rides
+    /// stroke the projected polyline instead.
+    private func routePath(_ ride: RoundFace.Ride) -> Path {
         var path = Path()
-        path.addArc(
-            center: CGPoint(x: rect.midX, y: rect.midY),
-            radius: min(rect.width, rect.height) / 2,
-            startAngle: .degrees(startDegrees),
-            endAngle: .degrees(startDegrees + sweepDegrees),
-            clockwise: sweepDegrees < 0
-        )
+        if ride.demoState >= 0 {
+            switch ride.demoState {
+            case 0: // S1 `M233 308 V196`
+                path.move(to: CGPoint(x: 233, y: 308))
+                path.addLine(to: CGPoint(x: 233, y: 196))
+            case 2: // S3 `M233 308 V252`
+                path.move(to: CGPoint(x: 233, y: 308))
+                path.addLine(to: CGPoint(x: 233, y: 252))
+            case 3: // S4 elbow, horizontal arm stops before the limit disc
+                addRightElbow(to: 356, in: &path)
+            default: // S2 `M233 308 V300 Q233 266 267 266 H414`
+                addRightElbow(to: 414, in: &path)
+            }
+            return path
+        }
+        guard ride.route.count >= 2 else { return path }
+        path.addLines(ride.route)
         return path
+    }
+
+    private func addRightElbow(to endX: CGFloat, in path: inout Path) {
+        path.move(to: CGPoint(x: 233, y: 308))
+        path.addLine(to: CGPoint(x: 233, y: 300))
+        path.addQuadCurve(to: CGPoint(x: 267, y: 266),
+                          control: CGPoint(x: 233, y: 266))
+        path.addLine(to: CGPoint(x: endX, y: 266))
+    }
+
+    @ViewBuilder
+    private func routeLayer(_ ride: RoundFace.Ride) -> some View {
+        let path = routePath(ride)
+        if !path.isEmpty {
+            // Route: 10 px white, round caps and rounded elbows.
+            path.stroke(ClassicTheme.route,
+                        style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round))
+        }
+        // Travelled grey tail: 7 px, ay+14 … ay+26 below the dart.
+        Path { tail in
+            tail.move(to: CGPoint(x: RoundFace.vehicle.x, y: RoundFace.vehicle.y + 14))
+            tail.addLine(to: CGPoint(x: RoundFace.vehicle.x, y: RoundFace.vehicle.y + 26))
+        }
+        .stroke(ClassicTheme.routeTail,
+                style: StrokeStyle(lineWidth: 7, lineCap: .round))
+        positionDart
+    }
+
+    /// Current-position dart (gen.js `wRoute` cur path), 26×30 rounded dart in
+    /// two passes: 7 px dark outline under, 2.5 px body over.
+    private var positionDart: some View {
+        Canvas { context, _ in
+            let ax = RoundFace.vehicle.x
+            let ay = RoundFace.vehicle.y
+            var dart = Path()
+            dart.move(to: CGPoint(x: ax, y: ay - 19))
+            dart.addCurve(to: CGPoint(x: ax + 13, y: ay + 11),
+                          control1: CGPoint(x: ax + 4, y: ay - 12),
+                          control2: CGPoint(x: ax + 10, y: ay + 2))
+            dart.addCurve(to: CGPoint(x: ax, y: ay + 5.5),
+                          control1: CGPoint(x: ax + 8, y: ay + 9),
+                          control2: CGPoint(x: ax + 3, y: ay + 6.5))
+            dart.addCurve(to: CGPoint(x: ax - 13, y: ay + 11),
+                          control1: CGPoint(x: ax - 3, y: ay + 6.5),
+                          control2: CGPoint(x: ax - 8, y: ay + 9))
+            dart.addCurve(to: CGPoint(x: ax, y: ay - 19),
+                          control1: CGPoint(x: ax - 10, y: ay + 2),
+                          control2: CGPoint(x: ax - 4, y: ay - 12))
+            dart.closeSubpath()
+            context.fill(dart, with: .color(ClassicTheme.arrowEdge))
+            context.stroke(dart, with: .color(ClassicTheme.arrowEdge),
+                           style: StrokeStyle(lineWidth: 7, lineJoin: .round))
+            context.fill(dart, with: .color(ClassicTheme.arrow))
+            context.stroke(dart, with: .color(ClassicTheme.arrow),
+                           style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    // MARK: Lane strip, centre (233, 84)
+
+    private func laneStrip(_ ride: RoundFace.Ride) -> some View {
+        Canvas { context, _ in
+            let lanes = Array(ride.lanes.prefix(5))
+            guard !lanes.isEmpty else { return }
+            let startX = 233 - CGFloat(lanes.count - 1) * 48 / 2
+            for (index, turn) in lanes.enumerated() {
+                let cx = startX + CGFloat(index) * 48
+                let lit = laneLit(ride, index: index)
+                if lit {
+                    let cell = CGRect(x: cx - 20, y: 84 - 20, width: 40, height: 40)
+                    context.fill(Path(roundedRect: cell, cornerRadius: 12),
+                                 with: .color(ClassicTheme.white08))
+                }
+                drawLaneGlyph(laneKind(turn), cx: cx, cy: 84, on: lit, in: &context)
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    private func laneLit(_ ride: RoundFace.Ride, index: Int) -> Bool {
+        if ride.laneLit.indices.contains(index) { return ride.laneLit[index] }
+        return index == ride.recommendedLane
+    }
+
+    private enum ManeuverKind: Hashable {
+        case straight, left, right, slightLeft, slightRight, arrive
+    }
+
+    private func laneKind(_ turn: Int) -> ManeuverKind {
+        switch turn {
+        case 1: return .left
+        case 2: return .slightLeft
+        case 4: return .slightRight
+        case 5: return .right
+        default: return .straight
+        }
+    }
+
+    private func maneuverKind(_ symbol: String?) -> ManeuverKind {
+        switch symbol {
+        case "arrow.up.left": return .slightLeft
+        case "arrow.up.right": return .slightRight
+        case "arrow.turn.up.left", "arrow.turn.down.left",
+             "arrow.uturn.down": return .left
+        case "arrow.turn.up.right", "arrow.turn.down.right",
+             "arrow.triangle.turn.up.right.circle": return .right
+        case "flag.checkered": return .arrive
+        default: return .straight
+        }
+    }
+
+    /// The classic sheet only draws straight / left / right glyphs.
+    private func normalized(_ kind: ManeuverKind) -> ManeuverKind {
+        switch kind {
+        case .slightLeft: return .left
+        case .slightRight: return .right
+        case .arrive: return .straight
+        default: return kind
+        }
+    }
+
+    /// Lane glyph shapes from gen.js `laneGlyph`: stroke 6, round caps.
+    private func drawLaneGlyph(_ kind: ManeuverKind, cx: CGFloat, cy: CGFloat,
+                               on: Bool, in context: inout GraphicsContext) {
+        let color = on ? ClassicTheme.text : ClassicTheme.laneOff
+        let style = StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
+        switch normalized(kind) {
+        case .straight:
+            var shaft = Path()
+            shaft.move(to: CGPoint(x: cx, y: cy + 13))
+            shaft.addLine(to: CGPoint(x: cx, y: cy - 9))
+            context.stroke(shaft, with: .color(color), style: style)
+            var head = Path()
+            head.move(to: CGPoint(x: cx - 8, y: cy - 1))
+            head.addLine(to: CGPoint(x: cx, y: cy - 12))
+            head.addLine(to: CGPoint(x: cx + 8, y: cy - 1))
+            context.stroke(head, with: .color(color), style: style)
+        case .left, .right:
+            let dir: CGFloat = kind == .left ? -1 : 1
+            var shaft = Path()
+            shaft.move(to: CGPoint(x: cx - 10 * dir, y: cy + 13))
+            shaft.addLine(to: CGPoint(x: cx - 10 * dir, y: cy + 1))
+            shaft.addQuadCurve(to: CGPoint(x: cx - 3 * dir, y: cy - 6),
+                               control: CGPoint(x: cx - 10 * dir, y: cy - 6))
+            shaft.addLine(to: CGPoint(x: cx + 10 * dir, y: cy - 6))
+            context.stroke(shaft, with: .color(color), style: style)
+            var head = Path()
+            head.move(to: CGPoint(x: cx + 4 * dir, y: cy - 12))
+            head.addLine(to: CGPoint(x: cx + 12 * dir, y: cy - 6))
+            head.addLine(to: CGPoint(x: cx + 4 * dir, y: cy))
+            context.stroke(head, with: .color(color), style: style)
+        default:
+            break
+        }
+    }
+
+    // MARK: Maneuver + distance row, centre (233, 150)
+
+    /// Icon ×1.18 (≈58 high, 6.5 px stroke) + 62 px digits + 26 px unit, the
+    /// whole group centred on 233 with the gen.js `wDistance` width algorithm
+    /// (wi 41/51, dw 34, uw 22, g1 10, g2 4).
+    @ViewBuilder
+    private func distanceRow(_ ride: RoundFace.Ride) -> some View {
+        if ride.status != .arrived,
+           let symbol = ride.maneuverSymbol,
+           !ride.distanceValue.isEmpty {
+            let kind = normalized(maneuverKind(symbol))
+            let iconWidth: CGFloat = kind == .straight ? 41 : 51
+            let digitWidth: CGFloat = 34
+            let unitWidth: CGFloat = 22
+            let gapIcon: CGFloat = 10
+            let gapUnit: CGFloat = 4
+            let numberWidth = CGFloat(ride.distanceValue.count) * digitWidth
+            let total = iconWidth + gapIcon + numberWidth + gapUnit + unitWidth
+            let x0 = 233 - total / 2
+            let iconX = x0 + iconWidth / 2
+            let numberX = x0 + iconWidth + gapIcon
+            let unitX = numberX + numberWidth + gapUnit
+            ZStack {
+                maneuverIcon(kind)
+                    .frame(width: iconWidth, height: 58)
+                    .position(x: iconX, y: 144)
+                Text(ride.distanceValue)
+                    .font(.system(size: 62, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(ClassicTheme.text)
+                    .fixedSize()
+                    // SVG baseline y = 166; SwiftUI centres on the frame.
+                    .position(x: numberX + numberWidth / 2, y: 166 - 21.7)
+                Text(ride.distanceUnit)
+                    .font(.system(size: 26, weight: .regular))
+                    .foregroundStyle(ClassicTheme.dim)
+                    .fixedSize()
+                    .position(x: unitX + unitWidth / 2, y: 166 - 9.1)
+            }
+        }
+    }
+
+    /// Maneuver glyph from gen.js `maneuverGlyph`, scaled ×1.18, 6.5 px stroke.
+    private func maneuverIcon(_ kind: ManeuverKind) -> some View {
+        Canvas { context, size in
+            var ctx = context
+            ctx.translateBy(x: size.width / 2, y: size.height / 2)
+            ctx.scaleBy(x: 1.18, y: 1.18)
+            let style = StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
+            switch kind {
+            case .straight:
+                var shaft = Path()
+                shaft.move(to: CGPoint(x: 0, y: 26))
+                shaft.addLine(to: CGPoint(x: 0, y: -20))
+                ctx.stroke(shaft, with: .color(ClassicTheme.route), style: style)
+                var head = Path()
+                head.move(to: CGPoint(x: -14, y: -5))
+                head.addLine(to: CGPoint(x: 0, y: -23))
+                head.addLine(to: CGPoint(x: 14, y: -5))
+                ctx.stroke(head, with: .color(ClassicTheme.route), style: style)
+            case .left, .right:
+                let dir: CGFloat = kind == .left ? -1 : 1
+                var shaft = Path()
+                shaft.move(to: CGPoint(x: -15 * dir, y: 26))
+                shaft.addLine(to: CGPoint(x: -15 * dir, y: 2))
+                shaft.addQuadCurve(to: CGPoint(x: -4 * dir, y: -10),
+                                   control: CGPoint(x: -15 * dir, y: -10))
+                shaft.addLine(to: CGPoint(x: 18 * dir, y: -10))
+                ctx.stroke(shaft, with: .color(ClassicTheme.route), style: style)
+                var head = Path()
+                head.move(to: CGPoint(x: 8 * dir, y: -22))
+                head.addLine(to: CGPoint(x: 22 * dir, y: -10))
+                head.addLine(to: CGPoint(x: 8 * dir, y: 2))
+                ctx.stroke(head, with: .color(ClassicTheme.route), style: style)
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: Left progress arc, r 217
+
+    /// 8 px white round-cap arc hugging the left rim: sweeps 160° → 160°+70°·p
+    /// (p = route progress; the four design screens land on 214/222/204/230°).
+    @ViewBuilder
+    private func progressArc(_ ride: RoundFace.Ride) -> some View {
+        let progress = CGFloat(min(1_000, max(0, ride.progressPermille))) / 1_000
+        let endAngle = 160 + 70 * progress
+        if endAngle > 160.5 {
+            Canvas { context, _ in
+                var path = Path()
+                let radius: CGFloat = 217
+                var degrees: CGFloat = 160
+                var first = true
+                while degrees < endAngle {
+                    appendArcPoint(&path, degrees: degrees, radius: radius, first: &first)
+                    degrees += 2
+                }
+                appendArcPoint(&path, degrees: endAngle, radius: radius, first: &first)
+                context.stroke(path, with: .color(ClassicTheme.route),
+                               style: StrokeStyle(lineWidth: 8, lineCap: .round))
+            }
+            .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+        }
+    }
+
+    private func appendArcPoint(_ path: inout Path, degrees: CGFloat,
+                                radius: CGFloat, first: inout Bool) {
+        let radians = degrees * .pi / 180
+        let point = CGPoint(x: 233 + radius * cos(radians),
+                            y: 233 + radius * sin(radians))
+        if first {
+            path.move(to: point)
+            first = false
+        } else {
+            path.addLine(to: point)
+        }
+    }
+
+    // MARK: Signal row, y = 228
+
+    /// Red teardrop pin at (62, 228): 42×56 drop (ball r21, tip +34) with the
+    /// white countdown (21 px single digit / 19 px double digits). Red only.
+    private func signalPin(_ ride: RoundFace.Ride) -> some View {
+        ZStack {
+            Canvas { context, _ in
+                let cx: CGFloat = 62
+                let cy: CGFloat = 228
+                var drop = Path()
+                drop.move(to: CGPoint(x: cx, y: cy + 34))
+                drop.addCurve(to: CGPoint(x: cx - 21, y: cy - 2),
+                              control1: CGPoint(x: cx - 4, y: cy + 22),
+                              control2: CGPoint(x: cx - 21, y: cy + 16))
+                var degrees: CGFloat = 180
+                while degrees < 360 {
+                    degrees += 6
+                    let radians = degrees * .pi / 180
+                    drop.addLine(to: CGPoint(x: cx + 21 * cos(radians),
+                                             y: cy - 2 + 21 * sin(radians)))
+                }
+                drop.addCurve(to: CGPoint(x: cx, y: cy + 34),
+                              control1: CGPoint(x: cx + 21, y: cy + 16),
+                              control2: CGPoint(x: cx + 4, y: cy + 22))
+                drop.closeSubpath()
+                context.fill(drop, with: .color(ClassicTheme.red))
+            }
+            .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+            Text("\(ride.signalCountdown)")
+                .font(.system(size: ride.signalCountdown > 9 ? 19 : 21, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .position(x: 62, y: 226.5)
+        }
+    }
+
+    /// Speed disc at (126, 228): ⌀56, 10% white fill + 16% rim, 28 px digits,
+    /// no unit; the number turns dark red while overspeed.
+    private func speedDisc(_ ride: RoundFace.Ride) -> some View {
+        ZStack {
+            Circle().fill(ClassicTheme.white10)
+            Circle().strokeBorder(ClassicTheme.white16, lineWidth: 1)
+            Text("\(ride.speedKPH)")
+                .font(.system(size: 28, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(isSpeeding(ride) ? ClassicTheme.red : ClassicTheme.text)
+        }
+        .frame(width: 56, height: 56)
+        .position(x: 126, y: 228)
+    }
+
+    /// Speed camera (电子眼) at (330, 228): solid white CCTV bullet-cam
+    /// silhouette, mirrored horizontally (gen.js `wCam`).
+    private var cameraIcon: some View {
+        Canvas { context, _ in
+            var base = context
+            base.translateBy(x: 330, y: 228)
+            base.scaleBy(x: -1, y: 1)
+            var tilted = base
+            tilted.rotate(by: .degrees(30))
+            tilted.scaleBy(x: 1.15, y: 1.15)
+            tilted.fill(Path(roundedRect: CGRect(x: -14, y: -8, width: 28, height: 13),
+                             cornerRadius: 2),
+                        with: .color(ClassicTheme.text))
+            tilted.fill(Path(roundedRect: CGRect(x: -14, y: 8, width: 18, height: 5),
+                             cornerRadius: 2),
+                        with: .color(ClassicTheme.text))
+            var post = base
+            post.scaleBy(x: 1.15, y: 1.15)
+            post.fill(Path(roundedRect: CGRect(x: -17, y: 1, width: 5, height: 13),
+                           cornerRadius: 1.5),
+                      with: .color(ClassicTheme.text))
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    /// Speed-limit disc at (404, 228): ⌀60 white face + 6 px dark-red ring +
+    /// 26 px bold digits; overspeed adds the r38 35% red halo.
+    private func limitDisc(_ ride: RoundFace.Ride) -> some View {
+        ZStack {
+            if isSpeeding(ride) {
+                Circle()
+                    .stroke(ClassicTheme.red.opacity(0.35), lineWidth: 7)
+                    .frame(width: 76, height: 76)
+            }
+            Circle()
+                .fill(ClassicTheme.limitBg)
+                .frame(width: 60, height: 60)
+            Circle()
+                .stroke(ClassicTheme.limitRing, lineWidth: 6)
+                .frame(width: 52, height: 52)
+            Text("\(ride.speedLimitKPH)")
+                .font(.system(size: 26, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(ClassicTheme.limitText)
+        }
+        .position(x: 404, y: 228)
+    }
+
+    // MARK: Zone speed card, centre (233, 408)
+
+    /// 200×54 rx16 plate (8% fill + 14% rim); "均速 NN · 限速 NN" with 19 px
+    /// labels and 24 px semibold digits on one baseline (text line centred on
+    /// design baseline cy+3), progress bar 160×4 at cy+15. Over-average turns
+    /// the average and the whole bar dark red.
+    private func zoneCard(_ ride: RoundFace.Ride) -> some View {
+        let averageOver = ride.zoneLimitKPH > 0
+            && ride.zoneAverageKPH > ride.zoneLimitKPH
+        let progress = CGFloat(min(1_000, max(0, ride.zoneProgressPermille))) / 1_000
+        let barColor = averageOver ? ClassicTheme.red : ClassicTheme.route
+        return ZStack {
+            RoundedRectangle(cornerRadius: 16).fill(ClassicTheme.white08)
+            RoundedRectangle(cornerRadius: 16).strokeBorder(ClassicTheme.white14, lineWidth: 1)
+            HStack(alignment: .lastTextBaseline, spacing: 2) {
+                Text("均速 ")
+                    .font(.system(size: 19))
+                    .foregroundStyle(ClassicTheme.text)
+                Text("\(ride.zoneAverageKPH)")
+                    .font(.system(size: 24, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(averageOver ? ClassicTheme.red : ClassicTheme.text)
+                Text(" · 限速 ")
+                    .font(.system(size: 19))
+                    .foregroundStyle(ClassicTheme.text)
+                Text("\(ride.zoneLimitKPH)")
+                    .font(.system(size: 24, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(ClassicTheme.text)
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .position(x: 100, y: 23.4)
+            ZStack(alignment: .leading) {
+                Capsule().fill(ClassicTheme.white12)
+                Capsule()
+                    .fill(barColor)
+                    .frame(width: max(4, 160 * progress))
+            }
+            .frame(width: 160, height: 4)
+            .position(x: 100, y: 44)
+        }
+        .frame(width: 200, height: 54)
+        .position(x: 233, y: 408)
     }
 }
