@@ -1068,18 +1068,26 @@ struct RoundFaceCanvas: View {
         }
     }
 
-    /// Speed disc at (126, 228): ⌀56, 10% white fill + 16% rim, 28 px digits,
-    /// no unit; the number turns dark red while overspeed.
+    /// Speed disc at (126, 228): same geometry as the limit sign — ⌀60 face,
+    /// r26×6 rim, 28 px digits, no unit; overspeed adds the r38×7 red halo.
     private func speedDisc(_ ride: RoundFace.Ride) -> some View {
         ZStack {
-            Circle().fill(ClassicTheme.white10)
-            Circle().strokeBorder(ClassicTheme.white16, lineWidth: 1)
+            if isSpeeding(ride) {
+                Circle()
+                    .stroke(ClassicTheme.red.opacity(0.35), lineWidth: 7)
+                    .frame(width: 76, height: 76)
+            }
+            Circle()
+                .fill(ClassicTheme.white10)
+                .frame(width: 60, height: 60)
+            Circle()
+                .stroke(ClassicTheme.white16, lineWidth: 6)
+                .frame(width: 52, height: 52)
             Text("\(ride.speedKPH)")
                 .font(.system(size: 28, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(isSpeeding(ride) ? ClassicTheme.red : ClassicTheme.text)
         }
-        .frame(width: 56, height: 56)
         .position(x: 126, y: 228)
     }
 
