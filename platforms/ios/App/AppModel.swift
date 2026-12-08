@@ -1,0 +1,1113 @@
+import Combine
+import Foundation
+import MotoNavigationCore
+import WidgetKit
+
+enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
+    case speed = 1, compass, music, camera
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .speed: return "码表"
+        case .compass: return "指南针"
+        case .music: return "音乐"
+        case .camera: return "运动相机"
+        }
+    }
+}
+
+struct RoundDisplayPages: Codable, Equatable {
+    var order = RoundDisplayPage.allCases
+    var hidden: Set<RoundDisplayPage> = []
+
+    var packed: Int16 {
+        order.filter { $0 != .camera && !hidden.contains($0) }.enumerated().reduce(Int16(0)) {
+            $0 | (Int16($1.element.rawValue) << ($1.offset * 2))
+        }
+    }
+
+    var extendedOrder: UInt16 {
+        order.filter { !hidden.contains($0) }.enumerated().reduce(UInt16(0)) {
+            $0 | (UInt16($1.element.rawValue) << ($1.offset * 3))
+        }
+    }
+
+    static func load(from defaults: UserDefaults) -> Self {
+        guard let data = defaults.data(forKey: key),
+              var saved = try? JSONDecoder().decode(Self.self, from: data),
+              Set(saved.order).count == saved.order.count else { return Self() }
+        // Older installations stored only three optional pages. Preserve their order and visibility.
+        saved.order += RoundDisplayPage.allCases.filter { !saved.order.contains($0) }
+        return saved
+    }
+
+    func save(to defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+    }
+
+    private static let key = "MotoGPS.RoundDisplayPages.v1"
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var navigation = MotoNavCoreBridge().snapshot
+    @Published private(set) var device = BLEDeviceSnapshot()
+    @Published private(set) var displayPages = RoundDisplayPages.load(from: .standard)
+    @Published private(set) var displayBrightness: Int =
+        AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
+    @Published private(set) var displayNavStyle: Int =
+        AppModel.restoredPreference("DisplayNavStyle", valid: 0...15, fallback: 0)
+    @Published private(set) var displayBootLogo: Int =
+        AppModel.restoredPreference("DisplayBootLogo", valid: 0...3, fallback: 0)
+    /// Screen-module calibration: tenths of a degree and pixel offsets.
+    @Published private(set) var displayCalibrationRotation: Int =
+        AppModel.restoredPreference("CalibrationRotation", valid: -100...100, fallback: 0)
+    @Published private(set) var displayCalibrationOffsetX: Int =
+        AppModel.restoredPreference("CalibrationOffsetX", valid: -40...40, fallback: 0)
+    @Published private(set) var displayCalibrationOffsetY: Int =
+        AppModel.restoredPreference("CalibrationOffsetY", valid: -40...40, fallback: 0)
+    /// Which of the two saved custom boot designs is selected.
+    @Published private(set) var bootCustomSlot: Int =
+        AppModel.restoredPreference("BootCustomSlot", valid: 0...1, fallback: 0)
+
+    /// Reads a display preference and carries over the pre-rename key once so
+    /// an app update keeps the rider's brightness, style and boot mark.
+    nonisolated private static func restoredPreference(
+        _ suffix: String,
+        valid: ClosedRange<Int>,
+        fallback: Int
+    ) -> Int {
+        let defaults = UserDefaults.standard
+        let key = "rounddisplay.\(suffix)"
+        if defaults.object(forKey: key) == nil,
+           let legacy = defaults.dictionaryRepresentation().keys.first(where: {
+               $0 != key && $0.hasSuffix(".\(suffix)")
+           }) {
+            defaults.set(defaults.integer(forKey: legacy), forKey: key)
+            defaults.removeObject(forKey: legacy)
+        }
+        let saved = defaults.integer(forKey: key)
+        return valid.contains(saved) ? saved : fallback
+    }
+    @Published private(set) var bootImageUploadProgress: Double?
+    @Published private(set) var bootImageUploadError: String?
+    @Published private(set) var navigationFailure: String?
+    @Published private(set) var isNavigationActive = false
+    @Published private(set) var isDemoActive = false
+    /// Demo-only cruise speed (km/h), adjustable live while the demo runs.
+    @Published var demoSpeedKPH: Double = 60 {
+        didSet { demoLocationSource?.speedKPH = demoSpeedKPH }
+    }
+    @Published private(set) var deviceHeadingDeg: Double?
+    @Published private(set) var liveFix: WGS84Point?
+
+    @Published var destinationQuery = ""
+    /// Bumped by home-screen widget deep links to focus the search field.
+    @Published var searchFocusRequest = 0
+    @Published private(set) var placeResults: [PlaceSearchResult] = []
+    @Published private(set) var selectedPlace: PlaceSearchResult?
+    @Published private(set) var recentPlaces: [PlaceSearchResult] = []
+    @Published private(set) var isSearchingPlaces = false
+    @Published private(set) var placeSearchFailure: String?
+    @Published private(set) var searchLocationStatus: SearchLocationBiasStatus = .preparing
+    @Published private(set) var routePreviewCandidates: [RoutePreviewCandidate] = []
+    @Published private(set) var selectedRoutePreviewID: String?
+    @Published private(set) var routePreviewOrigin: WGS84Point?
+    @Published private(set) var isPlanningRoutePreview = false
+    @Published private(set) var routePreviewFailure: String?
+    @Published private(set) var routeTrafficLights: [RouteTrafficLight] = []
+
+    private let bluetooth = ESP32BLECentral()
+    private let liveLocation = CoreLocationNavigationSource()
+    private let searchLocation = SearchLocationBiasSource()
+    private let deviceHeading = DeviceHeadingSource()
+    private var liveRouteProvider: AmapDirectRouteProvider
+    private var placeProvider: AmapDirectPlaceProvider
+    private let mediaController = AppleMusicRemoteController()
+    let actionCamera = ActionCameraController()
+    let surroundingMap: SurroundingMapStore
+    @Published private(set) var amapAPIKey: String?
+    @Published private(set) var mapGatewayBaseURL: URL
+    @Published private(set) var isUpdatingGateway = false
+    private var runtime: SharedNavigationRuntime?
+    private var demoLocationSource: DemoNavigationLocationSource?
+    private var placeSearchTask: Task<Void, Never>?
+    private var routePreviewTask: Task<Void, Never>?
+    private var routePreviewRequestID: UInt32 = 1
+    private var routePreviewGeneration: UInt64 = 0
+    private let trafficLightProvider = RouteTrafficLightProvider()
+    private var trafficLightTask: Task<Void, Never>?
+    private var trafficLightKey: String?
+
+    private static let recentPlacesKey = "MotoGPS.RecentPlaces.v1"
+
+    init() {
+        let configuredKey = AppConfiguration.amapAPIKey
+        amapAPIKey = configuredKey
+        liveRouteProvider = AmapDirectRouteProvider(apiKey: configuredKey ?? "")
+        placeProvider = AmapDirectPlaceProvider(apiKey: configuredKey ?? "")
+        let mapGateway = AppConfiguration.gatewayBaseURL
+        mapGatewayBaseURL = mapGateway
+        surroundingMap = SurroundingMapStore(baseURL: mapGateway)
+        recentPlaces = Self.loadRecentPlaces()
+        synchronizeDisplaySettings()
+        actionCamera.onUpdate = { [weak self] state in
+            self?.bluetooth.sendActionCameraState(state)
+        }
+        deviceHeading.onChange = { [weak self] heading in
+            self?.deviceHeadingDeg = heading
+            self?.runtime?.setDeviceHeading(heading)
+        }
+
+        surroundingMap.onScene = { [weak self] scene in
+            self?.bluetooth.sendMapScene(scene)
+        }
+
+        bluetooth.onSnapshotChange = { [weak self] snapshot in
+            guard let self else { return }
+            if case .connected = self.device.connection, self.device.connection != snapshot.connection {
+                self.surroundingMap.setBrowseFocus(nil)
+            }
+            self.device = snapshot
+        }
+        bluetooth.onDeviceCommand = { [weak self] command in
+            guard let self else { return .failed }
+            switch command.kind {
+            case 0:
+                guard let runtime = self.runtime else { return .invalidState }
+                return runtime.selectDisplayPage(rawValue: command.page)
+                    ? .accepted
+                    : .unsupported
+            case 20:
+                self.surroundingMap.setBrowseFocus(OfflineMapPointE6(latitudeE6: command.browseLatitudeE6,
+                                                                     longitudeE6: command.browseLongitudeE6))
+                return .accepted
+            case 21:
+                self.surroundingMap.setBrowseFocus(nil)
+                return .accepted
+            case 16 ... 19:
+                return self.mediaController.handleDeviceCommand(kind: command.kind)
+            case MotoBLEProtocolCodec.cameraStartRecordingCommand, MotoBLEProtocolCodec.cameraStopRecordingCommand:
+                guard self.device.supportsActionCamera else { return .unsupported }
+                let recording = command.kind == MotoBLEProtocolCodec.cameraStartRecordingCommand
+                return self.actionCamera.setRecording(recording, token: command.cameraToken) ? .accepted : .invalidState
+            default:
+                return .unsupported
+            }
+        }
+        mediaController.onStateChange = { [weak self] state in
+            self?.bluetooth.sendMediaState(state)
+        }
+        searchLocation.onLocationChange = { [weak self] point in
+            guard let self else { return }
+            let query = self.destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if point != nil, self.selectedPlace == nil, query.count >= 2 {
+                // A fresh one-shot fix may arrive after a nationwide request
+                // has already started. Replace it with a location-biased search
+                // without requesting location again and creating a callback loop.
+                self.schedulePlaceSearch(query: query, delay: .zero)
+            }
+            if point != nil, self.selectedPlace != nil,
+               self.isPlanningRoutePreview, self.routePreviewTask == nil
+            {
+                self.beginRoutePreviewRequestIfPossible()
+            }
+        }
+        searchLocation.onStatusChange = { [weak self] status in
+            guard let self else { return }
+            self.searchLocationStatus = status
+            guard self.isPlanningRoutePreview,
+                  self.routePreviewTask == nil,
+                  self.searchLocation.latestPoint == nil
+            else { return }
+            if status == .permissionDenied {
+                self.failRoutePreview("需要当前位置才能规划路线，请在系统设置中允许定位")
+            } else if status == .unavailable {
+                self.failRoutePreview("暂时无法获取当前位置，请到开阔位置后重试")
+            }
+        }
+
+        #if DEBUG
+        // Offline UI checks must not request device permissions or contact services.
+        if ProcessInfo.processInfo.arguments.contains("--moto-ui-offline") {
+            if ProcessInfo.processInfo.arguments.contains("--glimpse-public-preview") {
+                recentPlaces = []
+            }
+            loadDesignFixtureIfRequested()
+            return
+        }
+        #endif
+        // Spend the first frames on the interface; radios, location and media
+        // observers start a beat later so a cold launch does not stutter.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard let self else { return }
+            self.searchLocation.prepare()
+            self.mediaController.start()
+            self.bluetooth.connect()
+            self.actionCamera.restore()
+        }
+
+        #if DEBUG
+        // Command-line-only hook for a repeatable phone-to-round-screen smoke
+        // test. Normal App launches and the visible demo control are unchanged.
+        if ProcessInfo.processInfo.arguments.contains("--moto-demo-on-launch") {
+            Task { @MainActor [weak self] in
+                self?.startDemoNavigation()
+            }
+        }
+        #endif
+    }
+
+    deinit {
+        placeSearchTask?.cancel()
+        routePreviewTask?.cancel()
+    }
+
+    var hasAmapKey: Bool {
+        guard let amapAPIKey else { return false }
+        return !amapAPIKey.isEmpty
+    }
+
+    /// Locking the phone stops location updates unless the rider chose
+    /// “Always”; the roundDisplay then silently freezes.
+    var needsBackgroundLocation: Bool {
+        isNavigationActive && liveLocation.authorizationStatus == .authorizedWhenInUse
+    }
+
+    func requestBackgroundLocation() {
+        liveLocation.requestBackgroundAuthorization()
+    }
+
+    func saveAmapKey(_ key: String) async throws {
+        guard !isNavigationActive, !isUpdatingGateway else {
+            throw AmapKeySettingsError.navigationActive
+        }
+        let normalized = try AmapKeyConfiguration.save(key)
+        isUpdatingGateway = true
+        defer { isUpdatingGateway = false }
+        clearDestination()
+        liveRouteProvider.updateKey(normalized)
+        placeProvider.updateKey(normalized)
+        amapAPIKey = normalized
+    }
+
+    var deviceReady: Bool {
+        if case .connected = device.connection {
+            return device.negotiatedProtocol == "V1"
+        }
+        return false
+    }
+
+    /// Navigation can start before BLE is ready. The central retains the newest
+    /// snapshot and synchronizes it when the roundDisplay reconnects.
+    var canStartNavigation: Bool {
+        selectedPlace != nil && selectedRoutePreview != nil && !isPlanningRoutePreview
+    }
+
+    var selectedRoutePreview: RoutePreviewCandidate? {
+        guard let selectedRoutePreviewID else { return nil }
+        return routePreviewCandidates.first { $0.id == selectedRoutePreviewID }
+    }
+
+    var mapDownloadRoute: [GCJ02Point] {
+        if isNavigationActive { return runtime?.activeRoutePolyline ?? [] }
+        return selectedRoutePreview?.route.polyline ?? []
+    }
+
+    var hasRoutePreview: Bool {
+        !routePreviewCandidates.isEmpty
+    }
+
+    var searchBiasAvailable: Bool {
+        searchLocationStatus == .available
+    }
+
+    var phaseTitle: String {
+        if navigationFailure != nil { return "导航需要处理" }
+        switch navigation.stateName {
+        case "acquiring": return isDemoActive ? "演示即将开始" : "正在获取位置"
+        case "planning": return "正在规划路线"
+        case "navigating": return isDemoActive ? "正在演示导航" : "导航已发送到圆屏"
+        case "rerouting": return "偏航，正在重新规划"
+        case "arrived": return isDemoActive ? "演示完成" : "已经到达"
+        default: return "准备出发"
+        }
+    }
+
+    var phaseDetail: String {
+        if let navigationFailure { return navigationFailure }
+        if isDemoActive, navigation.stateName == "navigating" {
+            return deviceReady
+                ? "真实西安路网正在同步 · 道路 © OpenStreetMap contributors"
+                : "真实西安路网运行中 · 道路 © OpenStreetMap contributors"
+        }
+        switch navigation.stateName {
+        case "acquiring": return "请保持精确定位开启"
+        case "planning": return "正在读取高德实时路线与路况"
+        case "navigating": return deviceReady ? "手机可以锁屏并放入口袋" : "手机继续导航，圆屏连接后自动同步"
+        case "rerouting": return "新路线生成后会自动同步到圆屏"
+        case "arrived": return "本次导航已经完成"
+        default: return "选择终点后，路线会通过蓝牙发送到圆屏"
+        }
+    }
+
+    var remainingDistanceText: String {
+        formatDistance(navigation.remainingDistanceM)
+    }
+
+    var remainingDurationText: String {
+        formatDuration(Int(navigation.remainingDurationS))
+    }
+
+    var primaryActionTitle: String {
+        if isNavigationActive { return "结束导航" }
+        if isPlanningRoutePreview { return "正在规划路线" }
+        if selectedPlace == nil { return "请先选择终点" }
+        if selectedRoutePreview == nil { return "重新规划路线" }
+        return "开始导航"
+    }
+
+    var activeDestinationName: String {
+        isDemoActive ? "roundDisplay 演示路线" : (selectedPlace?.name ?? "目的地")
+    }
+
+    var searchScopeText: String {
+        switch searchLocationStatus {
+        case .available:
+            return "已按当前位置优先排序"
+        case .preparing:
+            return "正在获取当前位置；暂按全国搜索"
+        case .permissionDenied:
+            return "未获定位权限；暂按全国搜索"
+        case .unavailable:
+            return "当前位置暂不可用；暂按全国搜索"
+        }
+    }
+
+    func destinationQueryDidChange() {
+        guard !isNavigationActive, !isUpdatingGateway else { return }
+        navigationFailure = nil
+        let query = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if selectedPlace?.name == query {
+            // Selecting a POI writes its canonical name back into the field.
+            // That programmatic change must not immediately launch another
+            // search and temporarily disable the Start Navigation action.
+            placeSearchTask?.cancel()
+            placeResults = []
+            isSearchingPlaces = false
+            return
+        }
+        if selectedPlace?.name != query {
+            selectedPlace = nil
+            clearRoutePreviewState()
+        }
+        schedulePlaceSearch(query: query, delay: .milliseconds(480))
+    }
+
+    func submitDestinationSearch() {
+        guard !isNavigationActive, !isUpdatingGateway else { return }
+        searchLocation.refresh()
+        let query = destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        schedulePlaceSearch(query: query, delay: .zero)
+    }
+
+    func selectPlace(_ place: PlaceSearchResult) {
+        guard !isUpdatingGateway else { return }
+        placeSearchTask?.cancel()
+        isSearchingPlaces = false
+        placeSearchFailure = nil
+        navigationFailure = nil
+        selectedPlace = place
+        destinationQuery = place.name
+        placeResults = []
+        remember(place)
+        planRoutePreview()
+    }
+
+    func clearDestination() {
+        guard !isNavigationActive else { return }
+        placeSearchTask?.cancel()
+        destinationQuery = ""
+        selectedPlace = nil
+        placeResults = []
+        isSearchingPlaces = false
+        placeSearchFailure = nil
+        navigationFailure = nil
+        clearRoutePreviewState()
+    }
+
+    func clearRecentPlaces() {
+        recentPlaces = []
+        UserDefaults.standard.removeObject(forKey: Self.recentPlacesKey)
+        Self.recentDefaults.removeObject(forKey: Self.recentPlacesKey)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func toggleNavigation() {
+        if isNavigationActive {
+            stopNavigation()
+        } else if selectedRoutePreview == nil {
+            planRoutePreview()
+        } else {
+            startNavigation()
+        }
+    }
+
+    func startNavigation() {
+        guard !isUpdatingGateway, hasAmapKey else {
+            navigationFailure = "请先在设置中填写高德 Web 服务 Key"
+            return
+        }
+        guard let selectedPlace else {
+            navigationFailure = "请先从搜索结果中选择终点"
+            return
+        }
+        guard let selectedRoutePreview else {
+            navigationFailure = "请先完成路线规划并选择一条路线"
+            return
+        }
+        guard let routePreviewOrigin else {
+            navigationFailure = "路线起点已失效，请重新规划路线"
+            planRoutePreview()
+            return
+        }
+
+        routePreviewTask?.cancel()
+        routePreviewTask = nil
+        surroundingMap.reset()
+        // Prime the mirror map from the planned route immediately, so real
+        // navigation shows real roads before NavCore publishes its first
+        // route view.
+        let mapOrigin = ChinaCoordinateTransform.wgs84ToGCJ02(routePreviewOrigin)
+        surroundingMap.update(
+            latitudeDeg: mapOrigin.latitudeDeg,
+            longitudeDeg: mapOrigin.longitudeDeg,
+            routePoints: selectedRoutePreview.route.polyline.map {
+                OfflineMapPointE6(
+                    latitudeE6: Int32(($0.latitudeDeg * 1_000_000).rounded()),
+                    longitudeE6: Int32(($0.longitudeDeg * 1_000_000).rounded())
+                )
+            }
+        )
+        runtime?.stop()
+        let runtime = SharedNavigationRuntime(
+            locationSource: liveLocation,
+            routeProvider: PreviewSelectedRouteProvider(
+                selectedRoute: selectedRoutePreview.route,
+                selectedRouteOrigin: routePreviewOrigin,
+                liveProvider: liveRouteProvider
+            )
+        )
+        bind(runtime)
+        self.runtime = runtime
+        isDemoActive = false
+        navigationFailure = nil
+        let started = runtime.start(
+            destination: selectedPlace.location,
+            destinationPOIID: selectedPlace.id.isEmpty ? nil : selectedPlace.id
+        )
+        isNavigationActive = started
+        if started {
+            // Live rides rotate both the phone map and the round display with
+            // the device orientation, so turning responds immediately even
+            // while the bike is stationary.
+            deviceHeading.start()
+            runtime.setDeviceHeading(deviceHeadingDeg)
+        } else {
+            deviceHeading.stop()
+            deviceHeadingDeg = nil
+            self.runtime = nil
+        }
+    }
+
+    func startDemoNavigation() {
+        guard !isNavigationActive, !isUpdatingGateway else { return }
+        surroundingMap.reset()
+        runtime?.stop()
+        let demoSession = DemoNavigationSession()
+        let demoSource = DemoNavigationLocationSource(
+            session: demoSession,
+            speedKPH: demoSpeedKPH
+        )
+        demoLocationSource = demoSource
+        let runtime = SharedNavigationRuntime(
+            locationSource: demoSource,
+            routeProvider: DemoNavigationRouteProvider(
+                liveProvider: liveRouteProvider,
+                session: demoSession
+            )
+        )
+        bind(runtime)
+        self.runtime = runtime
+        navigationFailure = nil
+        isDemoActive = true
+        let started = runtime.start(
+            destination: XianDemoFixture.requestedDestinationWGS84,
+            destinationPOIID: XianDemoFixture.destinationPOIID
+        )
+        isNavigationActive = started
+        if started {
+            deviceHeading.start()
+            runtime.setDeviceHeading(deviceHeadingDeg)
+        } else {
+            deviceHeading.stop()
+            isDemoActive = false
+            demoLocationSource = nil
+            self.runtime = nil
+        }
+    }
+
+    func stopNavigation() {
+        runtime?.stop()
+        runtime = nil
+        demoLocationSource = nil
+        deviceHeading.stop()
+        deviceHeadingDeg = nil
+        liveFix = nil
+        isNavigationActive = false
+        isDemoActive = false
+        navigationFailure = nil
+        bluetooth.navigationRoadNameFallback = nil
+        loadTrafficLights(for: nil)
+        surroundingMap.reset()
+        // Ending navigation used to leave selectedPlace set, so the app stuck
+        // on route preview with no obvious way back to the home/search screen.
+        // Match the web shell: end → back to destination search.
+        clearDestination()
+    }
+
+    func selectRoutePreview(_ id: String) {
+        guard routePreviewCandidates.contains(where: { $0.id == id }) else { return }
+        selectedRoutePreviewID = id
+        navigationFailure = nil
+        if let selectedRoutePreview {
+            loadTrafficLights(for: selectedRoutePreview.route)
+        }
+    }
+
+    func planRoutePreview() {
+        guard !isNavigationActive, !isUpdatingGateway, selectedPlace != nil else { return }
+        guard hasAmapKey else {
+            failRoutePreview("请先在设置中填写高德 Web 服务 Key")
+            return
+        }
+        routePreviewGeneration &+= 1
+        routePreviewTask?.cancel()
+        routePreviewTask = nil
+        routePreviewCandidates = []
+        selectedRoutePreviewID = nil
+        routePreviewOrigin = nil
+        routePreviewFailure = nil
+        navigationFailure = nil
+        isPlanningRoutePreview = true
+        loadTrafficLights(for: nil)
+
+        if searchLocationStatus == .permissionDenied {
+            failRoutePreview("需要当前位置才能规划路线，请在系统设置中允许定位")
+            return
+        }
+        // Searching for the destination already refreshed the fix. Reuse it
+        // when it is only a few seconds old instead of blocking on a new
+        // one-shot GPS request, which is the main delay in route planning.
+        if searchLocation.freshPoint(maxAge: 12) == nil,
+           searchLocation.refreshForRoutePlanning()
+        {
+            return
+        }
+        beginRoutePreviewRequestIfPossible()
+    }
+
+    func setDisplayPage(_ page: RoundDisplayPage, visible: Bool) {
+        var pages = displayPages
+        if visible { pages.hidden.remove(page) } else { pages.hidden.insert(page) }
+        saveDisplayPages(pages)
+    }
+
+    func moveDisplayPage(_ page: RoundDisplayPage, by offset: Int) {
+        var pages = displayPages
+        guard let index = pages.order.firstIndex(of: page),
+              pages.order.indices.contains(index + offset) else { return }
+        pages.order.swapAt(index, index + offset)
+        saveDisplayPages(pages)
+    }
+
+    func reorderDisplayPages(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var pages = displayPages
+        let moving = source.sorted().map { pages.order[$0] }
+        var remaining = pages.order.enumerated()
+            .filter { !source.contains($0.offset) }
+            .map(\.element)
+        let insertion = destination - source.filter { $0 < destination }.count
+        remaining.insert(contentsOf: moving, at: max(0, min(insertion, remaining.count)))
+        pages.order = remaining
+        saveDisplayPages(pages)
+    }
+
+    private func saveDisplayPages(_ pages: RoundDisplayPages) {
+        displayPages = pages
+        pages.save(to: .standard)
+        synchronizeDisplaySettings()
+    }
+
+    func setDisplayBrightness(_ value: Int) {
+        let value = min(100, max(1, value))
+        guard value != displayBrightness else { return }
+        displayBrightness = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayBrightness")
+        synchronizeDisplaySettings()
+    }
+
+    func setDisplayNavigationStyle(_ style: Int) {
+        let style = min(15, max(0, style))
+        guard style != displayNavStyle else { return }
+        displayNavStyle = style
+        UserDefaults.standard.set(style, forKey: "rounddisplay.DisplayNavStyle")
+        synchronizeDisplaySettings()
+    }
+
+    func setBootCustomSlot(_ slot: Int) {
+        let slot = min(1, max(0, slot))
+        guard slot != bootCustomSlot else { return }
+        bootCustomSlot = slot
+        UserDefaults.standard.set(slot, forKey: "rounddisplay.BootCustomSlot")
+    }
+
+    func setDisplayBootLogo(_ logo: Int) {
+        let logo = min(3, max(0, logo))
+        guard logo != displayBootLogo else { return }
+        displayBootLogo = logo
+        UserDefaults.standard.set(logo, forKey: "rounddisplay.DisplayBootLogo")
+        synchronizeDisplaySettings()
+    }
+
+    func setDisplayCalibrationRotation(_ tenths: Int) {
+        let value = min(100, max(-100, tenths))
+        guard value != displayCalibrationRotation else { return }
+        displayCalibrationRotation = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.CalibrationRotation")
+        synchronizeDisplaySettings()
+    }
+
+    func setDisplayCalibrationOffsetX(_ offset: Int) {
+        let value = min(40, max(-40, offset))
+        guard value != displayCalibrationOffsetX else { return }
+        displayCalibrationOffsetX = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.CalibrationOffsetX")
+        synchronizeDisplaySettings()
+    }
+
+    func setDisplayCalibrationOffsetY(_ offset: Int) {
+        let value = min(40, max(-40, offset))
+        guard value != displayCalibrationOffsetY else { return }
+        displayCalibrationOffsetY = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.CalibrationOffsetY")
+        synchronizeDisplaySettings()
+    }
+
+    func resetDisplayCalibration() {
+        guard displayCalibrationRotation != 0 ||
+              displayCalibrationOffsetX != 0 ||
+              displayCalibrationOffsetY != 0 else { return }
+        displayCalibrationRotation = 0
+        displayCalibrationOffsetX = 0
+        displayCalibrationOffsetY = 0
+        let defaults = UserDefaults.standard
+        defaults.set(0, forKey: "rounddisplay.CalibrationRotation")
+        defaults.set(0, forKey: "rounddisplay.CalibrationOffsetX")
+        defaults.set(0, forKey: "rounddisplay.CalibrationOffsetY")
+        synchronizeDisplaySettings()
+    }
+
+    /// Sends a 466x466 RGB565 boot image to the display and selects it.
+    func uploadBootImage(_ data: Data) {
+        guard bootImageUploadProgress == nil else { return }
+        bootImageUploadError = nil
+        bootImageUploadProgress = 0
+        bluetooth.uploadBootImage(data) { [weak self] progress in
+            guard let self else { return }
+            self.bootImageUploadProgress = progress
+        } completion: { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                self.bootImageUploadProgress = nil
+                self.setDisplayBootLogo(3)
+            case let .failure(error):
+                self.bootImageUploadProgress = nil
+                self.bootImageUploadError = error.localizedDescription
+            }
+        }
+    }
+
+    func clearBootImageUploadError() {
+        bootImageUploadError = nil
+    }
+
+    private func synchronizeDisplaySettings() {
+        bluetooth.displayPageOrder = displayPages.packed
+        bluetooth.updateDisplaySettings(
+            brightness: UInt8(displayBrightness),
+            order: displayPages.extendedOrder,
+            navStyle: UInt8(displayNavStyle),
+            bootLogo: UInt8(displayBootLogo),
+            rotationTenths: Int16(displayCalibrationRotation),
+            offsetX: Int8(displayCalibrationOffsetX),
+            offsetY: Int8(displayCalibrationOffsetY)
+        )
+    }
+
+    func toggleDeviceConnection() {
+        bluetooth.toggleConnection()
+    }
+
+    private func bind(_ runtime: SharedNavigationRuntime) {
+        runtime.onFix = { [weak self] point in
+            self?.liveFix = point
+        }
+        runtime.onSnapshot = { [weak self] snapshot in
+            self?.navigation = snapshot
+            if snapshot.stateName == "navigating" || snapshot.stateName == "arrived" {
+                self?.navigationFailure = nil
+            }
+            if let self {
+                self.bluetooth.navigationRoadNameFallback = self.roadNameFallback(for: snapshot)
+            }
+            self?.bluetooth.sendNavigationSnapshot(snapshot)
+            // The demo ride has no AMap lane feed, so synthesize the junction
+            // overlay from the same state the device renders. Real navigation
+            // leaves guidance to the (future) lane data source.
+            if self?.isDemoActive == true {
+                self?.bluetooth.sendDemoAheadGuidance(for: snapshot)
+            } else {
+                self?.bluetooth.clearDemoAheadGuidance()
+            }
+            if snapshot.hasRouteView {
+                self?.surroundingMap.update(
+                    latitudeDeg: snapshot.routeViewOriginLatitudeDeg,
+                    longitudeDeg: snapshot.routeViewOriginLongitudeDeg,
+                    routePoints: snapshot.routeViewPoints.map {
+                        OfflineMapPointE6(latitudeE6: Int32(($0.latitudeDeg * 1_000_000).rounded()),
+                                          longitudeE6: Int32(($0.longitudeDeg * 1_000_000).rounded()))
+                    }
+                )
+            } else if let self, let fix = self.liveFix {
+                let gcj = ChinaCoordinateTransform.wgs84ToGCJ02(fix)
+                self.surroundingMap.update(
+                    latitudeDeg: gcj.latitudeDeg,
+                    longitudeDeg: gcj.longitudeDeg
+                )
+            }
+        }
+        runtime.onFailure = { [weak self] message in
+            self?.navigationFailure = message
+        }
+    }
+
+    /// AMap sometimes returns an empty `road_name` for a step. Fall back to the
+    /// nearest named street in the bundled/offline scene so the round display
+    /// keeps showing the road the rider is actually on.
+    private func roadNameFallback(for snapshot: MotoNavCoreSnapshot) -> String? {
+        guard snapshot.roadName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              snapshot.hasRouteView else { return nil }
+        let latitude = snapshot.routeViewOriginLatitudeDeg
+        let longitude = snapshot.routeViewOriginLongitudeDeg
+        guard latitude.isFinite, longitude.isFinite,
+              (-85.0 ... 85.0).contains(latitude), (-180.0 ... 180.0).contains(longitude)
+        else { return nil }
+        return surroundingMap.nearestRoadName(
+            around: OfflineMapPointE6(latitudeE6: Int32((latitude * 1_000_000).rounded()),
+                                      longitudeE6: Int32((longitude * 1_000_000).rounded()))
+        )
+    }
+
+    private func beginRoutePreviewRequestIfPossible() {
+        guard routePreviewTask == nil,
+              isPlanningRoutePreview,
+              let place = selectedPlace,
+              let origin = searchLocation.latestPoint
+        else { return }
+
+        let placeIdentity = Self.placeIdentity(place)
+        routePreviewRequestID &+= 1
+        if routePreviewRequestID == 0 { routePreviewRequestID = 1 }
+        let request = RouteRequest(
+            requestID: routePreviewRequestID,
+            origin: origin,
+            destination: place.location,
+            destinationPOIID: place.id.isEmpty ? nil : place.id
+        )
+        let routeProvider = liveRouteProvider
+        let generation = routePreviewGeneration
+        routePreviewTask = Task { @MainActor [weak self, routeProvider] in
+            defer {
+                // Swift 5.7 does not inherit actor isolation in `defer`, so the
+                // cleanup hop is explicit for the iOS 16 sideload toolchain.
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.routePreviewGeneration == generation {
+                        self.routePreviewTask = nil
+                    }
+                }
+            }
+            do {
+                let routes = try await routeProvider.routeOptions(for: request)
+                try Task.checkCancellation()
+                guard let self,
+                      let currentPlace = self.selectedPlace,
+                      Self.placeIdentity(currentPlace) == placeIdentity
+                else { return }
+                let candidates = routes.enumerated().map {
+                    RoutePreviewCandidate(ordinal: $0.offset, route: $0.element)
+                }
+                guard let first = candidates.first else {
+                    self.failRoutePreview("高德没有返回可用路线，请稍后重试")
+                    return
+                }
+                self.routePreviewCandidates = candidates
+                self.selectedRoutePreviewID = first.id
+                self.routePreviewOrigin = origin
+                self.routePreviewFailure = nil
+                self.isPlanningRoutePreview = false
+                self.loadTrafficLights(for: first.route)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                if let failure = error as? AmapDirectError {
+                    self.failRoutePreview(failure.localizedDescription)
+                } else {
+                    self.failRoutePreview("路线规划失败，请检查网络后重试")
+                }
+            }
+        }
+    }
+
+    private func failRoutePreview(_ message: String) {
+        routePreviewTask?.cancel()
+        routePreviewTask = nil
+        routePreviewCandidates = []
+        selectedRoutePreviewID = nil
+        routePreviewOrigin = nil
+        isPlanningRoutePreview = false
+        routePreviewFailure = message
+        loadTrafficLights(for: nil)
+    }
+
+    private func clearRoutePreviewState() {
+        routePreviewGeneration &+= 1
+        routePreviewTask?.cancel()
+        routePreviewTask = nil
+        routePreviewCandidates = []
+        selectedRoutePreviewID = nil
+        routePreviewOrigin = nil
+        isPlanningRoutePreview = false
+        routePreviewFailure = nil
+        loadTrafficLights(for: nil)
+    }
+
+    /// Traffic-light positions are fetched separately from OSM; AMap only
+    /// returns a count for the whole route.
+    private func loadTrafficLights(for route: RoutePlan?) {
+        trafficLightTask?.cancel()
+        trafficLightTask = nil
+        guard let route else {
+            trafficLightKey = nil
+            routeTrafficLights = []
+            return
+        }
+        let key = trafficLightProvider.routeKey(route.polyline)
+        trafficLightKey = key
+        if let cached = trafficLightProvider.cached(for: key) {
+            routeTrafficLights = cached
+            return
+        }
+        routeTrafficLights = []
+        trafficLightTask = Task { @MainActor [weak self, provider = trafficLightProvider] in
+            let lights = await provider.fetch(route: route.polyline)
+            guard !Task.isCancelled,
+                  let self,
+                  self.trafficLightKey == key
+            else { return }
+            self.routeTrafficLights = lights
+        }
+    }
+
+    private func schedulePlaceSearch(query: String, delay: Duration) {
+        placeSearchTask?.cancel()
+        placeSearchFailure = nil
+
+        guard !isUpdatingGateway, hasAmapKey else {
+            placeResults = []
+            isSearchingPlaces = false
+            if query.count >= 2 { placeSearchFailure = "请先在设置中填写高德 Web 服务 Key" }
+            return
+        }
+        guard query.count >= 2 else {
+            placeResults = []
+            isSearchingPlaces = false
+            return
+        }
+        guard selectedPlace?.name != query else {
+            placeResults = []
+            isSearchingPlaces = false
+            return
+        }
+
+        // Never leave a previous query tappable while the next request is in
+        // flight; selecting stale rows can start navigation to the wrong POI.
+        placeResults = []
+        isSearchingPlaces = true
+        placeSearchTask = Task { @MainActor [weak self] in
+            do {
+                if delay != .zero {
+                    try await Task.sleep(for: delay)
+                }
+                guard let self else { return }
+                let places = try await self.placeProvider.search(
+                    keywords: query,
+                    near: self.searchLocation.latestPoint
+                )
+                try Task.checkCancellation()
+                guard self.destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines) == query else {
+                    return
+                }
+                self.placeResults = Self.deduplicated(places)
+                self.isSearchingPlaces = false
+                self.placeSearchFailure = self.placeResults.isEmpty
+                    ? "没有找到，试试输入更完整的地点名"
+                    : nil
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.placeResults = []
+                self.isSearchingPlaces = false
+                if let failure = error as? AmapDirectError {
+                    self.placeSearchFailure = failure.localizedDescription
+                } else {
+                    self.placeSearchFailure = "地点搜索失败，请检查网络后重试"
+                }
+            }
+        }
+    }
+
+    private func remember(_ place: PlaceSearchResult) {
+        let key = Self.placeIdentity(place)
+        recentPlaces.removeAll { Self.placeIdentity($0) == key }
+        // Distance belongs to one location fix, not to the place itself. Keep
+        // the exact destination but do not show a stale distance after the
+        // rider moves or relaunches the app.
+        recentPlaces.insert(
+            PlaceSearchResult(
+                id: place.id,
+                name: place.name,
+                address: place.address,
+                city: place.city,
+                district: place.district,
+                displayArea: place.displayArea,
+                location: place.location,
+                distanceM: nil
+            ),
+            at: 0
+        )
+        if recentPlaces.count > 8 {
+            recentPlaces.removeLast(recentPlaces.count - 8)
+        }
+        if let data = try? JSONEncoder().encode(recentPlaces) {
+            UserDefaults.standard.set(data, forKey: Self.recentPlacesKey)
+            Self.recentDefaults.set(data, forKey: Self.recentPlacesKey)
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    /// App group shared with the home-screen widget. Falls back silently when
+    /// the container is unavailable (for example without a provisioning profile).
+    private static var recentDefaults: UserDefaults {
+        UserDefaults(suiteName: "group.org.example.motogps") ?? .standard
+    }
+
+    private static func loadRecentPlaces() -> [PlaceSearchResult] {
+        let candidates = [recentDefaults, UserDefaults.standard]
+        for defaults in candidates {
+            guard let data = defaults.data(forKey: recentPlacesKey),
+                  let places = try? JSONDecoder().decode([PlaceSearchResult].self, from: data)
+            else { continue }
+            return Array(deduplicated(places).prefix(8))
+        }
+        return []
+    }
+
+    private static func deduplicated(_ places: [PlaceSearchResult]) -> [PlaceSearchResult] {
+        var seen = Set<String>()
+        return places.filter { seen.insert(placeIdentity($0)).inserted }
+    }
+
+    private static func placeIdentity(_ place: PlaceSearchResult) -> String {
+        if !place.id.isEmpty { return "id:\(place.id)" }
+        return "geo:\(place.name)|\(place.location.longitudeDeg)|\(place.location.latitudeDeg)"
+    }
+
+    private func formatDistance(_ meters: Double) -> String {
+        guard meters.isFinite, meters > 0 else { return "--" }
+        return meters >= 1_000
+            ? String(format: "%.1f km", meters / 1_000)
+            : "\(Int(meters.rounded())) m"
+    }
+
+    private func formatDuration(_ seconds: Int) -> String {
+        guard seconds > 0 else { return "--" }
+        let minutes = max(1, Int(round(Double(seconds) / 60)))
+        return String(format: "%d:%02d", minutes / 60, minutes % 60)
+    }
+}
+
+#if DEBUG
+extension AppModel {
+    /// Deterministic state for offline UI screenshots. Never persisted, never
+    /// contacts a service. `--moto-ui-fixture` fills recent places;
+    /// `--moto-ui-fixture-route` also opens the route preview on the checked-in
+    /// OpenStreetMap demo route.
+    fileprivate func loadDesignFixtureIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--moto-ui-fixture") || arguments.contains("--moto-ui-fixture-route") else { return }
+        let destination = PlaceSearchResult(
+            id: XianDemoFixture.destinationPOIID,
+            name: "贞观路 · 凤城九路",
+            address: "贞观路",
+            city: "西安市",
+            district: "未央区",
+            displayArea: "西安市 · 未央区",
+            location: XianDemoFixture.requestedDestinationWGS84,
+            distanceM: nil
+        )
+        func place(_ name: String, _ address: String, _ district: String, _ lon: Double, _ lat: Double) -> PlaceSearchResult {
+            PlaceSearchResult(
+                id: "", name: name, address: address, city: "西安市", district: district,
+                displayArea: "西安市 · \(district)",
+                location: WGS84Point(longitudeDeg: lon, latitudeDeg: lat), distanceM: nil
+            )
+        }
+        recentPlaces = [
+            destination,
+            place("西安钟楼", "北大街", "碑林区", 108.9423772, 34.3431203),
+            place("大雁塔", "雁塔南路", "雁塔区", 108.9596725, 34.2203359),
+            place("西安北站", "文景路", "未央区", 108.9353427, 34.3782038),
+        ]
+        guard arguments.contains("--moto-ui-fixture-route") else { return }
+        selectedPlace = destination
+        destinationQuery = destination.name
+        let route = DemoNavigationRouteProvider.designFixtureRoute()
+        routePreviewCandidates = [RoutePreviewCandidate(ordinal: 0, route: route)]
+        selectedRoutePreviewID = routePreviewCandidates.first?.id
+        routePreviewOrigin = XianDemoFixture.requestedOriginWGS84
+        isPlanningRoutePreview = false
+    }
+}
+#endif
+
+private enum AmapKeySettingsError: LocalizedError {
+    case navigationActive
+    var errorDescription: String? { "请先结束导航，再更换高德 Key。" }
+}
