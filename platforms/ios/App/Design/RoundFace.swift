@@ -1081,7 +1081,7 @@ struct RoundFaceCanvas: View {
                 .fill(ClassicTheme.white10)
                 .frame(width: 60, height: 60)
             Circle()
-                .stroke(ClassicTheme.white16, lineWidth: 6)
+                .stroke(ClassicTheme.route, lineWidth: 6)
                 .frame(width: 52, height: 52)
             Text("\(ride.speedKPH)")
                 .font(.system(size: 28, weight: .medium))
