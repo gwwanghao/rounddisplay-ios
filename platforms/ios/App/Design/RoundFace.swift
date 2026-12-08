@@ -234,7 +234,7 @@ extension RoundFace {
         ride.laneLit = [false, true, true, true, false]
         ride.zoneActive = true
         switch state {
-        case 0: // S1 巡航直行 · 800 m · 45/60 · arc 160°→214°
+        case 0: // S1 巡航直行 · 800 m · 45/60 · arc 234°
             ride.maneuverSymbol = "arrow.up"
             ride.distanceValue = "800"
             ride.distanceUnit = "m"
@@ -245,8 +245,8 @@ extension RoundFace {
             ride.zoneAverageKPH = 58
             ride.zoneLimitKPH = 60
             ride.zoneProgressPermille = 620
-            ride.progressPermille = 771
-        case 1: // S2 右转提示 · 300 m · 45/60 · arc 160°→222°
+            ride.progressPermille = 975
+        case 1: // S2 右转提示 · 300 m · 45/60 · arc 236°
             ride.maneuverSymbol = "arrow.turn.up.right"
             ride.distanceValue = "300"
             ride.distanceUnit = "m"
@@ -257,8 +257,8 @@ extension RoundFace {
             ride.zoneAverageKPH = 58
             ride.zoneLimitKPH = 60
             ride.zoneProgressPermille = 620
-            ride.progressPermille = 886
-        case 2: // S3 红灯读秒 · 526 m · 30/40 · pin counts 23 s down · arc 160°→204°
+            ride.progressPermille = 983
+        case 2: // S3 红灯读秒 · 526 m · 30/40 · disc counts 23 s down · arc 229°
             ride.maneuverSymbol = "arrow.up"
             ride.distanceValue = "526"
             ride.distanceUnit = "m"
@@ -269,8 +269,8 @@ extension RoundFace {
             ride.zoneAverageKPH = 58
             ride.zoneLimitKPH = 60
             ride.zoneProgressPermille = 620
-            ride.progressPermille = 629
-        default: // S4 超速告警 · 300 m · 68/60 red + halo · zone 62/60 all red · arc 160°→230°
+            ride.progressPermille = 954
+        default: // S4 超速告警 · 300 m · 68/60 red face · zone 62/60 all red · arc 240°
             ride.maneuverSymbol = "arrow.turn.up.right"
             ride.distanceValue = "300"
             ride.distanceUnit = "m"
@@ -429,8 +429,11 @@ enum ClassicTheme {
     static let text = route
     /// Secondary text (unit "m").
     static let dim = Color(red: 0x8A / 255, green: 0x91 / 255, blue: 0x99 / 255)
-    /// Dark red: signal pin, overspeed digits, halo, zone bar.
+    /// Dark red: signal disc red ring, overspeed speed face, zone bar.
     static let red = Color(red: 0xB3 / 255, green: 0x27 / 255, blue: 0x1F / 255)
+    /// Signal disc yellow / green state rings.
+    static let signalYellow = Color(red: 0xC7 / 255, green: 0x9A / 255, blue: 0x2A / 255)
+    static let signalGreen = Color(red: 0x2F / 255, green: 0x8F / 255, blue: 0x57 / 255)
     /// Speed-limit ring.
     static let limitRing = Color(red: 0xA6 / 255, green: 0x2B / 255, blue: 0x22 / 255)
     static let limitBg = Color(red: 0xF4 / 255, green: 0xF6 / 255, blue: 0xF8 / 255)
@@ -694,8 +697,8 @@ struct RoundFaceCanvas: View {
             }
             distanceRow(ride)
             progressArc(ride)
-            if ride.signal == .red, ride.signalCountdown > 0 {
-                signalPin(ride)
+            if ride.signal != .none {
+                signalDisc(ride)
             }
             if ride.status == .navigating || ride.status == .rerouting {
                 speedDisc(ride)
@@ -770,8 +773,8 @@ struct RoundFaceCanvas: View {
     private func routeLayer(_ ride: RoundFace.Ride) -> some View {
         let path = routePath(ride)
         if !path.isEmpty {
-            // Route: 10 px white, round caps and rounded elbows.
-            path.stroke(ClassicTheme.route,
+            // Route: 10 px white at 80% opacity, round caps and rounded elbows.
+            path.stroke(ClassicTheme.route.opacity(0.8),
                         style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round))
         }
         // Travelled grey tail: 7 px, ay+14 … ay+26 below the dart.
@@ -913,19 +916,20 @@ struct RoundFaceCanvas: View {
         }
     }
 
-    // MARK: Maneuver + distance row, centre (233, 150)
+    // MARK: Maneuver + distance row, centre (233, 158)
 
-    /// Icon ×1.18 (≈58 high, 6.5 px stroke) + 62 px digits + 26 px unit, the
-    /// whole group centred on 233 with the gen.js `wDistance` width algorithm
-    /// (wi 41/51, dw 34, uw 22, g1 10, g2 4).
+    /// Icon ×1.28 (≈69 high, 6.5 px design stroke) + 95 px digits + 26 px unit,
+    /// the whole group centred on 233 with the gen.js `wDistance` width
+    /// algorithm (wi 44/55, dw 50, uw 22, g1 10, g2 4); icon and digits share
+    /// the row midline 152, baseline 188.
     @ViewBuilder
     private func distanceRow(_ ride: RoundFace.Ride) -> some View {
         if ride.status != .arrived,
            let symbol = ride.maneuverSymbol,
            !ride.distanceValue.isEmpty {
             let kind = normalized(maneuverKind(symbol))
-            let iconWidth: CGFloat = kind == .straight ? 41 : 51
-            let digitWidth: CGFloat = 34
+            let iconWidth: CGFloat = kind == .straight ? 44 : 55
+            let digitWidth: CGFloat = 50
             let unitWidth: CGFloat = 22
             let gapIcon: CGFloat = 10
             let gapUnit: CGFloat = 4
@@ -937,31 +941,33 @@ struct RoundFaceCanvas: View {
             let unitX = numberX + numberWidth + gapUnit
             ZStack {
                 maneuverIcon(kind)
-                    .frame(width: iconWidth, height: 58)
-                    .position(x: iconX, y: 144)
+                    .frame(width: iconWidth, height: 76)
+                    .position(x: iconX, y: 152)
                 Text(ride.distanceValue)
-                    .font(.system(size: 62, weight: .regular))
+                    .font(.system(size: 95, weight: .regular))
                     .monospacedDigit()
                     .foregroundStyle(ClassicTheme.text)
                     .fixedSize()
-                    // SVG baseline y = 166; SwiftUI centres on the frame.
-                    .position(x: numberX + numberWidth / 2, y: 166 - 21.7)
+                    // SVG baseline y = 188; SwiftUI centres on the frame.
+                    // Digit cap ≈ 0.7 em → half cap = 33.25.
+                    .position(x: numberX + numberWidth / 2, y: 188 - 33.25)
                 Text(ride.distanceUnit)
                     .font(.system(size: 26, weight: .regular))
                     .foregroundStyle(ClassicTheme.dim)
                     .fixedSize()
-                    .position(x: unitX + unitWidth / 2, y: 166 - 9.1)
+                    .position(x: unitX + unitWidth / 2, y: 188 - 9.1)
             }
         }
     }
 
-    /// Maneuver glyph from gen.js `maneuverGlyph`, scaled ×1.18, 6.5 px stroke.
+    /// Maneuver glyph from gen.js `maneuverGlyph`, scaled ×1.28, stroke 6.5/1.28.
     private func maneuverIcon(_ kind: ManeuverKind) -> some View {
         Canvas { context, size in
             var ctx = context
             ctx.translateBy(x: size.width / 2, y: size.height / 2)
-            ctx.scaleBy(x: 1.18, y: 1.18)
-            let style = StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
+            ctx.scaleBy(x: 1.28, y: 1.28)
+            let style = StrokeStyle(lineWidth: 6.5 / 1.28, lineCap: .round,
+                                    lineJoin: .round)
             switch kind {
             case .straight:
                 var shaft = Path()
@@ -993,30 +999,50 @@ struct RoundFaceCanvas: View {
         }
     }
 
-    // MARK: Left progress arc, r 217
+    // MARK: Rim progress arc, r 224 · 240°
 
-    /// 8 px white round-cap arc hugging the left rim: sweeps 160° → 160°+70°·p
-    /// (p = route progress; the four design screens land on 214/222/204/230°).
+    /// 5 px round-cap arc hugging the rim: 240° ring (start 30° lower-right,
+    /// counter-clockwise through the top to −210°, 120° gap centred on the
+    /// bottom). A flat 18% white track is laid first, then the solid segment
+    /// sweeps 30° → 30° − 240°·p (the four design screens land on
+    /// 234/236/229/240°).
     @ViewBuilder
     private func progressArc(_ ride: RoundFace.Ride) -> some View {
         let progress = CGFloat(min(1_000, max(0, ride.progressPermille))) / 1_000
-        let endAngle = 160 + 70 * progress
-        if endAngle > 160.5 {
-            Canvas { context, _ in
-                var path = Path()
-                let radius: CGFloat = 217
-                var degrees: CGFloat = 160
-                var first = true
-                while degrees < endAngle {
-                    appendArcPoint(&path, degrees: degrees, radius: radius, first: &first)
-                    degrees += 2
-                }
-                appendArcPoint(&path, degrees: endAngle, radius: radius, first: &first)
-                context.stroke(path, with: .color(ClassicTheme.route),
-                               style: StrokeStyle(lineWidth: 8, lineCap: .round))
+        Canvas { context, _ in
+            let radius: CGFloat = 224
+            let start: CGFloat = 30
+            let span: CGFloat = 240
+            var track = Path()
+            var trackFirst = true
+            var degrees = start
+            while degrees > start - span {
+                appendArcPoint(&track, degrees: degrees, radius: radius,
+                               first: &trackFirst)
+                degrees -= 2
             }
-            .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+            appendArcPoint(&track, degrees: start - span, radius: radius,
+                           first: &trackFirst)
+            context.stroke(track, with: .color(.white.opacity(0.18)),
+                           style: StrokeStyle(lineWidth: 5, lineCap: .round))
+
+            let endAngle = start - span * progress
+            if endAngle < start - 0.5 {
+                var solid = Path()
+                var solidFirst = true
+                var solidDegrees = start
+                while solidDegrees > endAngle {
+                    appendArcPoint(&solid, degrees: solidDegrees, radius: radius,
+                                   first: &solidFirst)
+                    solidDegrees -= 2
+                }
+                appendArcPoint(&solid, degrees: endAngle, radius: radius,
+                               first: &solidFirst)
+                context.stroke(solid, with: .color(ClassicTheme.route),
+                               style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            }
         }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
     }
 
     private func appendArcPoint(_ path: inout Path, degrees: CGFloat,
@@ -1032,63 +1058,58 @@ struct RoundFaceCanvas: View {
         }
     }
 
-    // MARK: Signal row, y = 228
+    // MARK: Signal disc, (72, 178)
 
-    /// Red teardrop pin at (62, 228): 42×56 drop (ball r21, tip +34) with the
-    /// white countdown (21 px single digit / 19 px double digits). Red only.
-    private func signalPin(_ ride: RoundFace.Ride) -> some View {
-        ZStack {
-            Canvas { context, _ in
-                let cx: CGFloat = 62
-                let cy: CGFloat = 228
-                var drop = Path()
-                drop.move(to: CGPoint(x: cx, y: cy + 34))
-                drop.addCurve(to: CGPoint(x: cx - 21, y: cy - 2),
-                              control1: CGPoint(x: cx - 4, y: cy + 22),
-                              control2: CGPoint(x: cx - 21, y: cy + 16))
-                var degrees: CGFloat = 180
-                while degrees < 360 {
-                    degrees += 6
-                    let radians = degrees * .pi / 180
-                    drop.addLine(to: CGPoint(x: cx + 21 * cos(radians),
-                                             y: cy - 2 + 21 * sin(radians)))
-                }
-                drop.addCurve(to: CGPoint(x: cx, y: cy + 34),
-                              control1: CGPoint(x: cx + 21, y: cy + 16),
-                              control2: CGPoint(x: cx + 4, y: cy + 22))
-                drop.closeSubpath()
-                context.fill(drop, with: .color(ClassicTheme.red))
-            }
-            .frame(width: RoundFace.canvas, height: RoundFace.canvas)
-            Text("\(ride.signalCountdown)")
-                .font(.system(size: ride.signalCountdown > 9 ? 19 : 21, weight: .bold))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .position(x: 62, y: 226.5)
+    /// ⌀60 translucent black face rgba(8,10,12,0.42) + r28×4 thin state ring
+    /// (red #B3271F / yellow #C79A2A / green #2F8F57) + 26 px white countdown
+    /// on baseline cy+9.5. Only drawn while signal != 0.
+    private func signalDisc(_ ride: RoundFace.Ride) -> some View {
+        let ringColor: Color
+        switch ride.signal {
+        case .yellow: ringColor = ClassicTheme.signalYellow
+        case .green: ringColor = ClassicTheme.signalGreen
+        default: ringColor = ClassicTheme.red
         }
-    }
-
-    /// Speed disc at (126, 228): same geometry as the limit sign — ⌀60 face,
-    /// r26×6 rim, 28 px digits, no unit; overspeed adds the r38×7 red halo.
-    private func speedDisc(_ ride: RoundFace.Ride) -> some View {
-        ZStack {
-            if isSpeeding(ride) {
-                Circle()
-                    .stroke(ClassicTheme.red.opacity(0.35), lineWidth: 7)
-                    .frame(width: 76, height: 76)
-            }
+        return ZStack {
             Circle()
-                .fill(ClassicTheme.white10)
+                .fill(Color(red: 8 / 255, green: 10 / 255, blue: 12 / 255)
+                    .opacity(0.42))
                 .frame(width: 60, height: 60)
             Circle()
-                .stroke(ClassicTheme.route, lineWidth: 6)
+                .stroke(ringColor, lineWidth: 4)
+                .frame(width: 56, height: 56)
+            if ride.signalCountdown > 0 {
+                Text("\(ride.signalCountdown)")
+                    .font(.system(size: 26, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    // Baseline cy+9.5, digit cap ≈ 9.1 → centre ≈ disc centre.
+                    .position(x: 30, y: 30.4)
+            }
+        }
+        .frame(width: 60, height: 60)
+        .position(x: 72, y: 178)
+    }
+
+    /// Speed disc at (62, 268): ⌀60 face 10% white (10% dark red over the
+    /// average), r26×6 ring at 16% white, 28 px white digits, no halo. Same
+    /// size and rim as the limit sign.
+    private func speedDisc(_ ride: RoundFace.Ride) -> some View {
+        ZStack {
+            Circle()
+                .fill(isSpeeding(ride)
+                    ? ClassicTheme.red.opacity(0.10)
+                    : ClassicTheme.white10)
+                .frame(width: 60, height: 60)
+            Circle()
+                .stroke(.white.opacity(0.16), lineWidth: 6)
                 .frame(width: 52, height: 52)
             Text("\(ride.speedKPH)")
                 .font(.system(size: 28, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(isSpeeding(ride) ? ClassicTheme.red : ClassicTheme.text)
+                .foregroundStyle(ClassicTheme.text)
         }
-        .position(x: 126, y: 228)
+        .position(x: 62, y: 268)
     }
 
     /// Speed camera (电子眼) at (330, 228): solid white CCTV bullet-cam
@@ -1116,15 +1137,11 @@ struct RoundFaceCanvas: View {
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
     }
 
-    /// Speed-limit disc at (404, 228): ⌀60 white face + 6 px dark-red ring +
-    /// 26 px bold digits; overspeed adds the r38 35% red halo.
+    /// Speed-limit disc at (404, 268): ⌀60 white face + 6 px dark-red ring +
+    /// 26 px bold digits. Overspeed adds no halo (design rule: overspeed shows
+    /// only as the speed disc's red face).
     private func limitDisc(_ ride: RoundFace.Ride) -> some View {
         ZStack {
-            if isSpeeding(ride) {
-                Circle()
-                    .stroke(ClassicTheme.red.opacity(0.35), lineWidth: 7)
-                    .frame(width: 76, height: 76)
-            }
             Circle()
                 .fill(ClassicTheme.limitBg)
                 .frame(width: 60, height: 60)
@@ -1136,10 +1153,10 @@ struct RoundFaceCanvas: View {
                 .monospacedDigit()
                 .foregroundStyle(ClassicTheme.limitText)
         }
-        .position(x: 404, y: 228)
+        .position(x: 404, y: 268)
     }
 
-    // MARK: Zone speed card, centre (233, 408)
+    // MARK: Zone speed card, centre (233, 398)
 
     /// 200×54 rx16 plate (8% fill + 14% rim); "均速 NN · 限速 NN" with 19 px
     /// labels and 24 px semibold digits on one baseline (text line centred on
@@ -1182,6 +1199,6 @@ struct RoundFaceCanvas: View {
             .position(x: 100, y: 44)
         }
         .frame(width: 200, height: 54)
-        .position(x: 233, y: 408)
+        .position(x: 233, y: 398)
     }
 }
