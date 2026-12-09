@@ -126,6 +126,7 @@ enum class MessageType : std::uint8_t {
   MediaArtwork = 0x17,
   AheadGuidance = 0x18,
   BootImage = 0x19,
+  ZoneState = 0x1A,
   DeviceCommand = 0x20,
 };
 
@@ -294,6 +295,7 @@ enum Capability : std::uint32_t {
   CapabilityBootLogo = 1U << 16U,
   CapabilityBootImage = 1U << 17U,
   CapabilityDisplayCalibration = 1U << 18U,
+  CapabilityDeviceReboot = 1U << 19U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -444,6 +446,25 @@ struct NavigationSnapshot {
   bool operator==(const NavigationSnapshot& rhs) const noexcept;
 };
 
+// Average-speed (区间测速) camera state, sent as the separate low-frequency
+// ZoneState (0x1A) message. Keeping it out of NavigationSnapshot preserves the
+// fixed v1 golden payload.
+enum ZoneStateFlag : std::uint8_t {
+  ZoneActive = 1U << 0U,
+};
+
+constexpr std::uint8_t kKnownZoneStateFlags = ZoneActive;
+
+struct ZoneState {
+  std::uint8_t flags = 0;
+  std::uint8_t avg_kph = 0;
+  std::uint8_t limit_kph = 0;
+  // 0..100, how much of the zone has been travelled.
+  std::uint8_t progress = 0;
+
+  bool operator==(const ZoneState& rhs) const noexcept;
+};
+
 // The upcoming-junction overlay is deliberately a separate, low-frequency
 // message: NavigationSnapshot is a fixed v1 golden payload, and lane/signal
 // data only matters for the few hundred metres before a maneuver.
@@ -575,9 +596,9 @@ struct DisplaySettings {
   // capability receives the shorter payload.
   std::uint8_t nav_style = 0;
   bool has_nav_style = false;
-// 0 = brand wordmark, 1 = black background + white apple, 2 = white
-// background + black apple, 3 = uploaded custom boot image. Persisted in NVS
-// so the next boot uses it.
+// 0 = brand wordmark, 1 = black background + "CITROEN" wordmark, 2 = black
+// background + chevron mark image, 3 = uploaded custom boot image. Persisted
+// in NVS so the next boot uses it.
   std::uint8_t boot_logo = 0;
   bool has_boot_logo = false;
   // Module calibration for a slightly tilted panel mount. Rotation is signed
@@ -587,13 +608,18 @@ struct DisplaySettings {
   std::int8_t offset_x = 0;
   std::int8_t offset_y = 0;
   bool has_calibration = false;
+  // One-shot reboot request. Only present after the calibration block when the
+  // firmware advertises `CapabilityDeviceReboot`.
+  bool reboot = false;
+  bool has_reboot = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
            boot_logo == rhs.boot_logo && has_boot_logo == rhs.has_boot_logo &&
            rotation_tenths_deg == rhs.rotation_tenths_deg &&
            offset_x == rhs.offset_x && offset_y == rhs.offset_y &&
-           has_calibration == rhs.has_calibration;
+           has_calibration == rhs.has_calibration &&
+           reboot == rhs.reboot && has_reboot == rhs.has_reboot;
   }
 };
 
@@ -756,6 +782,7 @@ using Message = std::variant<ConnectionStatus,
                              MediaArtwork,
                              AheadGuidance,
                              BootImageChunk,
+                             ZoneState,
                              DeviceCommand>;
 
 using MessageResult = Result<Message>;

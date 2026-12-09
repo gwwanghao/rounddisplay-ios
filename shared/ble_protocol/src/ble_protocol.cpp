@@ -343,6 +343,13 @@ Error validate(const NavigationSnapshot& value) {
   return Error::None;
 }
 
+Error validate(const ZoneState& value) {
+  if ((value.flags & ~kKnownZoneStateFlags) != 0U || value.progress > 100) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const AheadGuidance& value) {
   if ((value.flags & ~kKnownAheadGuidanceFlags) != 0U) {
     return Error::OutOfRange;
@@ -549,14 +556,17 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100 ||
       value.page_order > 0xfffU) return Error::OutOfRange;
-  if (value.has_nav_style && value.nav_style > 15U) return Error::InvalidEnum;
-  if (value.has_boot_logo && value.boot_logo > 3U) return Error::InvalidEnum;
+  // 0 = 经典墨黑（旧 0..15 主题下标已废弃），16 = 经典雾白。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U)
+    return Error::InvalidEnum;
+  if (value.has_boot_logo && value.boot_logo > 4U) return Error::InvalidEnum;
   if (value.has_calibration &&
       (value.rotation_tenths_deg < -100 || value.rotation_tenths_deg > 100 ||
        value.offset_x < -40 || value.offset_x > 40 ||
        value.offset_y < -40 || value.offset_y > 40)) {
     return Error::OutOfRange;
   }
+  if (value.has_reboot && !value.has_calibration) return Error::InvalidArgument;
   unsigned seen = 0;
   for (unsigned order = value.page_order; order; order >>= 3U) {
     const unsigned page = order & 7U;
@@ -668,6 +678,11 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.roundabout_exit);
     writer.string_u8(value.road_name);
     writer.string_u8(value.instruction);
+  } else if constexpr (std::is_same_v<T, ZoneState>) {
+    writer.u8(value.flags);
+    writer.u8(value.avg_kph);
+    writer.u8(value.limit_kph);
+    writer.u8(value.progress);
   } else if constexpr (std::is_same_v<T, AheadGuidance>) {
     writer.u16(value.flags);
     writer.u32(value.route_token);
@@ -768,6 +783,7 @@ BytesResult encode_payload(const T& value) {
       writer.u8(static_cast<std::uint8_t>(value.offset_x));
       writer.u8(static_cast<std::uint8_t>(value.offset_y));
     }
+    if (value.has_reboot) writer.u8(value.reboot ? 1U : 0U);
   } else if constexpr (std::is_same_v<T, MediaArtwork>) {
     writer.u32(value.track_token);
     writer.u8(value.first_row);
@@ -887,6 +903,19 @@ MessageResult decode_navigation_snapshot(ByteView payload) {
     value.roundabout_exit = reader.u8();
     value.road_name = reader.string_u8(kMaxRoadNameBytes);
     value.instruction = reader.string_u8(kMaxInstructionBytes);
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_zone_state(ByteView payload) {
+  Reader reader(payload);
+  ZoneState value;
+  if (begin_payload(reader)) {
+    value.flags = reader.u8();
+    value.avg_kph = reader.u8();
+    value.limit_kph = reader.u8();
+    value.progress = reader.u8();
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1117,6 +1146,10 @@ MessageResult decode_display_settings(ByteView payload) {
       value.offset_x = static_cast<std::int8_t>(reader.u8());
       value.offset_y = static_cast<std::int8_t>(reader.u8());
       value.has_calibration = true;
+    }
+    if (reader.ok() && reader.remaining() >= 1) {
+      value.reboot = reader.u8() != 0U;
+      value.has_reboot = true;
     }
     reader.require_end();
   }
@@ -1673,6 +1706,11 @@ bool NavigationSnapshot::operator==(
                   rhs.roundabout_exit, rhs.road_name, rhs.instruction);
 }
 
+bool ZoneState::operator==(const ZoneState& rhs) const noexcept {
+  return std::tie(flags, avg_kph, limit_kph, progress) ==
+         std::tie(rhs.flags, rhs.avg_kph, rhs.limit_kph, rhs.progress);
+}
+
 bool AheadGuidance::operator==(const AheadGuidance& rhs) const noexcept {
   return std::tie(flags, route_token, route_generation, recommended_mask,
                   lanes, signal, signal_countdown_s, signal_distance_m) ==
@@ -1780,6 +1818,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::AheadGuidance;
         } else if constexpr (std::is_same_v<T, BootImageChunk>) {
           return MessageType::BootImage;
+        } else if constexpr (std::is_same_v<T, ZoneState>) {
+          return MessageType::ZoneState;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -1811,6 +1851,7 @@ MessageResult decode_message(MessageType type, ByteView payload) {
     case MessageType::AheadGuidance: return decode_ahead_guidance(payload);
     case MessageType::BootImage: return decode_boot_image(payload);
     case MessageType::ActionCameraState: return decode_action_camera_state(payload);
+    case MessageType::ZoneState: return decode_zone_state(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
   }
