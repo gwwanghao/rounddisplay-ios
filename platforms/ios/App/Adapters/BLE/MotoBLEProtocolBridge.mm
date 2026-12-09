@@ -358,6 +358,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @implementation MotoBLEZoneStateInput
 @end
 
+@implementation MotoBLEPhoneNotificationInput
+@end
+
 @implementation MotoBLEMediaStateInput
 
 - (instancetype)init {
