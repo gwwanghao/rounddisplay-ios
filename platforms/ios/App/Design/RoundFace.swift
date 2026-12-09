@@ -991,12 +991,12 @@ struct RoundFaceCanvas: View {
                 path.move(to: CGPoint(x: 233, y: M.vehicleY))
                 path.addLine(to: CGPoint(x: 233, y: 252))
             case 3: // S4 right elbow
-                addRightElbow(theme == .mist ? 368 : 356, in: &path)
+                addRightElbow(to: theme == .mist ? 368 : 356, in: &path)
             default: // S2
                 if theme == .mist {
-                    addLeftElbow(112, in: &path)
+                    addLeftElbow(to: 112, in: &path)
                 } else {
-                    addRightElbow(356, in: &path)
+                    addRightElbow(to: 356, in: &path)
                 }
             }
             return path
