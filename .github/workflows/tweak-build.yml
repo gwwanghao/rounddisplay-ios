@@ -19,6 +19,11 @@ jobs:
           brew install ldid dpkg make
           git clone --depth=1 https://github.com/theos/theos.git "$HOME/theos"
           git clone --depth=1 https://github.com/theos/sdks.git /tmp/theos-sdks
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://raw.githubusercontent.com/theos/dm.pl/master/dm.pl \
+            -o "$HOME/bin/dm.pl"
+          chmod +x "$HOME/bin/dm.pl"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
 
       - name: Select iOS SDK
         run: |
