@@ -569,6 +569,12 @@ Error validate(const DisplaySettings& value) {
   if (value.has_reboot && !value.has_calibration) return Error::InvalidArgument;
   if (value.has_clock && (!value.has_calibration || !value.has_reboot))
     return Error::InvalidArgument;
+  if (value.has_speed_style &&
+      (!value.has_clock || value.speed_show_kph < 1U ||
+       value.speed_show_kph > 199U || value.speed_color_kph < 1U ||
+       value.speed_color_kph > 199U)) {
+    return Error::InvalidArgument;
+  }
   unsigned seen = 0;
   for (unsigned order = value.page_order; order; order >>= 3U) {
     const unsigned page = order & 7U;
@@ -787,6 +793,11 @@ BytesResult encode_payload(const T& value) {
     }
     if (value.has_reboot) writer.u8(value.reboot ? 1U : 0U);
     if (value.has_clock) writer.u32(value.clock_unix);
+    if (value.has_speed_style) {
+      writer.u8(value.speed_show_kph);
+      writer.u8(value.speed_color_kph);
+      writer.u16(value.speed_color_rgb565);
+    }
   } else if constexpr (std::is_same_v<T, MediaArtwork>) {
     writer.u32(value.track_token);
     writer.u8(value.first_row);
@@ -1157,6 +1168,12 @@ MessageResult decode_display_settings(ByteView payload) {
     if (reader.ok() && reader.remaining() >= 4) {
       value.clock_unix = reader.u32();
       value.has_clock = true;
+    }
+    if (reader.ok() && reader.remaining() >= 4) {
+      value.speed_show_kph = reader.u8();
+      value.speed_color_kph = reader.u8();
+      value.speed_color_rgb565 = reader.u16();
+      value.has_speed_style = true;
     }
     reader.require_end();
   }

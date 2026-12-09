@@ -38,6 +38,7 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsDisplayCalibration = false
     var supportsDeviceReboot = false
     var supportsDisplayClock = false
+    var supportsSpeedStyle = false
     var supportsDisplayPageOrder = false
     var supportsActionCamera = false
 }
@@ -263,6 +264,9 @@ final class ESP32BLECentral: NSObject {
     private var displayRotationTenths: Int16 = 0
     private var displayOffsetX: Int8 = 0
     private var displayOffsetY: Int8 = 0
+    private var displaySpeedShowKph: UInt8 = 15
+    private var displaySpeedColorKph: UInt8 = 60
+    private var displaySpeedColor565: UInt16 = 0xC227
     private var extendedPageOrder: UInt16 = 0
     private var displaySettingsPending = true
     private var displayRebootPending = false
@@ -275,7 +279,10 @@ final class ESP32BLECentral: NSObject {
         bootLogo: UInt8,
         rotationTenths: Int16,
         offsetX: Int8,
-        offsetY: Int8
+        offsetY: Int8,
+        speedShowKph: UInt8,
+        speedColorKph: UInt8,
+        speedColor565: UInt16
     ) {
         displayBrightness = brightness
         extendedPageOrder = order
@@ -284,6 +291,9 @@ final class ESP32BLECentral: NSObject {
         displayRotationTenths = rotationTenths
         displayOffsetX = offsetX
         displayOffsetY = offsetY
+        displaySpeedShowKph = speedShowKph
+        displaySpeedColorKph = speedColorKph
+        displaySpeedColor565 = speedColor565
         displaySettingsPending = true
         flushDisplaySettings()
     }
@@ -369,7 +379,10 @@ final class ESP32BLECentral: NSObject {
                     offsetX: displayOffsetX,
                     offsetY: displayOffsetY,
                     reboot: true,
-                    clockUnix: clockUnixEpoch
+                    clockUnix: clockUnixEpoch,
+                    speedShowKph: displaySpeedShowKph,
+                    speedColorKph: displaySpeedColorKph,
+                    speedColor565: displaySpeedColor565
                 ))
                 displayRebootPending = false
                 displaySettingsPending = false
@@ -393,7 +406,10 @@ final class ESP32BLECentral: NSObject {
                     offsetX: displayOffsetX,
                     offsetY: displayOffsetY,
                     reboot: false,
-                    clockUnix: clockUnixEpoch
+                    clockUnix: clockUnixEpoch,
+                    speedShowKph: displaySpeedShowKph,
+                    speedColorKph: displaySpeedColorKph,
+                    speedColor565: displaySpeedColor565
                 ))
             } else if snapshot.supportsDisplayCalibration {
                 try send(codec.encodeDisplaySettings(
@@ -914,6 +930,8 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.deviceRebootCapability != 0
                 snapshot.supportsDisplayClock =
                     peerCapabilities & MotoBLEProtocolCodec.deviceClockCapability != 0
+                snapshot.supportsSpeedStyle =
+                    peerCapabilities & MotoBLEProtocolCodec.speedStyleCapability != 0
                 snapshot.supportsDisplayPageOrder = peerCapabilities & Self.displayPageOrderCapability != 0
                 snapshot.supportsActionCamera = peerCapabilities & MotoBLEProtocolCodec.actionCameraCapability != 0
                 snapshot.connection = .connected(

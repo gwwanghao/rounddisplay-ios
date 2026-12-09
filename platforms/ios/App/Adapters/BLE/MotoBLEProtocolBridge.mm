@@ -512,6 +512,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityDeviceClock;
 }
 
++ (uint32_t)speedStyleCapability {
+  return moto::ble::CapabilitySpeedStyle;
+}
+
 + (uint32_t)cameraPreRecordingCapability {
   return moto::ble::CapabilityCameraPreRecording;
 }
@@ -744,6 +748,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                                                     offsetY:(int8_t)offsetY
                                                      reboot:(BOOL)reboot
                                                   clockUnix:(uint32_t)clockUnix
+                                               speedShowKph:(uint8_t)speedShowKph
+                                              speedColorKph:(uint8_t)speedColorKph
+                                              speedColor565:(uint16_t)speedColor565
                                                       error:(NSError **)error {
   moto::ble::DisplaySettings settings;
   settings.brightness_percent = brightness;
@@ -760,6 +767,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   settings.has_reboot = true;
   settings.clock_unix = clockUnix;
   settings.has_clock = clockUnix != 0U;
+  settings.speed_show_kph = speedShowKph;
+  settings.speed_color_kph = speedColorKph;
+  settings.speed_color_rgb565 = speedColor565;
+  settings.has_speed_style = clockUnix != 0U && speedShowKph != 0U;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 /// "My display" as a sheet from home or the ride screen.
 struct DeviceSheet: View {
@@ -162,6 +163,37 @@ struct DisplayPagesView: View {
                 } else if !model.device.supportsDisplaySettings {
                     Text("更新圆屏固件后可调节亮度、车速页面和开机画面。")
                 }
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("显示车速门槛",
+                                   value: "\(model.speedShowThreshold) km/h")
+                    Slider(value: Binding(
+                        get: { Double(model.speedShowThreshold) },
+                        set: { model.setSpeedShowThreshold(Int($0.rounded())) }
+                    ), in: 5...60, step: 5)
+                    .tint(Moto.ink)
+                    .accessibilityLabel("显示车速门槛")
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("变色门槛",
+                                   value: "\(model.speedColorThreshold) km/h")
+                    Slider(value: Binding(
+                        get: { Double(model.speedColorThreshold) },
+                        set: { model.setSpeedColorThreshold(Int($0.rounded())) }
+                    ), in: 15...160, step: 5)
+                    .tint(Moto.ink)
+                    .accessibilityLabel("变色门槛")
+                }
+                ColorPicker("车速颜色", selection: Binding(
+                    get: { Color(hexRGB: model.speedColorHex) },
+                    set: { model.setSpeedColorHex($0.rgbHex ?? 0xC2453C) }
+                ), supportsOpacity: false)
+            } header: {
+                Text("车速页显示")
+            } footer: {
+                Text("低于显示门槛时居中显示当前时间，达到后显示车速；车速达到变色门槛后数字换成所选颜色。需更新圆屏固件。")
             }
 
             Section {
@@ -466,5 +498,26 @@ private struct BootLogoPreview: View {
         .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
         .animation(.easeInOut(duration: 0.25), value: logo)
         .accessibilityHidden(true)
+    }
+}
+
+
+extension Color {
+    init(hexRGB: Int) {
+        self.init(
+            red: Double((hexRGB >> 16) & 0xFF) / 255.0,
+            green: Double((hexRGB >> 8) & 0xFF) / 255.0,
+            blue: Double(hexRGB & 0xFF) / 255.0
+        )
+    }
+
+    /// Converted through UIColor so wide-gamut display values round-trip to sRGB 8-bit.
+    var rgbHex: Int? {
+        let ui = UIColor(self)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard ui.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
+        return (Int((r * 255).rounded()) << 16)
+            | (Int((g * 255).rounded()) << 8)
+            | Int((b * 255).rounded())
     }
 }

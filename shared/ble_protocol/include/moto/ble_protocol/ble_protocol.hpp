@@ -298,6 +298,8 @@ enum Capability : std::uint32_t {
   CapabilityDeviceReboot = 1U << 19U,
   // Accepts a wall-clock epoch so the display can draw its idle clock.
   CapabilityDeviceClock = 1U << 20U,
+  // Speed page style: show-speed threshold, recolor threshold, RGB565 ink.
+  CapabilitySpeedStyle = 1U << 21U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -618,6 +620,13 @@ struct DisplaySettings {
   // reboot blocks when the firmware advertises `CapabilityDeviceClock`.
   std::uint32_t clock_unix = 0;
   bool has_clock = false;
+  // Speed page style, sent after the clock block when the firmware
+  // advertises CapabilitySpeedStyle. show_kph: below it the idle clock is
+  // drawn; color_kph: from it on the digits use color_rgb565 (0 = theme).
+  std::uint8_t speed_show_kph = 15;
+  std::uint8_t speed_color_kph = 60;
+  std::uint16_t speed_color_rgb565 = 0;
+  bool has_speed_style = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
@@ -626,7 +635,11 @@ struct DisplaySettings {
            offset_x == rhs.offset_x && offset_y == rhs.offset_y &&
            has_calibration == rhs.has_calibration &&
            reboot == rhs.reboot && has_reboot == rhs.has_reboot &&
-           clock_unix == rhs.clock_unix && has_clock == rhs.has_clock;
+           clock_unix == rhs.clock_unix && has_clock == rhs.has_clock &&
+           speed_show_kph == rhs.speed_show_kph &&
+           speed_color_kph == rhs.speed_color_kph &&
+           speed_color_rgb565 == rhs.speed_color_rgb565 &&
+           has_speed_style == rhs.has_speed_style;
   }
 };
 

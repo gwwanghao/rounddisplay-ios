@@ -211,6 +211,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t displayCalibrationCapability;
 @property(class, nonatomic, readonly) uint32_t deviceRebootCapability;
 @property(class, nonatomic, readonly) uint32_t deviceClockCapability;
+@property(class, nonatomic, readonly) uint32_t speedStyleCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t cameraStopRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t unknownCameraBatteryPercent;
@@ -293,7 +294,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 /// Same as above plus a one-shot reboot request. Only send this when the
 /// firmware advertises `deviceRebootCapability`. `clockUnix` (when non-zero)
 /// is appended for firmwares advertising `deviceClockCapability`; pass 0 to
-/// keep the legacy payload.
+/// keep the legacy payload. The speed-style block (show threshold, recolor
+/// threshold, RGB565 ink) follows when `speedShowKph` is non-zero and the
+/// clock block is present.
 - (nullable NSArray<NSData *> *)encodeDisplaySettingsWithBrightness:(uint8_t)brightness
                                                           pageOrder:(uint16_t)pageOrder
                                                            navStyle:(uint8_t)navStyle
@@ -303,6 +306,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                             offsetY:(int8_t)offsetY
                                                              reboot:(BOOL)reboot
                                                           clockUnix:(uint32_t)clockUnix
+                                                       speedShowKph:(uint8_t)speedShowKph
+                                                      speedColorKph:(uint8_t)speedColorKph
+                                                      speedColor565:(uint16_t)speedColor565
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;

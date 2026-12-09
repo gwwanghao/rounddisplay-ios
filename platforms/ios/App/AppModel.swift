@@ -70,6 +70,15 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("NightEnd", valid: 0...1_439, fallback: 6 * 60)
     @Published private(set) var nightBrightness: Int =
         AppModel.restoredPreference("NightBrightness", valid: 1...100, fallback: 25)
+    /// 车速页显示门槛（km/h）：低于它显示时间，达到后显示车速。
+    @Published private(set) var speedShowThreshold: Int =
+        AppModel.restoredPreference("DisplaySpeedShow", valid: 1...199, fallback: 15)
+    /// 车速数字变色门槛（km/h）与颜色（0xRRGGBB）。
+    @Published private(set) var speedColorThreshold: Int =
+        AppModel.restoredPreference("DisplaySpeedColorAt", valid: 1...199, fallback: 60)
+    @Published private(set) var speedColorHex: Int =
+        AppModel.restoredPreference("DisplaySpeedColor", valid: 1...0xFF_FFFF,
+                                    fallback: 0xC2453C)
     /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
     /// 亮度自动切换。
     private var nightDimTimer: Timer?
@@ -763,6 +772,37 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
+    func setSpeedShowThreshold(_ value: Int) {
+        let value = min(199, max(1, value))
+        guard value != speedShowThreshold else { return }
+        speedShowThreshold = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplaySpeedShow")
+        synchronizeDisplaySettings()
+    }
+
+    func setSpeedColorThreshold(_ value: Int) {
+        let value = min(199, max(1, value))
+        guard value != speedColorThreshold else { return }
+        speedColorThreshold = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplaySpeedColorAt")
+        synchronizeDisplaySettings()
+    }
+
+    func setSpeedColorHex(_ hex: Int) {
+        let value = min(0xFF_FFFF, max(1, hex))
+        guard value != speedColorHex else { return }
+        speedColorHex = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplaySpeedColor")
+        synchronizeDisplaySettings()
+    }
+
+    private static func rgb565(from hex: Int) -> UInt16 {
+        let r = UInt16((hex >> 16) & 0xFF) >> 3
+        let g = UInt16((hex >> 8) & 0xFF) >> 2
+        let b = UInt16(hex & 0xFF) >> 3
+        return (r << 11) | (g << 5) | b
+    }
+
     private func synchronizeDisplaySettings() {
         bluetooth.displayPageOrder = displayPages.packed
         bluetooth.updateDisplaySettings(
@@ -773,7 +813,10 @@ final class AppModel: ObservableObject {
             bootLogo: UInt8(displayBootLogo),
             rotationTenths: 0,
             offsetX: 0,
-            offsetY: 0
+            offsetY: 0,
+            speedShowKph: UInt8(speedShowThreshold),
+            speedColorKph: UInt8(speedColorThreshold),
+            speedColor565: AppModel.rgb565(from: speedColorHex)
         )
     }
 
