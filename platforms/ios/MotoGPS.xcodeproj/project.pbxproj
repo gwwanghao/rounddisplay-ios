@@ -56,7 +56,6 @@
 		B69F47788CF94C06C641784E /* SearchLocationBiasSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8F95E80074DA797953E94F /* SearchLocationBiasSource.swift */; };
 		BE3CC47E0CE34646A7DA76B4 /* SQLiteOfflineMapSceneIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DBA51E53BDE2FA1372D7B73 /* SQLiteOfflineMapSceneIndex.swift */; };
 		C20DB423DB140A5A6C4A1A87 /* CoreLocationNavigationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CEB08A0E0A5CF31CD0711F9 /* CoreLocationNavigationSource.swift */; };
-		C3953FDEA70FE7557237B57D /* BootImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6FFFAD0C9E7C80B3560EA4A /* BootImagePicker.swift */; };
 		C51A3A2C50CCF458753F203E /* DataUseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE508A0E515967088C123DC7 /* DataUseView.swift */; };
 		C6FA5722A959A4FE92153FDC /* DemoNavigationSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B452196B21A780149241E997 /* DemoNavigationSupport.swift */; };
 		CB4D7B65216B72328BD9D4BE /* MotoNavigationCore in Frameworks */ = {isa = PBXBuildFile; productRef = D44BB6C7DE49CCC2F89166BE /* MotoNavigationCore */; };
@@ -188,7 +187,6 @@
 		D348F00651E46676563C0B30 /* shanghai-online-map-tile.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "shanghai-online-map-tile.json"; sourceTree = "<group>"; };
 		D38623BC7285E7F2CC7CC471 /* ios */ = {isa = PBXFileReference; lastKnownFileType = folder; name = ios; path = .; sourceTree = SOURCE_ROOT; };
 		D6EF5D893E682571B8463215 /* AppleMusicRemoteController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleMusicRemoteController.swift; sourceTree = "<group>"; };
-		D6FFFAD0C9E7C80B3560EA4A /* BootImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootImagePicker.swift; sourceTree = "<group>"; };
 		DDD7E8BAB66738DE80AE7703 /* MotoGPS-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "MotoGPS-Bridging-Header.h"; sourceTree = "<group>"; };
 		DF7E8164C2A0A0AD56237F96 /* coordinates.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = coordinates.cpp; sourceTree = "<group>"; };
 		DF962805772ACE2FDBD75353 /* RouteTrafficLightProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteTrafficLightProvider.swift; sourceTree = "<group>"; };
@@ -247,7 +245,6 @@
 			isa = PBXGroup;
 			children = (
 				52E9D33B40FE2BBD70A3E623 /* ActiveNavigationScreen.swift */,
-				D6FFFAD0C9E7C80B3560EA4A /* BootImagePicker.swift */,
 				EC51A6BA32FFCE46711B4F0E /* DeviceScreens.swift */,
 				2CDCA5B3A892F1135EFBA5A9 /* HomeScreen.swift */,
 				BA921FA01A133C1EB129E7F4 /* RoutePreviewScreen.swift */,
@@ -683,7 +680,6 @@
 				6B933A9C5E435CDFC43E20F4 /* AppModel.swift in Sources */,
 				6087255CF6283DD6D03E397D /* AppleMusicRemoteController.swift in Sources */,
 				A9044D6B454A164AD9E75B3A /* BLEProtocolGoldenCheck.swift in Sources */,
-				C3953FDEA70FE7557237B57D /* BootImagePicker.swift in Sources */,
 				6C0972391072D1A96DC5D1FE /* ContentView.swift in Sources */,
 				C20DB423DB140A5A6C4A1A87 /* CoreLocationNavigationSource.swift in Sources */,
 				DB6C640B72ECD5D726C3ADAC /* DJIActionCamera.swift in Sources */,

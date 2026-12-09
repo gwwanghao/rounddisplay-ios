@@ -57,17 +57,23 @@ final class AppModel: ObservableObject {
     @Published private(set) var displayBrightness: Int =
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
-        AppModel.restoredPreference("DisplayBootLogo", valid: 0...3, fallback: 0)
-    /// Screen-module calibration: tenths of a degree and pixel offsets.
-    @Published private(set) var displayCalibrationRotation: Int =
-        AppModel.restoredPreference("CalibrationRotation", valid: -100...100, fallback: 0)
-    @Published private(set) var displayCalibrationOffsetX: Int =
-        AppModel.restoredPreference("CalibrationOffsetX", valid: -40...40, fallback: 0)
-    @Published private(set) var displayCalibrationOffsetY: Int =
-        AppModel.restoredPreference("CalibrationOffsetY", valid: -40...40, fallback: 0)
-    /// Which of the two saved custom boot designs is selected.
-    @Published private(set) var bootCustomSlot: Int =
-        AppModel.restoredPreference("BootCustomSlot", valid: 0...1, fallback: 0)
+        AppModel.restoredPreference("DisplayBootLogo", valid: 0...4, fallback: 0)
+    /// 圆屏导航主题：0 = 墨黑，16 = 雾白（与固件 nav_style 线值一致）。
+    @Published private(set) var displayTheme: Int =
+        AppModel.restoredPreference("DisplayTheme", valid: 0...16, fallback: 0) == 16
+            ? 16 : 0
+    /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
+    @Published private(set) var nightDimEnabled: Bool =
+        UserDefaults.standard.bool(forKey: "rounddisplay.NightDimEnabled")
+    @Published private(set) var nightStartMinutes: Int =
+        AppModel.restoredPreference("NightStart", valid: 0...1_439, fallback: 22 * 60)
+    @Published private(set) var nightEndMinutes: Int =
+        AppModel.restoredPreference("NightEnd", valid: 0...1_439, fallback: 6 * 60)
+    @Published private(set) var nightBrightness: Int =
+        AppModel.restoredPreference("NightBrightness", valid: 1...100, fallback: 25)
+    /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
+    /// 亮度自动切换。
+    private var nightDimTimer: Timer?
 
     /// Reads a display preference and carries over the pre-rename key once so
     /// an app update keeps the rider's brightness and boot mark.
@@ -88,8 +94,6 @@ final class AppModel: ObservableObject {
         let saved = defaults.integer(forKey: key)
         return valid.contains(saved) ? saved : fallback
     }
-    @Published private(set) var bootImageUploadProgress: Double?
-    @Published private(set) var bootImageUploadError: String?
     @Published private(set) var navigationFailure: String?
     @Published private(set) var isNavigationActive = false
     @Published private(set) var isDemoActive = false
@@ -97,6 +101,15 @@ final class AppModel: ObservableObject {
     @Published var demoSpeedKPH: Double = 60 {
         didSet { demoLocationSource?.speedKPH = demoSpeedKPH }
     }
+    /// Demo-only average-speed zone, mirrored on the round face while the demo runs.
+    @Published var demoZoneEnabled = true {
+        didSet { resetZoneAverage() }
+    }
+    @Published var demoZoneLimitKPH: Double = 60
+    @Published var demoZoneDistanceM: Double = 2_000 {
+        didSet { demoZoneRemainingM = min(demoZoneRemainingM, demoZoneDistanceM) }
+    }
+    @Published var demoZoneRemainingM: Double = 760
     @Published private(set) var deviceHeadingDeg: Double?
     @Published private(set) var liveFix: WGS84Point?
 
@@ -130,6 +143,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var isUpdatingGateway = false
     private var runtime: SharedNavigationRuntime?
     private var demoLocationSource: DemoNavigationLocationSource?
+    // 区间测速的行驶平均速（时间加权）。演示期间随导航快照累计，开关或
+    // 重新开始演示时清零。
+    private var zoneAvgDistanceM: Double = 0
+    private var zoneAvgSeconds: Double = 0
+    private var zoneAvgLastMs: UInt64 = 0
     private var placeSearchTask: Task<Void, Never>?
     private var routePreviewTask: Task<Void, Never>?
     private var routePreviewRequestID: UInt32 = 1
@@ -150,6 +168,7 @@ final class AppModel: ObservableObject {
         surroundingMap = SurroundingMapStore(baseURL: mapGateway)
         recentPlaces = Self.loadRecentPlaces()
         synchronizeDisplaySettings()
+        startNightDimClock()
         actionCamera.onUpdate = { [weak self] state in
             self?.bluetooth.sendActionCameraState(state)
         }
@@ -541,6 +560,7 @@ final class AppModel: ObservableObject {
         self.runtime = runtime
         navigationFailure = nil
         isDemoActive = true
+        resetZoneAverage()
         let started = runtime.start(
             destination: XianDemoFixture.requestedDestinationWGS84,
             destinationPOIID: XianDemoFixture.destinationPOIID
@@ -568,6 +588,8 @@ final class AppModel: ObservableObject {
         isDemoActive = false
         navigationFailure = nil
         bluetooth.navigationRoadNameFallback = nil
+        // 退出导航/演示时立即撤掉区间卡，圆屏把该位置还给当前路名。
+        bluetooth.sendZoneState(active: false, avgKPH: 0, limitKPH: 0, progress: 0)
         loadTrafficLights(for: nil)
         surroundingMap.reset()
         // Ending navigation used to leave selectedPlace set, so the app stuck
@@ -606,13 +628,21 @@ final class AppModel: ObservableObject {
             failRoutePreview("需要当前位置才能规划路线，请在系统设置中允许定位")
             return
         }
-        // Searching for the destination already refreshed the fix. Reuse it
-        // when it is only a few seconds old instead of blocking on a new
-        // one-shot GPS request, which is the main delay in route planning.
-        if searchLocation.freshPoint(maxAge: 12) == nil,
-           searchLocation.refreshForRoutePlanning()
-        {
-            return
+        // Reuse the fix captured while searching for the destination. Waiting
+        // on a cold high-accuracy GPS request was the longest part of route
+        // planning, so a last-known position that is still usable starts the
+        // AMap request immediately instead of blocking the preview.
+        if searchLocation.freshPoint(maxAge: 30) == nil {
+            let lastFixAge = searchLocation.latestPointAt.map {
+                Date().timeIntervalSince($0)
+            } ?? .infinity
+            if lastFixAge <= 300 {
+                // Plan from the last-known point now; the one-shot refresh
+                // keeps the next plan on a newer fix.
+                searchLocation.refresh()
+            } else if searchLocation.refreshForRoutePlanning() {
+                return
+            }
         }
         beginRoutePreviewRequestIfPossible()
     }
@@ -657,102 +687,146 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    func setBootCustomSlot(_ slot: Int) {
-        let slot = min(1, max(0, slot))
-        guard slot != bootCustomSlot else { return }
-        bootCustomSlot = slot
-        UserDefaults.standard.set(slot, forKey: "rounddisplay.BootCustomSlot")
-    }
-
     func setDisplayBootLogo(_ logo: Int) {
-        let logo = min(3, max(0, logo))
+        let logo = min(4, max(0, logo))
         guard logo != displayBootLogo else { return }
         displayBootLogo = logo
         UserDefaults.standard.set(logo, forKey: "rounddisplay.DisplayBootLogo")
         synchronizeDisplaySettings()
     }
 
-    func setDisplayCalibrationRotation(_ tenths: Int) {
-        let value = min(100, max(-100, tenths))
-        guard value != displayCalibrationRotation else { return }
-        displayCalibrationRotation = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.CalibrationRotation")
+    func setDisplayTheme(_ theme: Int) {
+        let value = theme == 16 ? 16 : 0
+        guard value != displayTheme else { return }
+        displayTheme = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayTheme")
         synchronizeDisplaySettings()
     }
 
-    func setDisplayCalibrationOffsetX(_ offset: Int) {
-        let value = min(40, max(-40, offset))
-        guard value != displayCalibrationOffsetX else { return }
-        displayCalibrationOffsetX = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.CalibrationOffsetX")
+    // MARK: 夜间调暗
+
+    var isNightWindowActive: Bool {
+        guard nightDimEnabled else { return false }
+        let now = Calendar.current.dateComponents(
+            [.hour, .minute], from: Date()
+        )
+        let current = (now.hour ?? 0) * 60 + (now.minute ?? 0)
+        if nightStartMinutes == nightEndMinutes { return false }
+        return nightStartMinutes < nightEndMinutes
+            ? current >= nightStartMinutes && current < nightEndMinutes
+            : current >= nightStartMinutes || current < nightEndMinutes
+    }
+
+    /// The brightness value that actually belongs on the wire right now.
+    var effectiveDisplayBrightness: Int {
+        isNightWindowActive ? nightBrightness : displayBrightness
+    }
+
+    func setNightDimEnabled(_ enabled: Bool) {
+        nightDimEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rounddisplay.NightDimEnabled")
         synchronizeDisplaySettings()
     }
 
-    func setDisplayCalibrationOffsetY(_ offset: Int) {
-        let value = min(40, max(-40, offset))
-        guard value != displayCalibrationOffsetY else { return }
-        displayCalibrationOffsetY = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.CalibrationOffsetY")
+    func setNightStartMinutes(_ minutes: Int) {
+        nightStartMinutes = min(1_439, max(0, minutes))
+        UserDefaults.standard.set(nightStartMinutes, forKey: "rounddisplay.NightStart")
         synchronizeDisplaySettings()
     }
 
-    func resetDisplayCalibration() {
-        guard displayCalibrationRotation != 0 ||
-              displayCalibrationOffsetX != 0 ||
-              displayCalibrationOffsetY != 0 else { return }
-        displayCalibrationRotation = 0
-        displayCalibrationOffsetX = 0
-        displayCalibrationOffsetY = 0
-        let defaults = UserDefaults.standard
-        defaults.set(0, forKey: "rounddisplay.CalibrationRotation")
-        defaults.set(0, forKey: "rounddisplay.CalibrationOffsetX")
-        defaults.set(0, forKey: "rounddisplay.CalibrationOffsetY")
+    func setNightEndMinutes(_ minutes: Int) {
+        nightEndMinutes = min(1_439, max(0, minutes))
+        UserDefaults.standard.set(nightEndMinutes, forKey: "rounddisplay.NightEnd")
         synchronizeDisplaySettings()
     }
 
-    /// Sends a 466x466 RGB565 boot image to the display and selects it.
-    func uploadBootImage(_ data: Data) {
-        guard bootImageUploadProgress == nil else { return }
-        bootImageUploadError = nil
-        bootImageUploadProgress = 0
-        bluetooth.uploadBootImage(data) { [weak self] progress in
-            guard let self else { return }
-            self.bootImageUploadProgress = progress
-        } completion: { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success:
-                self.bootImageUploadProgress = nil
-                self.setDisplayBootLogo(3)
-            case let .failure(error):
-                self.bootImageUploadProgress = nil
-                self.bootImageUploadError = error.localizedDescription
-            }
+    func setNightBrightness(_ value: Int) {
+        let value = min(100, max(1, value))
+        guard value != nightBrightness else { return }
+        nightBrightness = value
+        UserDefaults.standard.set(value, forKey: "rounddisplay.NightBrightness")
+        synchronizeDisplaySettings()
+    }
+
+    private func startNightDimClock() {
+        guard nightDimTimer == nil else { return }
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshNightDim() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        nightDimTimer = timer
     }
 
-    func clearBootImageUploadError() {
-        bootImageUploadError = nil
+    /// Re-pushes display settings when the night window state changed since
+    /// the last wire update, so the brightness flips without user action.
+    private func refreshNightDim() {
+        guard nightDimEnabled else { return }
+        synchronizeDisplaySettings()
     }
 
     private func synchronizeDisplaySettings() {
         bluetooth.displayPageOrder = displayPages.packed
         bluetooth.updateDisplaySettings(
-            brightness: UInt8(displayBrightness),
+            brightness: UInt8(effectiveDisplayBrightness),
             order: displayPages.extendedOrder,
-            // The wire byte stays in the frame for firmware compatibility but
-            // is pinned to 0:「经典」is the only theme, and any style value
-            // arriving from the display is ignored (never read back).
-            navStyle: 0,
+            // 墨黑 = 0，雾白 = 16；与固件 nav_style 枚举一致。
+            navStyle: UInt8(displayTheme),
             bootLogo: UInt8(displayBootLogo),
-            rotationTenths: Int16(displayCalibrationRotation),
-            offsetX: Int8(displayCalibrationOffsetX),
-            offsetY: Int8(displayCalibrationOffsetY)
+            rotationTenths: 0,
+            offsetX: 0,
+            offsetY: 0
         )
     }
 
     func toggleDeviceConnection() {
         bluetooth.toggleConnection()
+    }
+
+    var canRebootDisplay: Bool {
+        deviceReady && device.supportsDeviceReboot
+    }
+
+    /// Asks the round display to restart; it reconnects automatically.
+    func rebootDisplay() {
+        bluetooth.rebootDisplay()
+    }
+
+    private func resetZoneAverage() {
+        zoneAvgDistanceM = 0
+        zoneAvgSeconds = 0
+        zoneAvgLastMs = 0
+    }
+
+    /// Builds the ZoneState frame for the demo zone: a time-weighted average
+    /// speed accumulated while the zone is active plus progress from the
+    /// rider-set zone distance sliders.
+    private func pushDemoZoneState(for snapshot: MotoNavCoreSnapshot) {
+        guard demoZoneEnabled, snapshot.stateName == "navigating" else {
+            bluetooth.sendZoneState(active: false, avgKPH: 0, limitKPH: 0, progress: 0)
+            resetZoneAverage()
+            return
+        }
+        if zoneAvgLastMs > 0, snapshot.nowMs > zoneAvgLastMs {
+            let deltaSeconds = Double(snapshot.nowMs - zoneAvgLastMs) / 1_000
+            // A large gap means the ride restarted; keep the average sane.
+            if deltaSeconds < 5 {
+                zoneAvgSeconds += deltaSeconds
+                zoneAvgDistanceM += snapshot.speedMPS * deltaSeconds
+            }
+        }
+        zoneAvgLastMs = snapshot.nowMs
+        let averageKPH = zoneAvgSeconds > 1
+            ? zoneAvgDistanceM / zoneAvgSeconds * 3.6
+            : snapshot.speedMPS * 3.6
+        let total = max(1, demoZoneDistanceM)
+        let remaining = min(max(0, demoZoneRemainingM), total)
+        let progress = Int(((total - remaining) / total * 100).rounded())
+        bluetooth.sendZoneState(
+            active: true,
+            avgKPH: UInt8(clamping: Int(averageKPH.rounded())),
+            limitKPH: UInt8(clamping: Int(demoZoneLimitKPH.rounded())),
+            progress: UInt8(clamping: progress)
+        )
     }
 
     private func bind(_ runtime: SharedNavigationRuntime) {
@@ -775,6 +849,15 @@ final class AppModel: ObservableObject {
                 self?.bluetooth.sendDemoAheadGuidance(for: snapshot)
             } else {
                 self?.bluetooth.clearDemoAheadGuidance()
+            }
+            // 区间限速卡走独立的 ZoneState 消息；真实导航目前没有区间数据，
+            // 显式发一帧 inactive，圆屏会把该位置让给当前路名。
+            if self?.isDemoActive == true {
+                self?.pushDemoZoneState(for: snapshot)
+            } else {
+                self?.bluetooth.sendZoneState(
+                    active: false, avgKPH: 0, limitKPH: 0, progress: 0
+                )
             }
             if snapshot.hasRouteView {
                 self?.surroundingMap.update(

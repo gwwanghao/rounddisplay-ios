@@ -8,7 +8,7 @@ enum MotoScreen: Hashable {
 }
 
 enum MotoSheet: String, Identifiable {
-    case device, settings, maps, gateway, camera
+    case device, maps, gateway
     var id: String { rawValue }
 }
 
@@ -28,7 +28,16 @@ struct ContentView: View {
                 .navigationDestination(for: MotoScreen.self) { screen in
                     switch screen {
                     case .routePreview: RoutePreviewScreen(model: model, present: present)
-                    case .activeNavigation: ActiveNavigationScreen(model: model, present: present)
+                    case .activeNavigation:
+                        ActiveNavigationScreen(
+                            model: model,
+                            present: present,
+                            minimize: {
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    navigationMinimized = true
+                                }
+                            }
+                        )
                     }
                 }
         }
@@ -59,19 +68,6 @@ struct ContentView: View {
             switch sheet {
             case .device:
                 DeviceSheet(model: model)
-            case .camera:
-                NavigationStack {
-                    ActionCameraSettingsView(camera: model.actionCamera, device: model.device)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { self.sheet = nil }
-                                    .accessibilityIdentifier("camera-done")
-                            }
-                        }
-                }
-                .presentationDragIndicator(.visible)
-            case .settings:
-                SettingsSheet(model: model)
             case .maps:
                 MapDownloadsView(
                     store: model.surroundingMap,

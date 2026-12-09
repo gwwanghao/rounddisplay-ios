@@ -93,15 +93,9 @@ struct DeviceDetailView: View {
                 NavigationLink {
                     DisplayPagesView(model: model)
                 } label: {
-                    settingsLabel("圆屏页面", systemImage: "square.stack", value: visiblePagesSummary)
+                    settingsLabel("首页展示项", systemImage: "square.stack", value: visiblePagesSummary)
                 }
                 .accessibilityIdentifier("display-page-settings")
-                NavigationLink {
-                    ActionCameraSettingsView(camera: model.actionCamera, device: model.device)
-                } label: {
-                    settingsLabel("运动相机", systemImage: "camera")
-                }
-                .accessibilityIdentifier("action-camera-settings")
             } header: {
                 Text("圆屏设置")
             }
@@ -148,9 +142,6 @@ struct DeviceDetailView: View {
 /// Order and visibility of the roundDisplay's pages.
 struct DisplayPagesView: View {
     @ObservedObject var model: AppModel
-    @State private var showBootImagePicker = false
-    @State private var bootPickerSlot = 0
-    @State private var bootPreviews: [UIImage?] = [BootSlotStore.preview(0), BootSlotStore.preview(1)]
 
     var body: some View {
         List {
@@ -174,71 +165,136 @@ struct DisplayPagesView: View {
             }
 
             Section {
-                calibrationSlider(
-                    title: "旋转",
-                    value: "\(String(format: "%+.1f", Double(model.displayCalibrationRotation) / 10))°",
-                    binding: Binding(
-                        get: { Double(model.displayCalibrationRotation) },
-                        set: { model.setDisplayCalibrationRotation(Int($0.rounded())) }
-                    ),
-                    range: -100...100,
-                    accessibilityValue: "\(model.displayCalibrationRotation / 10) 度"
-                )
-                calibrationSlider(
-                    title: "水平偏移",
-                    value: "\(model.displayCalibrationOffsetX) px",
-                    binding: Binding(
-                        get: { Double(model.displayCalibrationOffsetX) },
-                        set: { model.setDisplayCalibrationOffsetX(Int($0.rounded())) }
-                    ),
-                    range: -40...40,
-                    accessibilityValue: "\(model.displayCalibrationOffsetX) 像素"
-                )
-                calibrationSlider(
-                    title: "垂直偏移",
-                    value: "\(model.displayCalibrationOffsetY) px",
-                    binding: Binding(
-                        get: { Double(model.displayCalibrationOffsetY) },
-                        set: { model.setDisplayCalibrationOffsetY(Int($0.rounded())) }
-                    ),
-                    range: -40...40,
-                    accessibilityValue: "\(model.displayCalibrationOffsetY) 像素"
-                )
-                Button("恢复默认") {
-                    model.resetDisplayCalibration()
+                Toggle("按时段自动调暗", isOn: Binding(
+                    get: { model.nightDimEnabled },
+                    set: { model.setNightDimEnabled($0) }
+                ))
+                if model.nightDimEnabled {
+                    DatePicker(
+                        "开始时间",
+                        selection: Binding(
+                            get: {
+                                Calendar.current.date(
+                                    bySettingHour: model.nightStartMinutes / 60,
+                                    minute: model.nightStartMinutes % 60,
+                                    second: 0, of: Date()
+                                ) ?? Date()
+                            },
+                            set: { date in
+                                let parts = Calendar.current.dateComponents(
+                                    [.hour, .minute], from: date
+                                )
+                                model.setNightStartMinutes(
+                                    (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                                )
+                            }
+                        ),
+                        displayedComponents: .hourAndMinute
+                    )
+                    DatePicker(
+                        "结束时间",
+                        selection: Binding(
+                            get: {
+                                Calendar.current.date(
+                                    bySettingHour: model.nightEndMinutes / 60,
+                                    minute: model.nightEndMinutes % 60,
+                                    second: 0, of: Date()
+                                ) ?? Date()
+                            },
+                            set: { date in
+                                let parts = Calendar.current.dateComponents(
+                                    [.hour, .minute], from: date
+                                )
+                                model.setNightEndMinutes(
+                                    (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                                )
+                            }
+                        ),
+                        displayedComponents: .hourAndMinute
+                    )
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledContent("夜间亮度", value: "\(model.nightBrightness)%")
+                        Slider(value: Binding(
+                            get: { Double(model.nightBrightness) },
+                            set: { model.setNightBrightness(Int($0.rounded())) }
+                        ), in: 1...100, step: 1)
+                        .tint(Moto.ink)
+                        .accessibilityLabel("夜间亮度")
+                        .accessibilityValue("\(model.nightBrightness)%")
+                    }
                 }
-                .foregroundStyle(Moto.ink)
-                .disabled(!model.deviceReady)
             } header: {
-                Text("画面校准")
+                Text("时段调暗")
             } footer: {
-                if !model.deviceReady {
-                    Text("连接圆屏后自动应用；屏幕模组安装有轻微倾斜时可整体旋转和位移。")
-                } else if !model.device.supportsDisplayCalibration {
-                    Text("更新圆屏固件后可微调整屏角度和偏移。")
+                if model.nightDimEnabled {
+                    Text(model.isNightWindowActive
+                         ? "当前处于夜间时段，圆屏正以 \(model.nightBrightness)% 亮度运行。"
+                         : "每天 \(timeText(model.nightStartMinutes)) 至 \(timeText(model.nightEndMinutes)) 自动切到夜间亮度。")
                 } else {
-                    Text("屏幕模组安装有轻微倾斜时微调；全为 0 时不额外处理。")
+                    Text("开启后，夜间时段自动把圆屏调到更低亮度，白天恢复正常。")
                 }
             }
 
             Section {
-                HStack {
-                    Spacer()
-                    ClassicFacePreview()
-                    Spacer()
+                HStack(spacing: 14) {
+                    MotoRowIcon(systemImage: "location.north.fill")
+                    Text("导航")
+                        .foregroundStyle(Moto.ink)
+                    Spacer(minLength: 8)
+                    Text("默认首页")
+                        .font(.subheadline)
+                        .foregroundStyle(Moto.inkSecondary)
                 }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 10, trailing: 0))
+                ForEach(model.displayPages.order) { page in
+                    Toggle(isOn: visibleBinding(page)) {
+                        Label {
+                            Text(page.title).foregroundStyle(Moto.ink)
+                        } icon: {
+                            Image(systemName: page.symbol)
+                                .foregroundStyle(Moto.inkSecondary)
+                        }
+                    }
+                }
+                .onMove { source, destination in
+                    model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
+                }
             } header: {
-                Text("圆屏导航主题")
+                Text("首页展示项")
             } footer: {
-                Text("固定为「经典」地图极简主题；导航时双击圆屏可在近景与全览之间切换。")
+                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」可拖动调整顺序。")
             }
 
             Section {
-                pageStrip
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                Picker("主题", selection: Binding(
+                    get: { model.displayTheme },
+                    set: { model.setDisplayTheme($0) }
+                )) {
+                    Text("经典-墨黑").tag(0)
+                    Text("雾白-冰蓝").tag(16)
+                }
+                .pickerStyle(.menu)
+
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(spacing: 6) {
+                        ClassicFacePreview(theme: theme)
+                        Text("导航 · \(theme.shortTitle)")
+                            .font(.caption)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                    VStack(spacing: 6) {
+                        SpeedFacePreview(theme: theme)
+                        Text("车速 · \(theme.shortTitle)")
+                            .font(.caption)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 10, trailing: 0))
+            } header: {
+                Text("圆屏主题")
+            } footer: {
+                Text("「经典-墨黑」纯黑底 + 白色路线；「雾白-冰蓝」冰蓝路线 + 雾白表盘。车速页跟随主题，数字由圆屏自身陀螺仪/加速度计融合得出。")
             }
 
             Section {
@@ -247,103 +303,23 @@ struct DisplayPagesView: View {
                     set: { model.setDisplayBootLogo($0) }
                 )) {
                     Text("roundDisplay 品牌").tag(0)
-                    Text("黑苹果").tag(1)
-                    Text("白苹果").tag(2)
-                    Text("自定义画面").tag(3)
+                    Text("Citroën 字标").tag(1)
+                    Text("雪铁龙车标").tag(2)
+                    Text("C5X 车模").tag(4)
                 }
                 .pickerStyle(.menu)
 
                 HStack {
                     Spacer()
-                    BootLogoPreview(logo: model.displayBootLogo,
-                                    customImage: previewImage(for: model.bootCustomSlot))
+                    BootLogoPreview(logo: model.displayBootLogo)
                     Spacer()
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 10, trailing: 0))
-
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(0 ..< BootSlotStore.count, id: \.self) { slot in
-                        bootSlotCard(slot)
-                    }
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
-
-                if let progress = model.bootImageUploadProgress {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ProgressView(value: progress)
-                            .tint(Moto.ink)
-                        Text("正在上传 \(Int(progress * 100))% · 请保持连接")
-                            .font(.footnote)
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
-                } else {
-                    Button {
-                        model.clearBootImageUploadError()
-                        bootPickerSlot = model.bootCustomSlot
-                        showBootImagePicker = true
-                    } label: {
-                        Label("选择图片或视频…", systemImage: "photo.on.rectangle")
-                            .foregroundStyle(Moto.ink)
-                    }
-                    .accessibilityIdentifier("boot-image-upload")
-
-                    if let data = BootSlotStore.rgbData(model.bootCustomSlot) {
-                        Button {
-                            model.clearBootImageUploadError()
-                            model.uploadBootImage(data)
-                        } label: {
-                            Label("把画面 \(model.bootCustomSlot + 1) 写入圆屏",
-                                  systemImage: "arrow.up.circle")
-                                .foregroundStyle(Moto.ink)
-                        }
-                        .disabled(model.bootImageUploadProgress != nil)
-                    }
-
-                    if let error = model.bootImageUploadError {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(Moto.critical)
-                    } else if model.displayBootLogo == 3 {
-                        Text(model.deviceReady && !model.device.supportsBootImage
-                             ? "画面已保存在手机；更新圆屏固件后即可写入。"
-                             : "自定义画面已写入圆屏，下次开机生效。")
-                            .font(.footnote)
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
-                }
             } header: {
                 Text("圆屏开机画面")
             } footer: {
-                Text("可保存 2 个自定义画面，每个都可以选图片或视频。视频仅在 App 内循环预览；圆屏显示静态画面，写入的是视频中段的一帧。")
-            }
-
-            Section {
-                HStack(spacing: 14) {
-                    MotoRowIcon(systemImage: "location.north.fill")
-                    Text("导航")
-                    Spacer()
-                    Text("固定第 1 页").foregroundStyle(Moto.inkSecondary)
-                }
-                .moveDisabled(true)
-                ForEach(model.displayPages.order) { page in
-                    HStack(spacing: 14) {
-                        MotoRowIcon(systemImage: page.symbol)
-                        Toggle(page.title, isOn: Binding(
-                            get: { !model.displayPages.hidden.contains(page) },
-                            set: { model.setDisplayPage(page, visible: $0) }
-                        ))
-                        .tint(Moto.positive)
-                    }
-                    .accessibilityAction(named: "上移\(page.title)") { model.moveDisplayPage(page, by: -1) }
-                    .accessibilityAction(named: "下移\(page.title)") { model.moveDisplayPage(page, by: 1) }
-                }
-                .onMove(perform: model.reorderDisplayPages)
-            } header: {
-                Text("拖动调整顺序")
-            } footer: {
-                Text("从上到下，对应圆屏从左到右滑动的顺序。关闭的页面会被跳过。")
+                Text("下次开机时显示所选画面。")
             }
 
             if !model.deviceReady {
@@ -353,123 +329,26 @@ struct DisplayPagesView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .environment(\.editMode, .constant(.active))
         .motoCanvas()
-        .navigationTitle("圆屏页面")
+        .navigationTitle("首页展示项")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showBootImagePicker) {
-            BootImagePicker(slot: bootPickerSlot) { data in
-                bootPreviews = (0 ..< BootSlotStore.count).map(BootSlotStore.preview)
-                model.setDisplayBootLogo(3)
-                model.setBootCustomSlot(bootPickerSlot)
-                model.uploadBootImage(data)
-            }
-        }
-        .onAppear {
-            bootPreviews = (0 ..< BootSlotStore.count).map(BootSlotStore.preview)
-        }
+        .toolbar { EditButton() }
     }
 
-    @ViewBuilder
-    private func calibrationSlider(
-        title: String,
-        value: String,
-        binding: Binding<Double>,
-        range: ClosedRange<Double>,
-        accessibilityValue: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LabeledContent(title, value: value)
-            Slider(value: binding, in: range, step: 1)
-                .tint(Moto.ink)
-                .accessibilityLabel(title)
-                .accessibilityValue(accessibilityValue)
-        }
+    private var theme: FaceTheme {
+        FaceTheme(rawValue: model.displayTheme) ?? .ink
     }
 
-    private func previewImage(for slot: Int) -> UIImage? {
-        guard bootPreviews.indices.contains(slot) else { return nil }
-        return bootPreviews[slot]
+    private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {
+        Binding(
+            get: { !model.displayPages.hidden.contains(page) },
+            set: { model.setDisplayPage(page, visible: $0) }
+        )
     }
 
-    @ViewBuilder
-    private func bootSlotCard(_ slot: Int) -> some View {
-        let selected = model.displayBootLogo == 3 && model.bootCustomSlot == slot
-        let preview = previewImage(for: slot)
-        VStack(spacing: 6) {
-            Button {
-                model.setDisplayBootLogo(3)
-                model.setBootCustomSlot(slot)
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Color.black)
-                        .frame(width: 88, height: 88)
-                    if let preview {
-                        Image(uiImage: preview)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 88, height: 88)
-                            .clipShape(Circle())
-                    } else {
-                        Image(systemName: "plus")
-                            .font(.system(size: 24, weight: .light))
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
-                }
-                .overlay {
-                    Circle().strokeBorder(selected ? Moto.ink : Moto.hairline,
-                                          lineWidth: selected ? 2.5 : 1)
-                }
-            }
-            .buttonStyle(.plain)
-
-            HStack(spacing: 4) {
-                Text("画面 \(slot + 1)")
-                    .font(.caption.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(Moto.ink)
-                if BootSlotStore.kind(slot) == .video {
-                    Image(systemName: "play.circle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(Moto.inkSecondary)
-                }
-            }
-            Button("更换") {
-                model.clearBootImageUploadError()
-                bootPickerSlot = slot
-                showBootImagePicker = true
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(Moto.inkSecondary)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    /// A miniature of the swipe order on the display.
-    private var pageStrip: some View {
-        let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
-        let symbols = ["location.north.fill"] + visible.map(\.symbol)
-        return HStack(spacing: 0) {
-            ForEach(Array(symbols.enumerated()), id: \.offset) { index, symbol in
-                if index > 0 {
-                    Image(systemName: "chevron.compact.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(Moto.inkTertiary)
-                        .frame(width: 12)
-                }
-                Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color(white: 0.95))
-                    .frame(width: 42, height: 42)
-                    .background(Circle().fill(Color(white: 0.04)))
-                    .overlay(Circle().strokeBorder(Color(white: 0.7).opacity(0.6), lineWidth: 2))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("圆屏页面顺序")
-        .accessibilityValue((["导航"] + visible.map(\.title)).joined(separator: "，"))
+    /// "22:05" style rendering for the night-window footer.
+    private func timeText(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
     }
 }
 
@@ -499,11 +378,13 @@ func settingsLabel(_ title: String, systemImage: String, value: String? = nil) -
 
 // MARK: - Round-display previews
 
-/// A miniature of the single「经典」round-face theme: the real
-/// `RoundFaceCanvas` rendering of design screen S2 (右转 300 m), scaled down,
-/// so the phone previews exactly what the round face draws.
+/// A miniature of the round-face theme: the real `RoundFaceCanvas` rendering
+/// of design screen S2 (right turn 300 m), scaled down, so the phone previews
+/// exactly what the round face draws.
 private struct ClassicFacePreview: View {
-    private static let face: RoundFace = {
+    let theme: FaceTheme
+
+    private var face: RoundFace {
         var ride = RoundFace.Ride(
             status: .navigating,
             maneuverSymbol: "arrow.turn.up.right",
@@ -521,13 +402,28 @@ private struct ClassicFacePreview: View {
         ride.zoneAverageKPH = 58
         ride.zoneLimitKPH = 60
         ride.zoneProgressPermille = 620
-        ride.demoState = 1
-        return RoundFace(content: .ride(ride))
-    }()
+        // 墨黑 S2 / 雾白 S4 both draw the right elbow matching the turn icon.
+        ride.demoState = theme == .mist ? 3 : 1
+        return RoundFace(content: .ride(ride), theme: theme)
+    }
 
     var body: some View {
-        RoundFaceCanvas(face: Self.face)
+        RoundFaceCanvas(face: face)
             .frame(width: 466, height: 466)
+            .scaleEffect(200.0 / 466.0)
+            .frame(width: 200, height: 200)
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A miniature of the 车速 page for the selected theme.
+private struct SpeedFacePreview: View {
+    let theme: FaceTheme
+
+    var body: some View {
+        SpeedFaceView(theme: theme, speedKPH: 45)
             .scaleEffect(200.0 / 466.0)
             .frame(width: 200, height: 200)
             .clipShape(Circle())
@@ -539,31 +435,32 @@ private struct ClassicFacePreview: View {
 /// A miniature of the roundDisplay's boot screen.
 private struct BootLogoPreview: View {
     let logo: Int
-    let customImage: UIImage?
 
     var body: some View {
         ZStack {
-            Circle().fill(logo == 2 ? Color(white: 0.96) : Color.black)
+            Circle().fill(Color.black)
             if logo == 0 {
                 Text("roundDisplay")
                     .font(.system(size: 18, weight: .heavy))
                     .minimumScaleFactor(0.7)
                     .lineLimit(1)
                     .foregroundColor(.white)
-            } else if logo == 3, let customImage {
-                Image(uiImage: customImage)
+            } else if logo == 1 {
+                Text("CITROEN")
+                    .font(.system(size: 18, weight: .heavy))
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
+                    .foregroundColor(.white)
+            } else if logo == 2 {
+                Image("CitroenMark")
                     .resizable()
-                    .scaledToFill()
-                    .frame(width: 200, height: 200)
-                    .clipShape(Circle())
-            } else if logo == 3 {
-                Image(systemName: "photo")
-                    .font(.system(size: 52, weight: .light))
-                    .foregroundColor(.white.opacity(0.8))
+                    .scaledToFit()
+                    .frame(width: 48, height: 43)
             } else {
-                Image(systemName: "applelogo")
-                    .font(.system(size: 64))
-                    .foregroundColor(logo == 2 ? .black : .white)
+                Image("C5XCar")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 142, height: 70)
             }
         }
         .frame(width: 200, height: 200)

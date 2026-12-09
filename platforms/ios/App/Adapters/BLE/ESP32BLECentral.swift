@@ -36,6 +36,7 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsBootLogo = false
     var supportsBootImage = false
     var supportsDisplayCalibration = false
+    var supportsDeviceReboot = false
     var supportsDisplayPageOrder = false
     var supportsActionCamera = false
 }
@@ -263,6 +264,7 @@ final class ESP32BLECentral: NSObject {
     private var displayOffsetY: Int8 = 0
     private var extendedPageOrder: UInt16 = 0
     private var displaySettingsPending = true
+    private var displayRebootPending = false
     private var bootUploadTask: Task<Void, Never>?
 
     func updateDisplaySettings(
@@ -336,7 +338,38 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    /// Reboots the round display. The panel goes dark for a moment, then the
+    /// peripheral reconnects and the normal handshake resumes.
+    func rebootDisplay() {
+        guard protocolReady, snapshot.supportsDeviceReboot,
+              snapshot.supportsDisplayCalibration else { return }
+        displayRebootPending = true
+        flushDisplaySettings()
+    }
+
     private func flushDisplaySettings() {
+        if displayRebootPending {
+            guard protocolReady, snapshot.supportsDeviceReboot,
+                  snapshot.supportsDisplayCalibration,
+                  outboundFrames.count < 12, let codec else { return }
+            do {
+                try send(codec.encodeDisplaySettings(
+                    withBrightness: displayBrightness,
+                    pageOrder: extendedPageOrder,
+                    navStyle: displayNavStyle,
+                    bootLogo: displayBootLogo,
+                    rotationTenthsDeg: displayRotationTenths,
+                    offsetX: displayOffsetX,
+                    offsetY: displayOffsetY,
+                    reboot: true
+                ))
+                displayRebootPending = false
+                displaySettingsPending = false
+            } catch {
+                recoverFromTransportError(error.localizedDescription)
+            }
+            return
+        }
         guard protocolReady, snapshot.supportsDisplaySettings, displaySettingsPending,
               outboundFrames.count < 12, let codec else { return }
         do {
@@ -518,6 +551,27 @@ final class ESP32BLECentral: NSObject {
     func sendAheadGuidance(_ guidance: PhoneAheadGuidance) {
         pendingAheadGuidance = guidance
         flushPendingAheadGuidance()
+    }
+
+    /// Average-speed (区间测速) zone overlay for the round display's classic
+    /// zone card. Sent as its own low-frequency message; the newest value is
+    /// re-transmitted with every navigation snapshot, so a failed write is
+    /// simply dropped and retried by the next snapshot.
+    func sendZoneState(
+        active: Bool, avgKPH: UInt8, limitKPH: UInt8, progress: UInt8
+    ) {
+        guard let codec else { return }
+        guard protocolReady else { return }
+        do {
+            let input = MotoBLEZoneStateInput()
+            input.active = active
+            input.avgKPH = avgKPH
+            input.limitKPH = limitKPH
+            input.progress = progress
+            try send(codec.encodeZoneState(input))
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
     }
 
     /// Demo-only synthetic junction guidance. The built-in ride has no AMap
@@ -834,6 +888,8 @@ final class ESP32BLECentral: NSObject {
                 snapshot.supportsBootImage = peerCapabilities & MotoBLEProtocolCodec.bootImageCapability != 0
                 snapshot.supportsDisplayCalibration =
                     peerCapabilities & MotoBLEProtocolCodec.displayCalibrationCapability != 0
+                snapshot.supportsDeviceReboot =
+                    peerCapabilities & MotoBLEProtocolCodec.deviceRebootCapability != 0
                 snapshot.supportsDisplayPageOrder = peerCapabilities & Self.displayPageOrderCapability != 0
                 snapshot.supportsActionCamera = peerCapabilities & MotoBLEProtocolCodec.actionCameraCapability != 0
                 snapshot.connection = .connected(
@@ -962,6 +1018,7 @@ final class ESP32BLECentral: NSObject {
         snapshot.negotiatedProtocol = "--"
         snapshot.supportsDisplaySettings = false
         displaySettingsPending = true
+        displayRebootPending = false
         snapshot.supportsDisplayPageOrder = false
         snapshot.supportsActionCamera = false
         sentCameraState = nil

@@ -35,6 +35,16 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *instructionText;
 @end
 
+/// Average-speed (区间测速) zone state, sent as the separate ZoneState (0x1A)
+/// message so the fixed v1 NavigationSnapshot golden payload stays untouched.
+@interface MotoBLEZoneStateInput : NSObject
+@property(nonatomic) BOOL active;
+@property(nonatomic) uint8_t avgKPH;
+@property(nonatomic) uint8_t limitKPH;
+/// 0...100, share of the zone already travelled.
+@property(nonatomic) uint8_t progress;
+@end
+
 /// Phone-side projection of the active Apple Music player.  The Objective-C++
 /// bridge owns the binary layout so Swift never duplicates the shared v1 wire
 /// protocol.
@@ -199,6 +209,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t bootLogoCapability;
 @property(class, nonatomic, readonly) uint32_t bootImageCapability;
 @property(class, nonatomic, readonly) uint32_t displayCalibrationCapability;
+@property(class, nonatomic, readonly) uint32_t deviceRebootCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t cameraStopRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t unknownCameraBatteryPercent;
@@ -235,6 +246,10 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 
 - (nullable NSArray<NSData *> *)encodeNavigationSnapshot:(MotoBLENavigationSnapshotInput *)snapshot
                                                     error:(NSError **)error;
+
+/// Encodes the optional average-speed zone overlay for the classic zone card.
+- (nullable NSArray<NSData *> *)encodeZoneState:(MotoBLEZoneStateInput *)zone
+                                          error:(NSError **)error;
 
 - (nullable NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)snapshot
                                                            error:(NSError **)error;
@@ -273,6 +288,17 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                    rotationTenthsDeg:(int16_t)rotationTenthsDeg
                                                             offsetX:(int8_t)offsetX
                                                             offsetY:(int8_t)offsetY
+                                                              error:(NSError **)error;
+/// Same as above plus a one-shot reboot request. Only send this when the
+/// firmware advertises `deviceRebootCapability`.
+- (nullable NSArray<NSData *> *)encodeDisplaySettingsWithBrightness:(uint8_t)brightness
+                                                          pageOrder:(uint16_t)pageOrder
+                                                           navStyle:(uint8_t)navStyle
+                                                           bootLogo:(uint8_t)bootLogo
+                                                   rotationTenthsDeg:(int16_t)rotationTenthsDeg
+                                                            offsetX:(int8_t)offsetX
+                                                            offsetY:(int8_t)offsetY
+                                                             reboot:(BOOL)reboot
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;

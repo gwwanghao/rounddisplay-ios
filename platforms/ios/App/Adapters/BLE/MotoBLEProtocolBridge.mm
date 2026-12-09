@@ -132,6 +132,15 @@ moto::ble::NavigationSnapshot SnapshotFromInput(
   return snapshot;
 }
 
+moto::ble::ZoneState ZoneStateFromInput(MotoBLEZoneStateInput *input) {
+  moto::ble::ZoneState zone;
+  if (input.active) zone.flags |= moto::ble::ZoneActive;
+  zone.avg_kph = input.avgKPH;
+  zone.limit_kph = input.limitKPH;
+  zone.progress = std::min<uint8_t>(input.progress, 100);
+  return zone;
+}
+
 moto::ble::AheadGuidance AheadGuidanceFromInput(
     MotoBLEAheadGuidanceInput *input) {
   moto::ble::AheadGuidance guidance;
@@ -318,6 +327,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 
 @end
 
+@implementation MotoBLEZoneStateInput
+@end
+
 @implementation MotoBLEMediaStateInput
 
 - (instancetype)init {
@@ -492,6 +504,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityDisplayCalibration;
 }
 
++ (uint32_t)deviceRebootCapability {
+  return moto::ble::CapabilityDeviceReboot;
+}
+
 + (uint32_t)cameraPreRecordingCapability {
   return moto::ble::CapabilityCameraPreRecording;
 }
@@ -600,6 +616,13 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return EncodeMessage(storage, moto::ble::Message{snapshot}, 0, error);
 }
 
+- (NSArray<NSData *> *)encodeZoneState:(MotoBLEZoneStateInput *)input
+                                 error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(storage, moto::ble::Message{ZoneStateFromInput(input)},
+                       0, error);
+}
+
 - (NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)input
                                                    error:(NSError **)error {
   if (!input.hasRouteView || input.routeViewPoints.count == 0 ||
@@ -704,6 +727,32 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   settings.offset_x = offsetX;
   settings.offset_y = offsetY;
   settings.has_calibration = true;
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{settings}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeDisplaySettingsWithBrightness:(uint8_t)brightness
+                                                  pageOrder:(uint16_t)pageOrder
+                                                   navStyle:(uint8_t)navStyle
+                                                   bootLogo:(uint8_t)bootLogo
+                                          rotationTenthsDeg:(int16_t)rotationTenthsDeg
+                                                    offsetX:(int8_t)offsetX
+                                                    offsetY:(int8_t)offsetY
+                                                     reboot:(BOOL)reboot
+                                                      error:(NSError **)error {
+  moto::ble::DisplaySettings settings;
+  settings.brightness_percent = brightness;
+  settings.page_order = pageOrder;
+  settings.nav_style = navStyle;
+  settings.has_nav_style = true;
+  settings.boot_logo = bootLogo;
+  settings.has_boot_logo = true;
+  settings.rotation_tenths_deg = rotationTenthsDeg;
+  settings.offset_x = offsetX;
+  settings.offset_y = offsetY;
+  settings.has_calibration = true;
+  settings.reboot = reboot;
+  settings.has_reboot = true;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }

@@ -11,18 +11,27 @@ struct HomeScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @State private var showRebootConfirmation = false
 
     private var isSearching: Bool { searchFocused || !model.destinationQuery.isEmpty }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                if !isSearching {
-                    topBar
-                        .transition(.opacity)
-                    hero
-                        .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
-                }
+                // topBar/hero stay in the hierarchy while searching: collapsing
+                // them with frames keeps the SceneKit stage (LiveDeviceStage)
+                // alive, so cancelling a search no longer rebuilds the 3D view
+                // and stutters on the way back to the home page.
+                topBar
+                    .frame(height: isSearching ? 0 : nil, alignment: .top)
+                    .clipped()
+                    .opacity(isSearching ? 0 : 1)
+                    .allowsHitTesting(!isSearching)
+                hero
+                    .frame(height: isSearching ? 0 : nil, alignment: .top)
+                    .clipped()
+                    .opacity(isSearching ? 0 : 1)
+                    .allowsHitTesting(!isSearching)
                 searchRow
                     .padding(.top, isSearching ? 10 : 22)
                     .onChange(of: model.searchFocusRequest) { _ in
@@ -49,6 +58,18 @@ struct HomeScreen: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: isSearching)
+        .alert("重启圆屏？", isPresented: $showRebootConfirmation) {
+            if model.canRebootDisplay {
+                Button("取消", role: .cancel) {}
+                Button("重启", role: .destructive) { model.rebootDisplay() }
+            } else {
+                Button("好", role: .cancel) {}
+            }
+        } message: {
+            Text(model.canRebootDisplay
+                ? "圆屏会短暂黑屏，随后自动重新连接。"
+                : "圆屏未连接或固件不支持重启。")
+        }
         .onChange(of: model.selectedPlace) { place in
             if place != nil { searchFocused = false }
         }
@@ -77,12 +98,11 @@ struct HomeScreen: View {
         HStack {
             MotoLockup(height: 21)
             Spacer()
-            CameraRecordingIndicator(camera: model.actionCamera)
-            MotoGlassIconButton(systemImage: "gearshape", accessibilityLabel: "设置") {
+            MotoGlassIconButton(systemImage: "power", accessibilityLabel: "重启圆屏") {
                 searchFocused = false
-                present(.settings)
+                showRebootConfirmation = true
             }
-            .accessibilityIdentifier("settings-button")
+            .accessibilityIdentifier("reboot-display-button")
         }
         .padding(.horizontal, Moto.gutter)
         .padding(.top, 4)
@@ -207,64 +227,11 @@ struct HomeScreen: View {
 
     private var homeContent: some View {
         VStack(spacing: 28) {
-            if !model.hasAmapKey { gatewayCard }
-            shortcuts
+            HomeSettingsCards(model: model, present: present)
             recentSection
         }
         .padding(.horizontal, Moto.gutter)
         .padding(.top, 20)
-    }
-
-    private var gatewayCard: some View {
-        Button {
-            searchFocused = false
-            present(.gateway)
-        } label: {
-            HStack(alignment: .center, spacing: 14) {
-                MotoRowIcon(systemImage: "key.fill")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("填写高德 Key")
-                        .font(.headline)
-                        .foregroundStyle(Moto.ink)
-                    Text("填入高德 Web 服务 Key 后，就能搜索地点、规划路线。")
-                        .font(.subheadline)
-                        .foregroundStyle(Moto.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(Moto.inkTertiary)
-            }
-            .padding(16)
-            .motoCard()
-        }
-        .buttonStyle(MotoPressableStyle())
-        .accessibilityIdentifier("amap-key-setup-button")
-    }
-
-    @ViewBuilder
-    private var shortcuts: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 12))
-            : AnyLayout(HStackLayout(spacing: 12))
-        layout {
-            HomeCameraShortcut(camera: model.actionCamera) {
-                searchFocused = false
-                present(.camera)
-            }
-
-            ShortcutTile(
-                title: "离线地图",
-                subtitle: "提前保存城市与沿途",
-                systemImage: "arrow.down.to.line"
-            ) {
-                searchFocused = false
-                present(.maps)
-            }
-            .accessibilityIdentifier("map-downloads-button")
-        }
     }
 
     @ViewBuilder
@@ -378,57 +345,6 @@ struct HomeScreen: View {
 }
 
 // MARK: - Parts
-
-private struct HomeCameraShortcut: View {
-    @ObservedObject var camera: ActionCameraController
-    let action: () -> Void
-
-    var body: some View {
-        let state = camera.snapshot
-        let active = state.telemetryConnected || [.ready, .recording, .starting, .stopping, .recordingCommandFailed, .commandFailed].contains(state.phase)
-        ShortcutTile(
-            title: active ? "运动相机" : "连接运动相机",
-            subtitle: active ? state.statusTitle : "DJI Osmo · Insta360",
-            systemImage: "video.fill",
-            action: action
-        )
-        .accessibilityIdentifier("connect-camera-button")
-    }
-}
-
-private struct ShortcutTile: View {
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Moto.onInk)
-                    .frame(width: 40, height: 40)
-                    .background(Moto.ink, in: Circle())
-                Spacer(minLength: 16)
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(Moto.ink)
-                Text(subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(Moto.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 3)
-            }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
-            .padding(16)
-            .motoCard()
-            .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
-        }
-        .buttonStyle(MotoPressableStyle())
-    }
-}
 
 /// A card of tappable places with hairline separators.
 struct PlaceList: View {

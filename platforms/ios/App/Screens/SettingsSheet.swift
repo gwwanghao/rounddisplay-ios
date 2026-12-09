@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Everything a rider rarely needs, out of the way of the ride.
-struct SettingsSheet: View {
+/// The former settings sheet, now embedded on the home screen as cards.
+/// Reboot lives in the home top bar;「我的圆屏」is reached from the status pill.
+struct HomeSettingsCards: View {
     @ObservedObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    let present: (MotoSheet) -> Void
 
     // Stored now so the settings survive updates; the firmware side is wired
     // up in a later release.
@@ -13,73 +14,44 @@ struct SettingsSheet: View {
     @AppStorage("rounddisplay.CallNotificationsEnabled") private var callNotificationsEnabled = true
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    VStack(spacing: 14) {
-                        MotoAppGlyph()
-                            .frame(width: 76, height: 76)
-                        VStack(spacing: 4) {
-                            Text("roundDisplay")
-                                .font(.system(.title3, weight: .heavy).width(.expanded))
-                                .foregroundStyle(Moto.ink)
-                            Text("车把圆屏导航 · 版本 \(appVersion)")
-                                .font(.footnote)
-                                .foregroundStyle(Moto.inkSecondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 10) {
+                MotoSectionHeader("圆屏")
+                NavigationLink {
+                    DisplayPagesView(model: model)
+                } label: {
+                    entryRow("首页展示项", systemImage: "square.stack", value: pagesSummary)
                 }
-                .listRowBackground(Color.clear)
-
-                Section("圆屏") {
-                    NavigationLink {
-                        DeviceDetailView(model: model)
-                    } label: {
-                        settingsLabel("我的圆屏", systemImage: "circle.circle", value: model.deviceStatusText)
-                    }
-                    .accessibilityIdentifier("settings-device")
-                    NavigationLink {
-                        DisplayPagesView(model: model)
-                    } label: {
-                        settingsLabel("圆屏页面", systemImage: "square.stack")
-                    }
-                    NavigationLink {
-                        ActionCameraSettingsView(camera: model.actionCamera, device: model.device)
-                    } label: {
-                        settingsLabel("运动相机", systemImage: "camera")
-                    }
+                .accessibilityIdentifier("display-page-settings")
+                NavigationLink {
+                    DisplayPagesView(model: model)
+                } label: {
+                    entryRow("圆屏亮度", systemImage: "sun.max", value: "\(model.displayBrightness)%")
                 }
+                .accessibilityIdentifier("display-brightness-settings")
+            }
 
-                Section("地图与导航") {
-                    Button {
-                        dismiss()
-                        model.startDemoNavigation()
-                    } label: {
-                        settingsLabel("演示导航", systemImage: "play")
-                    }
-                    .accessibilityIdentifier("demo-navigation-button")
-                    NavigationLink {
-                        MapDownloadsContent(
-                            store: model.surroundingMap,
-                            gatewayBaseURL: model.mapGatewayBaseURL,
-                            route: model.mapDownloadRoute,
-                            destinationName: model.selectedPlace?.name
-                        )
-                    } label: {
-                        settingsLabel("离线地图", systemImage: "arrow.down.to.line")
-                    }
-                    .accessibilityIdentifier("settings-maps")
-                    NavigationLink {
-                        GatewaySettingsForm(model: model)
-                    } label: {
-                        settingsLabel("高德 Key", systemImage: "key", value: model.amapKeyDisplayName)
-                    }
-                    .accessibilityIdentifier("amap-key-settings-button")
+            VStack(alignment: .leading, spacing: 10) {
+                MotoSectionHeader("地图与导航")
+                entryButton("演示导航", systemImage: "play") {
+                    model.startDemoNavigation()
                 }
+                .accessibilityIdentifier("demo-navigation-button")
+                entryButton("离线地图", systemImage: "arrow.down.to.line") {
+                    present(.maps)
+                }
+                .accessibilityIdentifier("map-downloads-button")
+                NavigationLink {
+                    GatewaySettingsForm(model: model)
+                } label: {
+                    entryRow("高德 Key", systemImage: "key", value: model.amapKeyDisplayName)
+                }
+                .accessibilityIdentifier("amap-key-settings-button")
+            }
 
-                Section {
+            VStack(alignment: .leading, spacing: 10) {
+                MotoSectionHeader("提醒与音乐")
+                VStack(spacing: 16) {
                     Toggle(isOn: $musicPlayersEnabled) {
                         settingsLabel("识别手机上的播放器", systemImage: "music.note.list")
                     }
@@ -92,65 +64,94 @@ struct SettingsSheet: View {
                     Toggle(isOn: $callNotificationsEnabled) {
                         settingsLabel("来电提醒", systemImage: "phone")
                     }
-                } header: {
-                    Text("提醒与音乐")
-                } footer: {
-                    Text("开关会保存在手机上。第三方播放器（汽水、网易云等）识别与微信 / 短信 / 电话提醒需要配套固件和系统通知权限，将在后续版本启用。")
-                        .padding(.top, 6)
                 }
+                .padding(16)
+                .motoCard()
+                Text("开关会保存在手机上。第三方播放器（汽水、网易云等）识别与微信 / 短信 / 电话提醒需要配套固件和系统通知权限，将在后续版本启用。")
+                    .font(.footnote)
+                    .foregroundStyle(Moto.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6)
+                    .padding(.top, 2)
+            }
 
-                Section("隐私") {
-                    NavigationLink {
-                        DataUseContent()
-                    } label: {
-                        settingsLabel("隐私与数据", systemImage: "hand.raised")
-                    }
-                    .accessibilityIdentifier("privacy-data-button")
-                    Button { openSystemSettings() } label: {
-                        HStack(spacing: 14) {
-                            MotoRowIcon(systemImage: "location")
-                            Text("定位与蓝牙权限").foregroundStyle(Moto.ink)
-                            Spacer(minLength: 8)
-                            Text(model.searchLocationStatusText).foregroundStyle(Moto.inkSecondary)
-                            Image(systemName: "arrow.up.forward")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Moto.inkTertiary)
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                MotoSectionHeader("隐私")
+                NavigationLink {
+                    DataUseContent()
+                } label: {
+                    entryRow("隐私与数据", systemImage: "hand.raised")
                 }
-
-                Section {
-                    NavigationLink {
-                        LicensesView()
-                    } label: {
-                        settingsLabel("许可与致谢", systemImage: "doc.text")
-                    }
-                } footer: {
-                    Text("作者 Maler X · 署名 / 非商业使用 · 实验性样机。路线与路况由高德提供，圆屏道路与建筑 © OpenStreetMap contributors。")
-                        .padding(.top, 6)
+                .accessibilityIdentifier("privacy-data-button")
+                entryButtonWithAccessory("定位与蓝牙权限", systemImage: "location") {
+                    openSystemSettings()
+                } accessory: {
+                    Text(model.searchLocationStatusText)
+                        .font(.subheadline)
+                        .foregroundStyle(Moto.inkSecondary)
+                    Image(systemName: "arrow.up.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Moto.inkTertiary)
                 }
             }
-            .listStyle(.insetGrouped)
-            .motoCanvas()
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
-                        .accessibilityIdentifier("settings-done")
-                }
-            }
-            .accessibilityIdentifier("settings-sheet")
         }
-        .background(Moto.canvas.ignoresSafeArea())
     }
 
-    private var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
-        let build = info?["CFBundleVersion"] as? String ?? "—"
-        return "\(version)（\(build)）"
+    private var pagesSummary: String {
+        let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
+        let theme = model.displayTheme == 16 ? "雾白" : "墨黑"
+        return "\(theme) · \(visible.count + 1) 页"
+    }
+
+    private func entryRow(_ title: String, systemImage: String, value: String? = nil) -> some View {
+        HStack(spacing: 14) {
+            MotoRowIcon(systemImage: systemImage)
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(Moto.ink)
+            Spacer(minLength: 8)
+            if let value {
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(Moto.inkSecondary)
+                    .lineLimit(1)
+            }
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(Moto.inkTertiary)
+        }
+        .padding(16)
+        .motoCard()
+        .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
+    }
+
+    private func entryButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            entryRow(title, systemImage: systemImage)
+        }
+        .buttonStyle(MotoPressableStyle())
+    }
+
+    private func entryButtonWithAccessory<Accessory: View>(
+        _ title: String,
+        systemImage: String,
+        action: @escaping () -> Void,
+        @ViewBuilder accessory: () -> Accessory
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                MotoRowIcon(systemImage: systemImage)
+                Text(title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Moto.ink)
+                Spacer(minLength: 8)
+                accessory()
+            }
+            .padding(16)
+            .motoCard()
+            .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
+        }
+        .buttonStyle(MotoPressableStyle())
     }
 }
 
@@ -174,53 +175,5 @@ struct MotoAppGlyph: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
-    }
-}
-
-/// Licences and notices shipped in the bundle.
-struct LicensesView: View {
-    private let documents: [(title: String, resource: String)] = [
-        ("项目许可", "LICENSE"),
-        ("声明", "NOTICE"),
-        ("第三方声明", "THIRD_PARTY_NOTICES"),
-    ]
-
-    var body: some View {
-        List {
-            ForEach(documents, id: \.resource) { document in
-                NavigationLink(document.title) {
-                    ScrollView {
-                        Text(text(for: document.resource))
-                            .font(.footnote.monospaced())
-                            .foregroundStyle(Moto.ink)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Moto.gutter)
-                    }
-                    .background(Moto.canvas.ignoresSafeArea())
-                    .navigationTitle(document.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                }
-            }
-            Section {
-                Link("OpenStreetMap 数据与许可", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
-                Link("Protomaps 地图数据", destination: URL(string: "https://protomaps.com")!)
-                Link("高德隐私政策", destination: URL(string: "https://lbs.amap.com/home/privacy/")!)
-            }
-        }
-        .listStyle(.insetGrouped)
-        .motoCanvas()
-        .navigationTitle("许可与致谢")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func text(for resource: String) -> String {
-        for ext in ["md", "txt", ""] {
-            if let url = Bundle.main.url(forResource: resource, withExtension: ext.isEmpty ? nil : ext),
-               let text = try? String(contentsOf: url, encoding: .utf8) {
-                return text
-            }
-        }
-        return "未找到文件。"
     }
 }

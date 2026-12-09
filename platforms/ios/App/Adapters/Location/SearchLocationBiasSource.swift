@@ -67,14 +67,16 @@ final class SearchLocationBiasSource: NSObject {
     }
 
     /// Route alternatives must start at the rider's position now, not at the
-    /// one-shot search bias captured when the app originally opened.
+    /// one-shot search bias captured when the app originally opened. The coarse
+    /// accuracy is enough for a route origin and returns much faster than a
+    /// best-accuracy request, which used to leave the preview waiting on GPS.
     @discardableResult
     func refreshForRoutePlanning() -> Bool {
         guard manager.authorizationStatus == .authorizedAlways ||
                 manager.authorizationStatus == .authorizedWhenInUse
         else { return false }
         latestPoint = nil
-        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         setStatus(.preparing)
         manager.requestLocation()
         return true

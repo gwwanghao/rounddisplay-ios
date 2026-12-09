@@ -18,6 +18,7 @@ extension AppModel {
 
     var deviceStatusColor: Color {
         switch device.connection {
+        // 已连接就绪用绿色指示；白色只保留给文字。
         case .connected: return deviceReady ? Moto.positive : Moto.caution
         case .scanning, .connecting: return Moto.caution
         case .failed, .bluetoothUnavailable: return Moto.critical

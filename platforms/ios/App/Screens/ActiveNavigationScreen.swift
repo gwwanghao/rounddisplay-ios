@@ -7,6 +7,8 @@ import UIKit
 struct ActiveNavigationScreen: View {
     @ObservedObject var model: AppModel
     let present: (MotoSheet) -> Void
+    /// 返回首页但不结束导航：会话继续在后台运行，首页底部保留浮窗卡片。
+    let minimize: () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
@@ -21,6 +23,8 @@ struct ActiveNavigationScreen: View {
                 mirror
                 if model.isDemoActive {
                     demoSpeedPanel
+                    demoThemePanel
+                    demoZonePanel
                 }
                 metrics
                 statusGrid
@@ -43,6 +47,17 @@ struct ActiveNavigationScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(true)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button(action: minimize) {
+                    HStack(spacing: 2) {
+                        Image(systemName: "chevron.left")
+                            .font(.body.weight(.semibold))
+                        Text("返回")
+                    }
+                }
+                .accessibilityLabel("返回，导航继续在后台运行")
+                .accessibilityIdentifier("ride-back-button")
+            }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { present(.maps) } label: {
                     Image(systemName: "map")
@@ -58,7 +73,6 @@ struct ActiveNavigationScreen: View {
     private var header: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                CameraRecordingIndicator(camera: model.actionCamera)
                 StatusLamp(color: model.rideStatusColor, isLive: model.rideIsLive)
                 Text(model.rideTitle)
                     .font(.subheadline.weight(.semibold))
@@ -152,6 +166,101 @@ struct ActiveNavigationScreen: View {
         }
         .padding(14)
         .motoCard()
+    }
+
+    /// Mirrors the theme selector from the device settings page so a demo ride
+    /// can show which round-face theme is active.
+    private var demoThemePanel: some View {
+        HStack {
+            Text("圆屏导航主题")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Moto.ink)
+            Spacer(minLength: 0)
+            Picker("主题", selection: .constant(0)) {
+                Text("经典-墨黑").tag(0)
+            }
+            .pickerStyle(.menu)
+            .tint(Moto.ink)
+            .accessibilityIdentifier("demo-theme-picker")
+        }
+        .padding(14)
+        .motoCard()
+    }
+
+    /// Demo-only average-speed zone controls; every change is mirrored on the
+    /// round face immediately.
+    private var demoZonePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle(isOn: $model.demoZoneEnabled) {
+                Text("区间限速")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Moto.ink)
+            }
+            .tint(Moto.ink)
+            .accessibilityIdentifier("demo-zone-toggle")
+
+            if model.demoZoneEnabled {
+                zoneSlider(
+                    "限速",
+                    value: $model.demoZoneLimitKPH,
+                    range: 20 ... 120,
+                    step: 5,
+                    valueText: "\(Int(model.demoZoneLimitKPH.rounded())) km/h",
+                    identifier: "demo-zone-limit-slider"
+                )
+                zoneSlider(
+                    "区间距离",
+                    value: $model.demoZoneDistanceM,
+                    range: 500 ... 5_000,
+                    step: 100,
+                    valueText: distanceText(model.demoZoneDistanceM),
+                    identifier: "demo-zone-distance-slider"
+                )
+                zoneSlider(
+                    "剩余距离",
+                    value: $model.demoZoneRemainingM,
+                    range: 0 ... max(100, model.demoZoneDistanceM),
+                    step: 50,
+                    valueText: distanceText(model.demoZoneRemainingM),
+                    identifier: "demo-zone-remaining-slider"
+                )
+            }
+        }
+        .padding(14)
+        .motoCard()
+        .animation(.easeInOut(duration: 0.2), value: model.demoZoneEnabled)
+    }
+
+    private func zoneSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        valueText: String,
+        identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Moto.inkSecondary)
+                Spacer(minLength: 0)
+                Text(valueText)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Moto.ink)
+            }
+            Slider(value: value, in: range, step: step)
+                .tint(Moto.ink)
+                .accessibilityLabel(title)
+                .accessibilityValue(valueText)
+                .accessibilityIdentifier(identifier)
+        }
+    }
+
+    private func distanceText(_ meters: Double) -> String {
+        meters >= 1_000
+            ? String(format: "%.1f km", meters / 1_000)
+            : "\(Int(meters.rounded())) m"
     }
 
     private var mirrorAccessibilityValue: String {
