@@ -28,6 +28,19 @@ std::int32_t CoordinateE6(double value) {
       std::clamp(std::round(value * 1'000'000.0), minimum, maximum));
 }
 
+// 通知正文常被 App 写成几百字节；按协议上限截断到完整 UTF-8 边界，
+// 避免 validator 直接拒绝整条消息。
+std::string TruncateUTF8(NSString *value, std::size_t limit) {
+  std::string text = value.UTF8String ?: "";
+  if (text.size() <= limit) return text;
+  std::size_t cut = limit;
+  while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0U) == 0x80U) {
+    --cut;
+  }
+  text.resize(cut);
+  return text;
+}
+
 struct CodecStorage {
   explicit CodecStorage(std::size_t frame_size)
       : maximum_frame_size(std::clamp<std::size_t>(
@@ -148,9 +161,11 @@ moto::ble::PhoneNotification PhoneNotificationFromInput(
       static_cast<moto::ble::NotificationKind>(input.kind);
   notification.token = input.token;
   notification.event_unix_s = input.eventUnixS;
-  notification.app = input.app.UTF8String ?: "";
-  notification.title = input.title.UTF8String ?: "";
-  notification.body = input.body.UTF8String ?: "";
+  notification.app = TruncateUTF8(input.app, moto::ble::kMaxNotificationAppBytes);
+  notification.title =
+      TruncateUTF8(input.title, moto::ble::kMaxNotificationTitleBytes);
+  notification.body =
+      TruncateUTF8(input.body, moto::ble::kMaxNotificationBodyBytes);
   return notification;
 }
 
