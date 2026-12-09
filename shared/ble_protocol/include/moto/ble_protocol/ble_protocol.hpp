@@ -127,6 +127,7 @@ enum class MessageType : std::uint8_t {
   AheadGuidance = 0x18,
   BootImage = 0x19,
   ZoneState = 0x1A,
+  PhoneNotification = 0x1B,
   DeviceCommand = 0x20,
 };
 
@@ -300,6 +301,8 @@ enum Capability : std::uint32_t {
   CapabilityDeviceClock = 1U << 20U,
   // Speed page style: show-speed threshold, recolor threshold, RGB565 ink.
   CapabilitySpeedStyle = 1U << 21U,
+  // Phone notification cards (banner text pushed from the jailbroken phone).
+  CapabilityPhoneNotification = 1U << 22U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -789,6 +792,35 @@ struct DeviceCommand {
   bool operator==(const DeviceCommand& rhs) const noexcept;
 };
 
+// Banner notification captured by the phone-side hook. `token` identifies the
+// bulletin so repeated presentations can be deduplicated; call kinds replace
+// an existing call card in place instead of queueing.
+constexpr std::size_t kMaxNotificationAppBytes = 47;
+constexpr std::size_t kMaxNotificationTitleBytes = 95;
+constexpr std::size_t kMaxNotificationBodyBytes = 239;
+
+enum class NotificationKind : std::uint8_t {
+  Message = 0,
+  CallRinging = 1,
+  CallAnswered = 2,
+  CallEnded = 3,
+  Clear = 4,
+};
+
+struct PhoneNotification {
+  NotificationKind kind = NotificationKind::Message;
+  std::uint32_t token = 0;
+  std::uint32_t event_unix_s = 0;
+  std::string app;
+  std::string title;
+  std::string body;
+  bool operator==(const PhoneNotification& rhs) const noexcept {
+    return kind == rhs.kind && token == rhs.token &&
+           event_unix_s == rhs.event_unix_s && app == rhs.app &&
+           title == rhs.title && body == rhs.body;
+  }
+};
+
 using Message = std::variant<ConnectionStatus,
                              Heartbeat,
                              Ack,
@@ -803,6 +835,7 @@ using Message = std::variant<ConnectionStatus,
                              AheadGuidance,
                              BootImageChunk,
                              ZoneState,
+                             PhoneNotification,
                              DeviceCommand>;
 
 using MessageResult = Result<Message>;

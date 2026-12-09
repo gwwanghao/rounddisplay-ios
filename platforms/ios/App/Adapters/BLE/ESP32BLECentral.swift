@@ -612,6 +612,29 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    /// 越狱插件截获的系统通知/来电，经 App 转成 PhoneNotification (0x1B)
+    /// 发给圆屏。旧固件没有对应能力位，直接忽略。
+    func sendPhoneNotification(kind: MotoBLENotificationKind, token: UInt32,
+                               eventUnixS: UInt32, app: String, title: String,
+                               body: String) {
+        guard let codec, protocolReady else { return }
+        guard peerCapabilities & MotoBLEProtocolCodec.phoneNotificationCapability != 0 else {
+            return
+        }
+        do {
+            let input = MotoBLEPhoneNotificationInput()
+            input.kind = kind
+            input.token = token
+            input.eventUnixS = eventUnixS
+            input.app = app
+            input.title = title
+            input.body = body
+            try send(codec.encodePhoneNotification(input))
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
     /// Demo-only synthetic junction guidance. The built-in ride has no AMap
     /// lane feed, so it mirrors the firmware demo: three lanes with the lane
     /// matching the next turn recommended, plus a red/green lamp inside 160 m.

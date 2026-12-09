@@ -350,6 +350,19 @@ Error validate(const ZoneState& value) {
   return Error::None;
 }
 
+Error validate(const PhoneNotification& value) {
+  if (static_cast<std::uint8_t>(value.kind) >
+      static_cast<std::uint8_t>(NotificationKind::Clear)) {
+    return Error::InvalidEnum;
+  }
+  if (value.app.size() > kMaxNotificationAppBytes ||
+      value.title.size() > kMaxNotificationTitleBytes ||
+      value.body.size() > kMaxNotificationBodyBytes) {
+    return Error::StringTooLong;
+  }
+  return Error::None;
+}
+
 Error validate(const AheadGuidance& value) {
   if ((value.flags & ~kKnownAheadGuidanceFlags) != 0U) {
     return Error::OutOfRange;
@@ -691,6 +704,13 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.avg_kph);
     writer.u8(value.limit_kph);
     writer.u8(value.progress);
+  } else if constexpr (std::is_same_v<T, PhoneNotification>) {
+    writer.u8(static_cast<std::uint8_t>(value.kind));
+    writer.u32(value.token);
+    writer.u32(value.event_unix_s);
+    writer.string_u8(value.app);
+    writer.string_u8(value.title);
+    writer.string_u8(value.body);
   } else if constexpr (std::is_same_v<T, AheadGuidance>) {
     writer.u16(value.flags);
     writer.u32(value.route_token);
@@ -930,6 +950,26 @@ MessageResult decode_zone_state(ByteView payload) {
     value.avg_kph = reader.u8();
     value.limit_kph = reader.u8();
     value.progress = reader.u8();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_phone_notification(ByteView payload) {
+  Reader reader(payload);
+  PhoneNotification value;
+  if (begin_payload(reader)) {
+    value.kind = static_cast<NotificationKind>(reader.u8());
+    value.token = reader.u32();
+    value.event_unix_s = reader.u32();
+    value.app = reader.string_u8(kMaxNotificationAppBytes);
+    value.title = reader.string_u8(kMaxNotificationTitleBytes);
+    value.body = reader.string_u8(kMaxNotificationBodyBytes);
+    if (reader.ok() &&
+        static_cast<std::uint8_t>(value.kind) >
+            static_cast<std::uint8_t>(NotificationKind::Clear)) {
+      reader.fail(Error::InvalidEnum);
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1844,6 +1884,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::BootImage;
         } else if constexpr (std::is_same_v<T, ZoneState>) {
           return MessageType::ZoneState;
+        } else if constexpr (std::is_same_v<T, PhoneNotification>) {
+          return MessageType::PhoneNotification;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -1876,6 +1918,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
     case MessageType::BootImage: return decode_boot_image(payload);
     case MessageType::ActionCameraState: return decode_action_camera_state(payload);
     case MessageType::ZoneState: return decode_zone_state(payload);
+    case MessageType::PhoneNotification:
+      return decode_phone_notification(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
   }

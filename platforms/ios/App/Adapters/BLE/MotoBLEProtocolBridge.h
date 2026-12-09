@@ -61,6 +61,26 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *artistName;
 @end
 
+/// 越狱端插件通过 CFMessagePort 转发到 App，再由 App 经 BLE 送到圆屏。
+typedef NS_ENUM(uint8_t, MotoBLENotificationKind) {
+  MotoBLENotificationKindMessage = 0,
+  MotoBLENotificationKindCallRinging = 1,
+  MotoBLENotificationKindCallAnswered = 2,
+  MotoBLENotificationKindCallEnded = 3,
+  MotoBLENotificationKindClear = 4,
+};
+
+@interface MotoBLEPhoneNotificationInput : NSObject
+@property(nonatomic) MotoBLENotificationKind kind;
+/// 插件侧自增的事件标识，重复包会被固件按内容去重。
+@property(nonatomic) uint32_t token;
+/// 事件发生时间（Unix 秒），0 表示未知。
+@property(nonatomic) uint32_t eventUnixS;
+@property(nonatomic, copy) NSString *app;
+@property(nonatomic, copy) NSString *title;
+@property(nonatomic, copy) NSString *body;
+@end
+
 typedef NS_ENUM(uint8_t, MotoBLECameraBrand) {
   MotoBLECameraBrandUnknown = 0,
   MotoBLECameraBrandDji = 1,
@@ -212,6 +232,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t deviceRebootCapability;
 @property(class, nonatomic, readonly) uint32_t deviceClockCapability;
 @property(class, nonatomic, readonly) uint32_t speedStyleCapability;
+@property(class, nonatomic, readonly) uint32_t phoneNotificationCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t cameraStopRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t unknownCameraBatteryPercent;
@@ -252,6 +273,12 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 /// Encodes the optional average-speed zone overlay for the classic zone card.
 - (nullable NSArray<NSData *> *)encodeZoneState:(MotoBLEZoneStateInput *)zone
                                           error:(NSError **)error;
+
+/// Encodes one phone notification popup for the round display. Only send this
+/// when the firmware advertises `phoneNotificationCapability`.
+- (nullable NSArray<NSData *> *)encodePhoneNotification:
+                                      (MotoBLEPhoneNotificationInput *)notification
+                                                    error:(NSError **)error;
 
 - (nullable NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)snapshot
                                                            error:(NSError **)error;

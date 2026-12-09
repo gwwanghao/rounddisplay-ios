@@ -138,6 +138,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var routeTrafficLights: [RouteTrafficLight] = []
 
     private let bluetooth = ESP32BLECentral()
+    private let notificationBridge = PhoneNotificationBridge()
     private let liveLocation = CoreLocationNavigationSource()
     private let searchLocation = SearchLocationBiasSource()
     private let deviceHeading = DeviceHeadingSource()
@@ -252,6 +253,18 @@ final class AppModel: ObservableObject {
                 self.failRoutePreview("暂时无法获取当前位置，请到开阔位置后重试")
             }
         }
+
+        notificationBridge.onNotification = { [weak self] event in
+            self?.bluetooth.sendPhoneNotification(
+                kind: event.kind,
+                token: event.token,
+                eventUnixS: event.eventUnixS,
+                app: event.app,
+                title: event.title,
+                body: event.body
+            )
+        }
+        notificationBridge.start()
 
         #if DEBUG
         // Offline UI checks must not request device permissions or contact services.

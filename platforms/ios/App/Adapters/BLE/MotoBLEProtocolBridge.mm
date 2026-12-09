@@ -141,6 +141,19 @@ moto::ble::ZoneState ZoneStateFromInput(MotoBLEZoneStateInput *input) {
   return zone;
 }
 
+moto::ble::PhoneNotification PhoneNotificationFromInput(
+    MotoBLEPhoneNotificationInput *input) {
+  moto::ble::PhoneNotification notification;
+  notification.kind =
+      static_cast<moto::ble::NotificationKind>(input.kind);
+  notification.token = input.token;
+  notification.event_unix_s = input.eventUnixS;
+  notification.app = input.app.UTF8String ?: "";
+  notification.title = input.title.UTF8String ?: "";
+  notification.body = input.body.UTF8String ?: "";
+  return notification;
+}
+
 moto::ble::AheadGuidance AheadGuidanceFromInput(
     MotoBLEAheadGuidanceInput *input) {
   moto::ble::AheadGuidance guidance;
@@ -516,6 +529,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilitySpeedStyle;
 }
 
++ (uint32_t)phoneNotificationCapability {
+  return moto::ble::CapabilityPhoneNotification;
+}
+
 + (uint32_t)cameraPreRecordingCapability {
   return moto::ble::CapabilityCameraPreRecording;
 }
@@ -629,6 +646,15 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   auto *storage = static_cast<CodecStorage *>(_storage);
   return EncodeMessage(storage, moto::ble::Message{ZoneStateFromInput(input)},
                        0, error);
+}
+
+- (NSArray<NSData *> *)encodePhoneNotification:
+                           (MotoBLEPhoneNotificationInput *)input
+                                         error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(storage,
+                       moto::ble::Message{PhoneNotificationFromInput(input)}, 0,
+                       error);
 }
 
 - (NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)input
