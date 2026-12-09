@@ -297,39 +297,6 @@ struct DisplayPagesView: View {
             }
 
             Section {
-                Picker("主题", selection: Binding(
-                    get: { model.displayTheme },
-                    set: { model.setDisplayTheme($0) }
-                )) {
-                    Text("经典-墨黑").tag(0)
-                    Text("雾白-冰蓝").tag(16)
-                }
-                .pickerStyle(.menu)
-
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(spacing: 6) {
-                        ClassicFacePreview(theme: theme)
-                        Text("导航 · \(theme.shortTitle)")
-                            .font(.caption)
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
-                    VStack(spacing: 6) {
-                        SpeedFacePreview(theme: theme)
-                        Text("车速 · \(theme.shortTitle)")
-                            .font(.caption)
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 10, trailing: 0))
-            } header: {
-                Text("圆屏主题")
-            } footer: {
-                Text("「经典-墨黑」纯黑底 + 白色路线；「雾白-冰蓝」冰蓝路线 + 雾白表盘。车速页跟随主题：低于 15 km/h 时居中显示当前时间，达到 15 km/h 显示车速与加速灯语。")
-            }
-
-            Section {
                 Picker("开机画面", selection: Binding(
                     get: { model.displayBootLogo },
                     set: { model.setDisplayBootLogo($0) }
@@ -340,14 +307,6 @@ struct DisplayPagesView: View {
                     Text("C5X 车模").tag(4)
                 }
                 .pickerStyle(.menu)
-
-                HStack {
-                    Spacer()
-                    BootLogoPreview(logo: model.displayBootLogo)
-                    Spacer()
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 10, trailing: 0))
             } header: {
                 Text("圆屏开机画面")
             } footer: {
@@ -366,10 +325,6 @@ struct DisplayPagesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .environment(\.editMode, $editMode)
-    }
-
-    private var theme: FaceTheme {
-        FaceTheme(rawValue: model.displayTheme) ?? .ink
     }
 
     private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {
@@ -391,6 +346,7 @@ extension RoundDisplayPage {
         switch self {
         case .speed: return "HomeIconSpeed"
         case .music: return "HomeIconMusic"
+        case .notifications: return "HomeIconNotify"
         }
     }
 }

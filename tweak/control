@@ -1,6 +1,6 @@
 Package: com.example.motonotifybridge
 Name: Moto Notify Bridge
-Version: 1.0.0
+Version: 1.0.1
 Architecture: iphoneos-arm64
 Description: 把 iPhone 系统通知横幅与来电状态转发给 MotoGPS 圆屏（仅文字，经 CFMessagePort 交给 App）。
 Maintainer: MotoGPS

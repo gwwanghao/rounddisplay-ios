@@ -233,6 +233,8 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t deviceClockCapability;
 @property(class, nonatomic, readonly) uint32_t speedStyleCapability;
 @property(class, nonatomic, readonly) uint32_t phoneNotificationCapability;
+@property(class, nonatomic, readonly) uint32_t notificationPageCapability;
+@property(class, nonatomic, readonly) uint32_t navigationThemeGtaCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t cameraStopRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t unknownCameraBatteryPercent;

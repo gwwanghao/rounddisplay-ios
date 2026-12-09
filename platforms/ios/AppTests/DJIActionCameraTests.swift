@@ -85,7 +85,7 @@ final class DJIActionCameraTests: XCTestCase {
         XCTAssertEqual(pages.order, [.music, .speed, .compass, .camera])
         XCTAssertEqual(pages.hidden, [.speed])
         XCTAssertEqual(pages.packed, 3 | (2 << 2))
-        XCTAssertEqual(pages.extendedOrder, 3 | (2 << 3) | (4 << 6))
+        XCTAssertEqual(pages.extendedOrder(), 3 | (2 << 3) | (4 << 6))
     }
 
     func testPairingAndRecordingCommandsExplicitlyRepresentRequestedAction() {

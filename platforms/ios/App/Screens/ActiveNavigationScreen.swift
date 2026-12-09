@@ -176,8 +176,15 @@ struct ActiveNavigationScreen: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Moto.ink)
             Spacer(minLength: 0)
-            Picker("主题", selection: .constant(0)) {
+            Picker("主题", selection: Binding(
+                get: { model.displayTheme },
+                set: { model.setDisplayTheme($0) }
+            )) {
                 Text("经典-墨黑").tag(0)
+                Text("雾白-冰蓝").tag(16)
+                if model.displaySupportsGtaTheme {
+                    Text("GTA 黑紫").tag(20)
+                }
             }
             .pickerStyle(.menu)
             .tint(Moto.ink)

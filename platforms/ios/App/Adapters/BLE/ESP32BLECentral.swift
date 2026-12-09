@@ -41,6 +41,8 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsSpeedStyle = false
     var supportsDisplayPageOrder = false
     var supportsActionCamera = false
+    var supportsNotificationPage = false
+    var supportsGtaTheme = false
 }
 
 /// Junction overlay as reported by the phone's navigation data source.
@@ -957,6 +959,10 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.speedStyleCapability != 0
                 snapshot.supportsDisplayPageOrder = peerCapabilities & Self.displayPageOrderCapability != 0
                 snapshot.supportsActionCamera = peerCapabilities & MotoBLEProtocolCodec.actionCameraCapability != 0
+                snapshot.supportsNotificationPage =
+                    peerCapabilities & MotoBLEProtocolCodec.notificationPageCapability != 0
+                snapshot.supportsGtaTheme =
+                    peerCapabilities & MotoBLEProtocolCodec.navigationThemeGtaCapability != 0
                 snapshot.connection = .connected(
                     name: peripheral?.name ?? "roundDisplay"
                 )
@@ -1086,6 +1092,8 @@ final class ESP32BLECentral: NSObject {
         displayRebootPending = false
         snapshot.supportsDisplayPageOrder = false
         snapshot.supportsActionCamera = false
+        snapshot.supportsNotificationPage = false
+        snapshot.supportsGtaTheme = false
         sentCameraState = nil
         snapshot.lastCommandID = nil
     }

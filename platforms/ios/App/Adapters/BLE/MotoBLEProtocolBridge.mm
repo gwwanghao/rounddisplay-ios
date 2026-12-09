@@ -551,6 +551,14 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityPhoneNotification;
 }
 
++ (uint32_t)notificationPageCapability {
+  return moto::ble::CapabilityNotificationPage;
+}
+
++ (uint32_t)navigationThemeGtaCapability {
+  return moto::ble::CapabilityNavigationThemeGta;
+}
+
 + (uint32_t)cameraPreRecordingCapability {
   return moto::ble::CapabilityCameraPreRecording;
 }

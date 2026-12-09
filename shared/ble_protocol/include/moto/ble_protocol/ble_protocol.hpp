@@ -303,6 +303,10 @@ enum Capability : std::uint32_t {
   CapabilitySpeedStyle = 1U << 21U,
   // Phone notification cards (banner text pushed from the jailbroken phone).
   CapabilityPhoneNotification = 1U << 22U,
+  // Notification list page (page id 5) in the display page order.
+  CapabilityNotificationPage = 1U << 23U,
+  // GTA black-purple navigation theme (nav_style 20).
+  CapabilityNavigationThemeGta = 1U << 24U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;

@@ -4,15 +4,18 @@ import MotoNavigationCore
 import WidgetKit
 
 enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
-    case speed = 1, music = 3
+    case speed = 1, music = 3, notifications = 5
 
     var id: Int { rawValue }
     var title: String {
         switch self {
         case .speed: return "车速"
         case .music: return "音乐"
+        case .notifications: return "通知"
         }
     }
+    /// 2-bit legacy packing can only carry page ids 0...3.
+    var isLegacyPackable: Bool { rawValue <= 3 }
 }
 
 struct RoundDisplayPages: Codable, Equatable {
@@ -20,15 +23,18 @@ struct RoundDisplayPages: Codable, Equatable {
     var hidden: Set<RoundDisplayPage> = []
 
     var packed: Int16 {
-        order.filter { !hidden.contains($0) }.enumerated().reduce(Int16(0)) {
-            $0 | (Int16($1.element.rawValue) << ($1.offset * 2))
-        }
+        order.filter { !hidden.contains($0) && $0.isLegacyPackable }
+            .prefix(3)
+            .enumerated().reduce(Int16(0)) {
+                $0 | (Int16($1.element.rawValue) << ($1.offset * 2))
+            }
     }
 
-    var extendedOrder: UInt16 {
-        order.filter { !hidden.contains($0) }.enumerated().reduce(UInt16(0)) {
-            $0 | (UInt16($1.element.rawValue) << ($1.offset * 3))
-        }
+    func extendedOrder(excluding unsupported: Set<RoundDisplayPage> = []) -> UInt16 {
+        order.filter { !hidden.contains($0) && !unsupported.contains($0) }
+            .enumerated().reduce(UInt16(0)) {
+                $0 | (UInt16($1.element.rawValue) << ($1.offset * 3))
+            }
     }
 
     static func load(from defaults: UserDefaults) -> Self {
@@ -57,10 +63,11 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
         AppModel.restoredPreference("DisplayBootLogo", valid: 0...4, fallback: 0)
-    /// 圆屏导航主题：0 = 墨黑，16 = 雾白（与固件 nav_style 线值一致）。
+    /// 圆屏导航主题：0 = 墨黑，16 = 雾白，20 = GTA 黑紫（与固件 nav_style 线值一致）。
     @Published private(set) var displayTheme: Int =
-        AppModel.restoredPreference("DisplayTheme", valid: 0...16, fallback: 0) == 16
-            ? 16 : 0
+        AppModel.normalizedTheme(
+            AppModel.restoredPreference("DisplayTheme", valid: 0...20, fallback: 0)
+        )
     /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
         UserDefaults.standard.bool(forKey: "rounddisplay.NightDimEnabled")
@@ -716,8 +723,58 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
+    private static func normalizedTheme(_ raw: Int) -> Int {
+        switch raw {
+        case 16: return 16
+        case 20: return 20
+        default: return 0
+        }
+    }
+
+    var displayThemeName: String {
+        switch displayTheme {
+        case 16: return "雾白"
+        case 20: return "GTA 黑紫"
+        default: return "墨黑"
+        }
+    }
+
+    var displaySupportsNotificationPage: Bool { device.supportsNotificationPage }
+    var displaySupportsGtaTheme: Bool { device.supportsGtaTheme }
+
+    /// 手机端通知链路自测：直接按协议发一条假消息，不经过越狱插件。
+    func sendTestNotification() {
+        let now = UInt32(Date().timeIntervalSince1970)
+        bluetooth.sendPhoneNotification(
+            kind: .message,
+            token: now,
+            eventUnixS: now,
+            app: "通知测试",
+            title: "来自手机的测试消息",
+            body: "圆屏能显示这张卡片，说明 App → 蓝牙 → 固件链路正常。"
+        )
+    }
+
+    /// 模拟一通来电：响铃 → 通话中 → 通话结束。
+    func sendTestIncomingCall() {
+        let now = UInt32(Date().timeIntervalSince1970)
+        bluetooth.sendPhoneNotification(
+            kind: .callRinging, token: now, eventUnixS: now,
+            app: "电话", title: "来电", body: "")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.bluetooth.sendPhoneNotification(
+                kind: .callAnswered, token: now, eventUnixS: now,
+                app: "电话", title: "通话中", body: "")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self] in
+            self?.bluetooth.sendPhoneNotification(
+                kind: .callEnded, token: now, eventUnixS: now,
+                app: "电话", title: "通话结束", body: "")
+        }
+    }
+
     func setDisplayTheme(_ theme: Int) {
-        let value = theme == 16 ? 16 : 0
+        let value = AppModel.normalizedTheme(theme)
         guard value != displayTheme else { return }
         displayTheme = value
         UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayTheme")
@@ -817,10 +874,12 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeDisplaySettings() {
+        let unsupported: Set<RoundDisplayPage> =
+            displaySupportsNotificationPage ? [] : [.notifications]
         bluetooth.displayPageOrder = displayPages.packed
         bluetooth.updateDisplaySettings(
             brightness: UInt8(effectiveDisplayBrightness),
-            order: displayPages.extendedOrder,
+            order: displayPages.extendedOrder(excluding: unsupported),
             // 墨黑 = 0，雾白 = 16；与固件 nav_style 枚举一致。
             navStyle: UInt8(displayTheme),
             bootLogo: UInt8(displayBootLogo),

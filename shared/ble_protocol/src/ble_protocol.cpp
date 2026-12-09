@@ -568,9 +568,10 @@ Error validate(const MapScene& value) {
 
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100 ||
-      value.page_order > 0xfffU) return Error::OutOfRange;
-  // 0 = 经典墨黑（旧 0..15 主题下标已废弃），16 = 经典雾白。
-  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U)
+      value.page_order > 0x7fffU) return Error::OutOfRange;
+  // 0 = 经典墨黑，16 = 经典雾白，20 = GTA 黑紫。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U &&
+      value.nav_style != 20U)
     return Error::InvalidEnum;
   if (value.has_boot_logo && value.boot_logo > 4U) return Error::InvalidEnum;
   if (value.has_calibration &&
@@ -591,7 +592,7 @@ Error validate(const DisplaySettings& value) {
   unsigned seen = 0;
   for (unsigned order = value.page_order; order; order >>= 3U) {
     const unsigned page = order & 7U;
-    if (page < 1 || page > 4 || (seen & (1U << page))) return Error::OutOfRange;
+    if (page < 1 || page > 5 || (seen & (1U << page))) return Error::OutOfRange;
     seen |= 1U << page;
   }
   return Error::None;

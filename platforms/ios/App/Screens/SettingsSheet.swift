@@ -29,6 +29,31 @@ struct HomeSettingsCards: View {
                     entryRow("圆屏亮度", systemImage: "sun.max", value: "\(model.displayBrightness)%")
                 }
                 .accessibilityIdentifier("display-brightness-settings")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("圆屏主题")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Moto.inkSecondary)
+                        .padding(.horizontal, 6)
+                    Picker("圆屏主题", selection: Binding(
+                        get: { model.displayTheme },
+                        set: { model.setDisplayTheme($0) }
+                    )) {
+                        Text("经典-墨黑").tag(0)
+                        Text("雾白-冰蓝").tag(16)
+                        if model.displaySupportsGtaTheme {
+                            Text("GTA 黑紫").tag(20)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("home-theme-picker")
+                    Text("墨黑：纯黑底 + 白色路线；雾白：冰蓝路线 + 雾白插画地图；GTA 黑紫：雷达黑紫地图 + 紫色路线。")
+                        .font(.footnote)
+                        .foregroundStyle(Moto.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 6)
+                }
+                .padding(16)
+                .motoCard()
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -76,6 +101,23 @@ struct HomeSettingsCards: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
+                MotoSectionHeader("通知测试")
+                entryButton("发送测试消息", systemImage: "bell.badge") {
+                    model.sendTestNotification()
+                }
+                .accessibilityIdentifier("notify-test-message-button")
+                entryButton("模拟来电流程", systemImage: "phone.arrow.down.left") {
+                    model.sendTestIncomingCall()
+                }
+                .accessibilityIdentifier("notify-test-call-button")
+                Text("直接通过蓝牙发一条测试通知到圆屏；「模拟来电」会依次发送来电、通话中、通话结束。用于确认圆屏通知链路，不依赖越狱插件。")
+                    .font(.footnote)
+                    .foregroundStyle(Moto.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 6)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
                 MotoSectionHeader("隐私")
                 NavigationLink {
                     DataUseContent()
@@ -99,8 +141,7 @@ struct HomeSettingsCards: View {
 
     private var pagesSummary: String {
         let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
-        let theme = model.displayTheme == 16 ? "雾白" : "墨黑"
-        return "\(theme) · \(visible.count + 1) 页"
+        return "\(model.displayThemeName) · \(visible.count + 1) 页"
     }
 
     private func entryRow(_ title: String, systemImage: String, value: String? = nil) -> some View {
