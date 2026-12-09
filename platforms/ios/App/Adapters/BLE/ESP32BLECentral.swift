@@ -37,6 +37,7 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsBootImage = false
     var supportsDisplayCalibration = false
     var supportsDeviceReboot = false
+    var supportsDisplayClock = false
     var supportsDisplayPageOrder = false
     var supportsActionCamera = false
 }
@@ -347,6 +348,12 @@ final class ESP32BLECentral: NSObject {
         flushDisplaySettings()
     }
 
+    /// Epoch seconds for the round display's idle clock; zero when the
+    /// firmware cannot carry it (the payload then stays legacy-sized).
+    private var clockUnixEpoch: UInt32 {
+        snapshot.supportsDisplayClock ? UInt32(Date().timeIntervalSince1970) : 0
+    }
+
     private func flushDisplaySettings() {
         if displayRebootPending {
             guard protocolReady, snapshot.supportsDeviceReboot,
@@ -361,7 +368,8 @@ final class ESP32BLECentral: NSObject {
                     rotationTenthsDeg: displayRotationTenths,
                     offsetX: displayOffsetX,
                     offsetY: displayOffsetY,
-                    reboot: true
+                    reboot: true,
+                    clockUnix: clockUnixEpoch
                 ))
                 displayRebootPending = false
                 displaySettingsPending = false
@@ -373,7 +381,21 @@ final class ESP32BLECentral: NSObject {
         guard protocolReady, snapshot.supportsDisplaySettings, displaySettingsPending,
               outboundFrames.count < 12, let codec else { return }
         do {
-            if snapshot.supportsDisplayCalibration {
+            if snapshot.supportsDisplayClock {
+                // Clock-capable firmware also carries calibration and reboot,
+                // so the payload uses the full shape with reboot=false.
+                try send(codec.encodeDisplaySettings(
+                    withBrightness: displayBrightness,
+                    pageOrder: extendedPageOrder,
+                    navStyle: displayNavStyle,
+                    bootLogo: displayBootLogo,
+                    rotationTenthsDeg: displayRotationTenths,
+                    offsetX: displayOffsetX,
+                    offsetY: displayOffsetY,
+                    reboot: false,
+                    clockUnix: clockUnixEpoch
+                ))
+            } else if snapshot.supportsDisplayCalibration {
                 try send(codec.encodeDisplaySettings(
                     withBrightness: displayBrightness,
                     pageOrder: extendedPageOrder,
@@ -890,6 +912,8 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.displayCalibrationCapability != 0
                 snapshot.supportsDeviceReboot =
                     peerCapabilities & MotoBLEProtocolCodec.deviceRebootCapability != 0
+                snapshot.supportsDisplayClock =
+                    peerCapabilities & MotoBLEProtocolCodec.deviceClockCapability != 0
                 snapshot.supportsDisplayPageOrder = peerCapabilities & Self.displayPageOrderCapability != 0
                 snapshot.supportsActionCamera = peerCapabilities & MotoBLEProtocolCodec.actionCameraCapability != 0
                 snapshot.connection = .connected(

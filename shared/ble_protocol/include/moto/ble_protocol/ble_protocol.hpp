@@ -296,6 +296,8 @@ enum Capability : std::uint32_t {
   CapabilityBootImage = 1U << 17U,
   CapabilityDisplayCalibration = 1U << 18U,
   CapabilityDeviceReboot = 1U << 19U,
+  // Accepts a wall-clock epoch so the display can draw its idle clock.
+  CapabilityDeviceClock = 1U << 20U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -591,7 +593,7 @@ struct MediaState {
 // 1...4; zero terminates the list. A zero order selects only navigation.
 struct DisplaySettings {
   std::uint8_t brightness_percent = 80;
-  std::uint16_t page_order = 1U | (2U << 3U) | (3U << 6U) | (4U << 9U);
+  std::uint16_t page_order = 1U | (3U << 3U);
   // Optional trailing bytes. Firmware that does not advertise the matching
   // capability receives the shorter payload.
   std::uint8_t nav_style = 0;
@@ -612,6 +614,10 @@ struct DisplaySettings {
   // firmware advertises `CapabilityDeviceReboot`.
   bool reboot = false;
   bool has_reboot = false;
+  // Wall-clock epoch (unix seconds). Only present after the calibration and
+  // reboot blocks when the firmware advertises `CapabilityDeviceClock`.
+  std::uint32_t clock_unix = 0;
+  bool has_clock = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
@@ -619,7 +625,8 @@ struct DisplaySettings {
            rotation_tenths_deg == rhs.rotation_tenths_deg &&
            offset_x == rhs.offset_x && offset_y == rhs.offset_y &&
            has_calibration == rhs.has_calibration &&
-           reboot == rhs.reboot && has_reboot == rhs.has_reboot;
+           reboot == rhs.reboot && has_reboot == rhs.has_reboot &&
+           clock_unix == rhs.clock_unix && has_clock == rhs.has_clock;
   }
 };
 

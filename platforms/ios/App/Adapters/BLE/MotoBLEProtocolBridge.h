@@ -210,6 +210,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t bootImageCapability;
 @property(class, nonatomic, readonly) uint32_t displayCalibrationCapability;
 @property(class, nonatomic, readonly) uint32_t deviceRebootCapability;
+@property(class, nonatomic, readonly) uint32_t deviceClockCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t cameraStopRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t unknownCameraBatteryPercent;
@@ -290,7 +291,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                             offsetY:(int8_t)offsetY
                                                               error:(NSError **)error;
 /// Same as above plus a one-shot reboot request. Only send this when the
-/// firmware advertises `deviceRebootCapability`.
+/// firmware advertises `deviceRebootCapability`. `clockUnix` (when non-zero)
+/// is appended for firmwares advertising `deviceClockCapability`; pass 0 to
+/// keep the legacy payload.
 - (nullable NSArray<NSData *> *)encodeDisplaySettingsWithBrightness:(uint8_t)brightness
                                                           pageOrder:(uint16_t)pageOrder
                                                            navStyle:(uint8_t)navStyle
@@ -299,6 +302,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                             offsetX:(int8_t)offsetX
                                                             offsetY:(int8_t)offsetY
                                                              reboot:(BOOL)reboot
+                                                          clockUnix:(uint32_t)clockUnix
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;

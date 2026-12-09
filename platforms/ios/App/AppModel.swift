@@ -4,15 +4,13 @@ import MotoNavigationCore
 import WidgetKit
 
 enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
-    case speed = 1, compass, music, camera
+    case speed = 1, music = 3
 
     var id: Int { rawValue }
     var title: String {
         switch self {
-        case .speed: return "码表"
-        case .compass: return "指南针"
+        case .speed: return "车速"
         case .music: return "音乐"
-        case .camera: return "运动相机"
         }
     }
 }
@@ -22,7 +20,7 @@ struct RoundDisplayPages: Codable, Equatable {
     var hidden: Set<RoundDisplayPage> = []
 
     var packed: Int16 {
-        order.filter { $0 != .camera && !hidden.contains($0) }.enumerated().reduce(Int16(0)) {
+        order.filter { !hidden.contains($0) }.enumerated().reduce(Int16(0)) {
             $0 | (Int16($1.element.rawValue) << ($1.offset * 2))
         }
     }
@@ -37,7 +35,8 @@ struct RoundDisplayPages: Codable, Equatable {
         guard let data = defaults.data(forKey: key),
               var saved = try? JSONDecoder().decode(Self.self, from: data),
               Set(saved.order).count == saved.order.count else { return Self() }
-        // Older installations stored only three optional pages. Preserve their order and visibility.
+        // Older installations stored compass/camera pages; the decode above then fails
+        // and this falls back to the default order, which is what we want.
         saved.order += RoundDisplayPage.allCases.filter { !saved.order.contains($0) }
         return saved
     }

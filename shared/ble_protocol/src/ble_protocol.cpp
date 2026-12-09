@@ -567,6 +567,8 @@ Error validate(const DisplaySettings& value) {
     return Error::OutOfRange;
   }
   if (value.has_reboot && !value.has_calibration) return Error::InvalidArgument;
+  if (value.has_clock && (!value.has_calibration || !value.has_reboot))
+    return Error::InvalidArgument;
   unsigned seen = 0;
   for (unsigned order = value.page_order; order; order >>= 3U) {
     const unsigned page = order & 7U;
@@ -784,6 +786,7 @@ BytesResult encode_payload(const T& value) {
       writer.u8(static_cast<std::uint8_t>(value.offset_y));
     }
     if (value.has_reboot) writer.u8(value.reboot ? 1U : 0U);
+    if (value.has_clock) writer.u32(value.clock_unix);
   } else if constexpr (std::is_same_v<T, MediaArtwork>) {
     writer.u32(value.track_token);
     writer.u8(value.first_row);
@@ -1150,6 +1153,10 @@ MessageResult decode_display_settings(ByteView payload) {
     if (reader.ok() && reader.remaining() >= 1) {
       value.reboot = reader.u8() != 0U;
       value.has_reboot = true;
+    }
+    if (reader.ok() && reader.remaining() >= 4) {
+      value.clock_unix = reader.u32();
+      value.has_clock = true;
     }
     reader.require_end();
   }

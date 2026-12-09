@@ -160,7 +160,7 @@ struct DisplayPagesView: View {
                 if !model.deviceReady {
                     Text("连接圆屏后自动应用。")
                 } else if !model.device.supportsDisplaySettings {
-                    Text("更新圆屏固件后可调节亮度和运动相机页面。")
+                    Text("更新圆屏固件后可调节亮度、车速页面和开机画面。")
                 }
             }
 
@@ -294,7 +294,7 @@ struct DisplayPagesView: View {
             } header: {
                 Text("圆屏主题")
             } footer: {
-                Text("「经典-墨黑」纯黑底 + 白色路线；「雾白-冰蓝」冰蓝路线 + 雾白表盘。车速页跟随主题，数字由圆屏自身陀螺仪/加速度计融合得出。")
+                Text("「经典-墨黑」纯黑底 + 白色路线；「雾白-冰蓝」冰蓝路线 + 雾白表盘。车速页跟随主题；静止时居中显示当前时间，晃动或骑行时显示车速与加速灯语。")
             }
 
             Section {
@@ -356,9 +356,7 @@ extension RoundDisplayPage {
     var symbol: String {
         switch self {
         case .speed: return "gauge.with.dots.needle.67percent"
-        case .compass: return "safari"
         case .music: return "music.note"
-        case .camera: return "video"
         }
     }
 }
@@ -410,8 +408,8 @@ private struct ClassicFacePreview: View {
     var body: some View {
         RoundFaceCanvas(face: face)
             .frame(width: 466, height: 466)
-            .scaleEffect(200.0 / 466.0)
-            .frame(width: 200, height: 200)
+            .scaleEffect(100.0 / 466.0)
+            .frame(width: 100, height: 100)
             .clipShape(Circle())
             .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
             .accessibilityHidden(true)
@@ -424,8 +422,8 @@ private struct SpeedFacePreview: View {
 
     var body: some View {
         SpeedFaceView(theme: theme, speedKPH: 45)
-            .scaleEffect(200.0 / 466.0)
-            .frame(width: 200, height: 200)
+            .scaleEffect(100.0 / 466.0)
+            .frame(width: 100, height: 100)
             .clipShape(Circle())
             .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
             .accessibilityHidden(true)

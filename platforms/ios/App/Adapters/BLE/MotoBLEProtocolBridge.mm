@@ -508,6 +508,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityDeviceReboot;
 }
 
++ (uint32_t)deviceClockCapability {
+  return moto::ble::CapabilityDeviceClock;
+}
+
 + (uint32_t)cameraPreRecordingCapability {
   return moto::ble::CapabilityCameraPreRecording;
 }
@@ -739,6 +743,7 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                                                     offsetX:(int8_t)offsetX
                                                     offsetY:(int8_t)offsetY
                                                      reboot:(BOOL)reboot
+                                                  clockUnix:(uint32_t)clockUnix
                                                       error:(NSError **)error {
   moto::ble::DisplaySettings settings;
   settings.brightness_percent = brightness;
@@ -753,6 +758,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   settings.has_calibration = true;
   settings.reboot = reboot;
   settings.has_reboot = true;
+  settings.clock_unix = clockUnix;
+  settings.has_clock = clockUnix != 0U;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }
