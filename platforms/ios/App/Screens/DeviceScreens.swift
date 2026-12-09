@@ -143,6 +143,8 @@ struct DeviceDetailView: View {
 /// Order and visibility of the roundDisplay's pages.
 struct DisplayPagesView: View {
     @ObservedObject var model: AppModel
+    /// 默认展开编辑态：右侧拖动把手直接可见，无需先点「编辑」。
+    @State private var editMode: EditMode = .active
 
     var body: some View {
         List {
@@ -269,7 +271,7 @@ struct DisplayPagesView: View {
 
             Section {
                 HStack(spacing: 14) {
-                    MotoRowIcon(systemImage: "location.north.fill")
+                    HomeRowIcon(asset: "HomeIconNav")
                     Text("导航")
                         .foregroundStyle(Moto.ink)
                     Spacer(minLength: 8)
@@ -279,11 +281,9 @@ struct DisplayPagesView: View {
                 }
                 ForEach(model.displayPages.order) { page in
                     Toggle(isOn: visibleBinding(page)) {
-                        Label {
+                        HStack(spacing: 14) {
+                            HomeRowIcon(asset: page.assetName)
                             Text(page.title).foregroundStyle(Moto.ink)
-                        } icon: {
-                            Image(systemName: page.symbol)
-                                .foregroundStyle(Moto.inkSecondary)
                         }
                     }
                 }
@@ -293,7 +293,7 @@ struct DisplayPagesView: View {
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」可拖动调整顺序。")
+                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。上下拖动右侧把手即可调整顺序，排序会同步到圆屏。")
             }
 
             Section {
@@ -365,6 +365,7 @@ struct DisplayPagesView: View {
         .navigationTitle("首页展示项")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
+        .environment(\.editMode, $editMode)
     }
 
     private var theme: FaceTheme {
@@ -385,11 +386,28 @@ struct DisplayPagesView: View {
 }
 
 extension RoundDisplayPage {
-    var symbol: String {
+    /// Leading mark asset for the 首页展示项 list (black template image).
+    var assetName: String {
         switch self {
-        case .speed: return "gauge.with.dots.needle.67percent"
-        case .music: return "music.note"
+        case .speed: return "HomeIconSpeed"
+        case .music: return "HomeIconMusic"
         }
+    }
+}
+
+private struct HomeRowIcon: View {
+    let asset: String
+
+    var body: some View {
+        Image(asset)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: 17, height: 17)
+            .foregroundStyle(Color.black)
+            .frame(width: 32, height: 32)
+            .background(Moto.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -494,6 +512,8 @@ private struct BootLogoPreview: View {
             }
         }
         .frame(width: 200, height: 200)
+        .scaleEffect(100.0 / 200.0)
+        .frame(width: 100, height: 100)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
         .animation(.easeInOut(duration: 0.25), value: logo)
