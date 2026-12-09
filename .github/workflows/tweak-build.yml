@@ -19,6 +19,8 @@ jobs:
           brew install ldid dpkg make
           git clone --depth=1 https://github.com/theos/theos.git "$HOME/theos"
           git clone --depth=1 https://github.com/theos/sdks.git /tmp/theos-sdks
+          chmod +x "$HOME/theos/bin/update-theos"
+          "$HOME/theos/bin/update-theos"
           mkdir -p "$HOME/bin"
           curl -fsSL https://raw.githubusercontent.com/theos/dm.pl/master/dm.pl \
             -o "$HOME/bin/dm.pl"
