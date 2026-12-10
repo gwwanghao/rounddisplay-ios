@@ -227,7 +227,7 @@ struct DisplayPagesView: View {
             } header: {
                 Text("消息弹窗")
             } footer: {
-                Text(footerText)
+                Text(noticeHoldFooter)
             }
 
             Section {
