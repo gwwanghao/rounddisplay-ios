@@ -65,6 +65,50 @@ struct RoundDisplayPages: Codable, Equatable {
     private static let key = "MotoGPS.RoundDisplayPages.v1"
 }
 
+/// App 侧留存的圆屏消息记录，只覆盖本次启动，不落盘（通知内容不留在文件里）。
+/// 圆屏通知页自己保留最近几条且只能整体清空，所以删除分两个动作：本条记录
+/// 左滑删除，圆屏上的横幅加历史用「清空」按钮。
+struct PhoneNoticeItem: Identifiable, Equatable {
+    /// 事件唯一标识：unix 秒与插件自增 token 拼出来，重启后仍可安全去重。
+    let id: UInt64
+    let kind: MotoBLENotificationKind
+    let app: String
+    let title: String
+    let body: String
+    let date: Date
+
+    init(kind: MotoBLENotificationKind, token: UInt32, eventUnixS: UInt32,
+         app: String, title: String, body: String, date: Date) {
+        self.kind = kind
+        self.id = (UInt64(eventUnixS) << 32) | UInt64(token)
+        self.app = app
+        self.title = title
+        self.body = body
+        self.date = date
+    }
+
+    var kindTitle: String {
+        switch kind {
+        case MotoBLENotificationKind.message: return "消息"
+        case MotoBLENotificationKind.callRinging: return "来电"
+        case MotoBLENotificationKind.callAnswered: return "通话中"
+        case MotoBLENotificationKind.callEnded: return "通话结束"
+        default: return "通知"
+        }
+    }
+
+    var headline: String {
+        if !title.isEmpty { return title }
+        if !body.isEmpty { return body }
+        return app
+    }
+
+    var detail: String? {
+        guard !title.isEmpty, !body.isEmpty else { return nil }
+        return body
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var navigation = MotoNavCoreBridge().snapshot
@@ -115,6 +159,8 @@ final class AppModel: ObservableObject {
     /// 消息横幅在圆屏上的停留秒数，固件收到后覆盖默认 5 秒。
     @Published private(set) var noticeHoldSeconds: Int =
         AppModel.restoredPreference("NoticeHoldSeconds", valid: 1...30, fallback: 5)
+    /// 本次启动后转发给圆屏的消息，最新在前，最多留 20 条。
+    @Published private(set) var recentNotices: [PhoneNoticeItem] = []
     /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
     /// 亮度自动切换。
     private var nightDimTimer: Timer?
@@ -172,6 +218,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var isPlanningRoutePreview = false
     @Published private(set) var routePreviewFailure: String?
     @Published private(set) var routeTrafficLights: [RouteTrafficLight] = []
+    /// 出行方式。高德路径规划按这个值选接口，选择结果存在手机上。
+    @Published private(set) var travelMode: NavigationTravelMode = .driving
 
     private let bluetooth = ESP32BLECentral()
     private let notificationBridge = PhoneNotificationBridge()
@@ -207,6 +255,8 @@ final class AppModel: ObservableObject {
         let configuredKey = AppConfiguration.amapAPIKey
         amapAPIKey = configuredKey
         liveRouteProvider = AmapDirectRouteProvider(apiKey: configuredKey ?? "")
+        travelMode = NavigationTravelMode.stored
+        liveRouteProvider.updateTravelMode(travelMode)
         placeProvider = AmapDirectPlaceProvider(apiKey: configuredKey ?? "")
         let mapGateway = AppConfiguration.gatewayBaseURL
         mapGatewayBaseURL = mapGateway
@@ -293,16 +343,7 @@ final class AppModel: ObservableObject {
         }
 
         notificationBridge.onNotification = { [weak self] event in
-            self?.bluetooth.sendPhoneNotification(
-                kind: event.kind,
-                token: event.token,
-                eventUnixS: event.eventUnixS,
-                app: event.app,
-                title: event.title,
-                body: event.body,
-                iconPNG: event.iconPNG,
-                iconCRC: event.iconCRC
-            )
+            self?.forward(event)
         }
         notificationBridge.start()
 
@@ -369,6 +410,16 @@ final class AppModel: ObservableObject {
         liveRouteProvider.updateKey(normalized)
         placeProvider.updateKey(normalized)
         amapAPIKey = normalized
+    }
+
+    /// 切换出行方式并让高德按新方式重新算路。导航中只影响后续偏航重算，
+    /// 当前路线保持不变，避免半途把已下发的路线抽掉。
+    func setTravelMode(_ mode: NavigationTravelMode) {
+        guard mode != travelMode else { return }
+        travelMode = mode
+        NavigationTravelMode.stored = mode
+        liveRouteProvider.updateTravelMode(mode)
+        planRoutePreview()
     }
 
     var deviceReady: Bool {
@@ -943,32 +994,68 @@ final class AppModel: ObservableObject {
     /// 手机端通知链路自测：直接按协议发一条假消息，不经过越狱插件。
     func sendTestNotification() {
         let now = UInt32(Date().timeIntervalSince1970)
-        bluetooth.sendPhoneNotification(
-            kind: .message,
-            token: now,
-            eventUnixS: now,
-            app: "通知测试",
-            title: "来自手机的测试消息",
-            body: "圆屏能显示这张卡片，说明 App → 蓝牙 → 固件链路正常。"
-        )
+        forward(kind: .message, token: now, eventUnixS: now,
+                app: "通知测试", title: "来自手机的测试消息",
+                body: "圆屏能显示这张卡片，说明 App → 蓝牙 → 固件链路正常。",
+                iconPNG: nil, iconCRC: 0, date: Date())
     }
 
     /// 模拟一通来电：响铃 → 通话中 → 通话结束。
     func sendTestIncomingCall() {
         let now = UInt32(Date().timeIntervalSince1970)
-        bluetooth.sendPhoneNotification(
-            kind: .callRinging, token: now, eventUnixS: now,
-            app: "电话", title: "来电", body: "")
+        forward(kind: .callRinging, token: now, eventUnixS: now,
+                app: "电话", title: "来电", body: "",
+                iconPNG: nil, iconCRC: 0, date: Date())
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            self?.bluetooth.sendPhoneNotification(
-                kind: .callAnswered, token: now, eventUnixS: now,
-                app: "电话", title: "通话中", body: "")
+            self?.forward(kind: .callAnswered, token: now, eventUnixS: now,
+                          app: "电话", title: "通话中", body: "",
+                          iconPNG: nil, iconCRC: 0, date: Date())
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self] in
-            self?.bluetooth.sendPhoneNotification(
-                kind: .callEnded, token: now, eventUnixS: now,
-                app: "电话", title: "通话结束", body: "")
+            self?.forward(kind: .callEnded, token: now, eventUnixS: now,
+                          app: "电话", title: "通话结束", body: "",
+                          iconPNG: nil, iconCRC: 0, date: Date())
         }
+    }
+
+    /// 统一出口：先进「最近消息」列表，再经蓝牙发给圆屏。列表只存文字与时间，
+    /// 不写盘，圆屏侧的图标像素由 NoticeIconLibrary 单独缓存。
+    private func forward(kind: MotoBLENotificationKind, token: UInt32,
+                         eventUnixS: UInt32, app: String, title: String,
+                         body: String, iconPNG: Data?, iconCRC: UInt32,
+                         date: Date) {
+        let item = PhoneNoticeItem(kind: kind, token: token,
+                                   eventUnixS: eventUnixS, app: app,
+                                   title: title, body: body, date: date)
+        // 同一通电话的响铃/接通/挂断共用 token，列表里就地更新为一行。
+        recentNotices.removeAll { $0.id == item.id }
+        recentNotices.insert(item, at: 0)
+        if recentNotices.count > 20 {
+            recentNotices.removeLast(recentNotices.count - 20)
+        }
+        bluetooth.sendPhoneNotification(
+            kind: kind, token: token, eventUnixS: eventUnixS, app: app,
+            title: title, body: body, iconPNG: iconPNG, iconCRC: iconCRC
+        )
+    }
+
+    private func forward(_ event: PhoneNotificationEvent) {
+        forward(kind: event.kind, token: event.token,
+                eventUnixS: event.eventUnixS, app: event.app,
+                title: event.title, body: event.body,
+                iconPNG: event.iconPNG, iconCRC: event.iconCRC,
+                date: event.receivedAt)
+    }
+
+    /// 左滑删除：只去掉 App 里的这条记录。圆屏不支持按条删除。
+    func deleteNotice(_ item: PhoneNoticeItem) {
+        recentNotices.removeAll { $0.id == item.id }
+    }
+
+    /// 让圆屏立即删掉横幅并清空通知页保留的历史，同时清掉本地列表。
+    func clearDeviceNotices() {
+        bluetooth.sendNotificationClear()
+        recentNotices.removeAll()
     }
 
     func setDisplayTheme(_ theme: Int) {

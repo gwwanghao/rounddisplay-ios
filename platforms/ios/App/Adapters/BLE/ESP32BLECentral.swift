@@ -723,6 +723,8 @@ final class ESP32BLECentral: NSObject {
     private var allowsStateRestoration = true
     private var reconnectAttempt = 0
     private var reconnectTask: Task<Void, Never>?
+    /// 退避到期时刻（单调毫秒），用于挂起回来后判断是否该立刻续跑。
+    private var reconnectDueAtMs: UInt64 = 0
     private var connectionTimeoutTask: Task<Void, Never>?
     private var gattSetupTimeoutTask: Task<Void, Never>?
     private var handshakeTask: Task<Void, Never>?
@@ -765,14 +767,40 @@ final class ESP32BLECentral: NSObject {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+    }
+
+    /// 挂起进程不会推进 Task.sleep 的退避计时，所以退到后台时把重连交给系统：
+    /// 直接挂一个 connect 请求（外设一上线 iOS 就自己连上并唤醒 App），拿不到
+    /// 已知外设时退化成带服务过滤的后台扫描。回到前台时若退避已到期，立刻续跑。
+    @objc private func applicationDidEnterBackground() {
+        guard shouldMaintainConnection, central.state == .poweredOn,
+              !transportTeardownInProgress
+        else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        reconnectDueAtMs = 0
+        connectKnownPeripheralOrScan()
     }
 
     /// Reconnect backoff sleeps do not advance while the process is suspended,
     /// so a long tier would otherwise stall attachment until the next BLE event.
     @objc private func applicationDidBecomeActive() {
-        guard shouldMaintainConnection, peripheral == nil, reconnectTask == nil,
+        guard shouldMaintainConnection, peripheral == nil,
               central.state == .poweredOn
         else { return }
+        if reconnectTask != nil, reconnectDueAtMs != 0,
+           Self.monotonicMs() >= reconnectDueAtMs {
+            reconnectTask?.cancel()
+            reconnectTask = nil
+        }
+        guard reconnectTask == nil else { return }
         connectKnownPeripheralOrScan()
     }
 
@@ -877,9 +905,6 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
-    /// 通知应用图标缓存：应用名 -> (crc, RGB565A8 像素)。
-    private var noticeIconCache: [String: (crc: UInt32, pixels: Data)] = [:]
-
     /// 把插件发来的图标 PNG 缩放成 48x48 RGB565+A8（布局与固件
     /// LV_COLOR_FORMAT_RGB565A8 一致：先 RGB 平面再 alpha 平面）。
     static func noticeIconPixels(from png: Data) -> Data? {
@@ -931,8 +956,9 @@ final class ESP32BLECentral: NSObject {
     }
 
     /// 越狱插件截获的系统通知/来电，经 App 转成 PhoneNotification (0x1B)
-    /// 发给圆屏。旧固件没有对应能力位，直接忽略。带图标且固件支持时，
-    /// 先发 PhoneNotificationIcon (0x1C) 分块再发通知本体。
+    /// 发给圆屏。旧固件没有对应能力位，直接忽略。固件支持图标时，先按
+    /// PhoneNotificationIcon (0x1C) 分块发图标再发通知本体；插件这次没带
+    /// PNG 也要从 NoticeIconLibrary 取到像素，否则圆屏横幅就没有图标。
     func sendPhoneNotification(kind: MotoBLENotificationKind, token: UInt32,
                                eventUnixS: UInt32, app: String, title: String,
                                body: String, iconPNG: Data? = nil,
@@ -942,33 +968,23 @@ final class ESP32BLECentral: NSObject {
             return
         }
         do {
-            if let iconPNG,
-               peerCapabilities & MotoBLEProtocolCodec.noticeIconCapability != 0 {
-                let key = app
-                let pixels: Data?
-                if let cached = noticeIconCache[key], cached.crc == iconCRC {
-                    pixels = cached.pixels
-                } else if let converted = Self.noticeIconPixels(from: iconPNG) {
-                    noticeIconCache[key] = (iconCRC, converted)
-                    pixels = converted
-                } else {
-                    pixels = nil
-                }
-                if let pixels {
-                    let total = UInt32(pixels.count)
-                    let chunkSize = 2_304
-                    var offset = 0
-                    while offset < pixels.count {
-                        let end = min(offset + chunkSize, pixels.count)
-                        let frames = try codec.encodeNoticeIconChunk(
-                            withToken: token,
-                            offset: UInt32(offset),
-                            totalBytes: total,
-                            data: pixels.subdata(in: offset..<end)
-                        )
-                        _ = try send(frames)
-                        offset = end
-                    }
+            if kind != MotoBLENotificationKind.clear,
+               peerCapabilities & MotoBLEProtocolCodec.noticeIconCapability != 0,
+               let pixels = NoticeIconLibrary.pixels(app: app, png: iconPNG,
+                                                     crc: iconCRC) {
+                let total = UInt32(pixels.count)
+                let chunkSize = 2_304
+                var offset = 0
+                while offset < pixels.count {
+                    let end = min(offset + chunkSize, pixels.count)
+                    let frames = try codec.encodeNoticeIconChunk(
+                        withToken: token,
+                        offset: UInt32(offset),
+                        totalBytes: total,
+                        data: pixels.subdata(in: offset..<end)
+                    )
+                    _ = try send(frames)
+                    offset = end
                 }
             }
             let input = MotoBLEPhoneNotificationInput()
@@ -982,6 +998,14 @@ final class ESP32BLECentral: NSObject {
         } catch {
             recoverFromTransportError(error.localizedDescription)
         }
+    }
+
+    /// 协议 kind=4：让圆屏立即删掉当前横幅，并清空通知页保留的最近几条消息。
+    /// 固件只支持整体清空，没有按条删除。
+    func sendNotificationClear() {
+        let now = UInt32(Date().timeIntervalSince1970)
+        sendPhoneNotification(kind: MotoBLENotificationKind.clear, token: now,
+                              eventUnixS: now, app: "", title: "", body: "")
     }
 
     /// Demo-only synthetic junction guidance. The built-in ride has no AMap
@@ -1291,6 +1315,7 @@ final class ESP32BLECentral: NSObject {
                 // Keeping the attempt count until here gives repeated GATT or
                 // handshake failures a real exponential backoff.
                 reconnectAttempt = 0
+                reconnectDueAtMs = 0
                 deviceHeartbeatTimeoutMs = handshake.deviceLivenessTimeoutMs
                 snapshot.supportsDisplaySettings = peerCapabilities & MotoBLEProtocolCodec.displaySettingsCapability != 0
                 snapshot.supportsNavigationStyle = peerCapabilities & MotoBLEProtocolCodec.navigationStyleCapability != 0
@@ -1871,10 +1896,12 @@ final class ESP32BLECentral: NSObject {
         let delays: [UInt64] = [1, 2, 4, 8, 15, 30]
         let delay = delays[min(reconnectAttempt, delays.count - 1)]
         reconnectAttempt = min(reconnectAttempt + 1, delays.count - 1)
+        reconnectDueAtMs = Self.monotonicMs() + delay * 1_000
         reconnectTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
             self.reconnectTask = nil
+            self.reconnectDueAtMs = 0
             guard self.shouldMaintainConnection,
                   self.central.state == .poweredOn
             else { return }

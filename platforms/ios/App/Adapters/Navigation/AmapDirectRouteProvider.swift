@@ -35,6 +35,7 @@ enum AmapDirectError: LocalizedError {
 final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var apiKey: String
+    private var travelMode: NavigationTravelMode = .driving
     private let session: URLSession
     private let decoder = JSONDecoder()
 
@@ -49,14 +50,28 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         apiKey = key
     }
 
+    /// Applies to every later route request, including reroutes raised by
+    /// NavCore while navigation is already running.
+    func updateTravelMode(_ mode: NavigationTravelMode) {
+        lock.lock()
+        defer { lock.unlock() }
+        travelMode = mode
+    }
+
     private var currentKey: String {
         lock.lock()
         defer { lock.unlock() }
         return apiKey
     }
 
+    private var currentMode: NavigationTravelMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return travelMode
+    }
+
     func route(for request: RouteRequest) async throws -> RouteEnvelope {
-        let payload = try await fetchDrivingPayload(for: request)
+        let payload = try await fetchRoutePayload(for: request)
         guard let path = payload.route?.paths?.first else {
             throw AmapDirectError.api(code: "NO_ROUTE", message: "高德没有返回可用路线")
         }
@@ -67,9 +82,10 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         return RouteEnvelope(requestID: request.requestID, route: route)
     }
 
-    /// Returns up to three alternatives from one AMap request (strategy 32).
+    /// Returns up to three alternatives from one AMap request: strategy 32 for
+    /// driving, alternative_route 3 for walking and bicycling.
     func routeOptions(for request: RouteRequest) async throws -> [RoutePlan] {
-        let payload = try await fetchDrivingPayload(for: request)
+        let payload = try await fetchRoutePayload(for: request)
         guard let paths = payload.route?.paths, !paths.isEmpty else {
             throw AmapDirectError.api(code: "NO_ROUTE", message: "高德没有返回可用路线")
         }
@@ -91,21 +107,29 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         return routes
     }
 
-    private func fetchDrivingPayload(for request: RouteRequest) async throws -> AmapDrivingPayload {
+    private func fetchRoutePayload(for request: RouteRequest) async throws -> AmapRoutePayload {
         let key = currentKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw AmapDirectError.missingKey }
+        let mode = currentMode
 
         let origin = ChinaCoordinateTransform.wgs84ToGCJ02(request.origin)
         let destination = ChinaCoordinateTransform.wgs84ToGCJ02(request.destination)
-        var components = URLComponents(string: "https://restapi.amap.com/v5/direction/driving")
+        var components = URLComponents(string: "https://restapi.amap.com/v5/direction/\(mode.rawValue)")
         var items = [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "origin", value: Self.format(origin)),
             URLQueryItem(name: "destination", value: Self.format(destination)),
-            URLQueryItem(name: "strategy", value: "32"),
-            URLQueryItem(name: "show_fields", value: "cost,polyline,navi,tmcs"),
         ]
-        if let poiID = request.destinationPOIID, !poiID.isEmpty {
+        if mode == .driving {
+            items.append(URLQueryItem(name: "strategy", value: "32"))
+            items.append(URLQueryItem(name: "show_fields", value: "cost,polyline,navi,tmcs"))
+        } else {
+            // Walking and bicycling have no strategy field and no live traffic;
+            // the multi-route knob is alternative_route.
+            items.append(URLQueryItem(name: "alternative_route", value: "3"))
+            items.append(URLQueryItem(name: "show_fields", value: "cost,polyline,navi"))
+        }
+        if mode != .bicycling, let poiID = request.destinationPOIID, !poiID.isEmpty {
             items.append(URLQueryItem(name: "destination_id", value: poiID))
         }
         components?.queryItems = items
@@ -122,7 +146,7 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
             throw AmapDirectError.invalidResponse
         }
-        let payload = try decoder.decode(AmapDrivingPayload.self, from: data)
+        let payload = try decoder.decode(AmapRoutePayload.self, from: data)
         try payload.checkStatus(fallbackMessage: "高德路线规划失败")
         return payload
     }
@@ -134,7 +158,7 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
     // MARK: Response transform
 
     private static func transform(
-        path: AmapDrivingPayload.Path,
+        path: AmapRoutePayload.Path,
         generatedAtMs: UInt64
     ) throws -> RoutePlan {
         let steps = path.steps ?? []
@@ -215,7 +239,7 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
     }
 
     private static func routeIdentifier(
-        path: AmapDrivingPayload.Path,
+        path: AmapRoutePayload.Path,
         polyline: [GCJ02Point],
         totalDistanceM: Double,
         totalDurationS: Int
@@ -232,7 +256,7 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
     }
 
     private static func stepGeometry(
-        _ step: AmapDrivingPayload.Step,
+        _ step: AmapRoutePayload.Step,
         stepDistanceM: Double
     ) -> [GCJ02Point] {
         let polyline = parsePolyline(step.polyline ?? "")
@@ -373,7 +397,7 @@ private extension Double {
 
 // MARK: - AMap payload
 
-struct AmapDrivingPayload: Decodable {
+struct AmapRoutePayload: Decodable {
     let status: String?
     let info: String?
     let infocode: String?

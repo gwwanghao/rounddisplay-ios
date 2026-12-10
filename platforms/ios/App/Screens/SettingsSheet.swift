@@ -92,6 +92,28 @@ struct HomeSettingsCards: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 MotoSectionHeader("地图与导航")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("导航方式")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Moto.inkSecondary)
+                        .padding(.horizontal, 6)
+                    HStack(spacing: 10) {
+                        ForEach(NavigationTravelMode.allCases) { mode in
+                            TravelModeChip(mode: mode, isSelected: model.travelMode == mode) {
+                                model.setTravelMode(mode)
+                            }
+                        }
+                    }
+                    Text(model.isNavigationActive
+                        ? "高德按所选方式算路。导航中修改会在下一次重新算路时生效。"
+                        : "高德按所选方式算路：驾车含实时路况，步行与骑行按对应速度估算时间。")
+                        .font(.footnote)
+                        .foregroundStyle(Moto.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 6)
+                }
+                .padding(16)
+                .motoCard()
                 entryButton("演示导航", systemImage: "play") {
                     model.startDemoNavigation()
                 }
@@ -284,6 +306,41 @@ struct ThemeOptionCard<Preview: View>: View {
         .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// 导航方式选择：图标 + 名称，选中态填充描边，与主题选择卡同一套观感。
+struct TravelModeChip: View {
+    let mode: NavigationTravelMode
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: mode.symbolName)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(mode.title)
+                    .font(.footnote.weight(isSelected ? .semibold : .regular))
+            }
+            .foregroundStyle(isSelected ? Moto.ink : Moto.inkSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? Moto.raised : Color.clear)
+            )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Moto.ink, lineWidth: 1.5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(MotoPressableStyle())
+        .accessibilityIdentifier("travel-mode-\(mode.rawValue)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

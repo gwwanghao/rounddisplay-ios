@@ -73,6 +73,8 @@ struct RoutePreviewScreen: View {
         VStack(alignment: .leading, spacing: 22) {
             destinationHeader(place)
 
+            travelModePicker
+
             if model.isPlanningRoutePreview {
                 planningState
             } else if model.hasRoutePreview {
@@ -90,7 +92,7 @@ struct RoutePreviewScreen: View {
                             }
                         }
                     }
-                    Text("高德驾车路线 · 预计时间会随路况变化")
+                    Text(model.travelMode.previewFooter)
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 4)
@@ -140,6 +142,23 @@ struct RoutePreviewScreen: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// 出行方式三选一；切换后立刻按新方式重新算路。
+    private var travelModePicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MotoSectionHeader("导航方式")
+            HStack(spacing: 10) {
+                ForEach(NavigationTravelMode.allCases) { mode in
+                    TravelModeChip(mode: mode, isSelected: model.travelMode == mode) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                            model.setTravelMode(mode)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("route-preview-travel-mode")
     }
 
     private var planningState: some View {

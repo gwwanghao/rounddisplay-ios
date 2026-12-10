@@ -10,8 +10,11 @@ struct PhoneNotificationEvent {
     let body: String
     /// 插件附带的应用图标 PNG（仅图标变化时携带）。
     var iconPNG: Data?
-    /// 插件为该应用图标计算的 CRC32，用于 App 侧缓存命中。
+    /// 插件为该应用图标计算的 CRC32，用于 App 侧缓存命中。没带 PNG 时
+    /// App 用自己的持久图标库补上，见 NoticeIconLibrary。
     var iconCRC: UInt32 = 0
+    /// App 读到该事件的时间，用于「最近消息」列表排序。
+    var receivedAt: Date = Date()
 }
 
 /// 监听 SpringBoard 插件发来的系统通知/来电事件。

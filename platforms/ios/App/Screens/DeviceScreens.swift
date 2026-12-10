@@ -209,12 +209,25 @@ struct DisplayPagesView: View {
                     .tint(Moto.ink)
                     .accessibilityLabel("消息弹窗停留时长")
                 }
+                if model.recentNotices.isEmpty {
+                    LabeledContent("本次启动转发的消息", value: "暂无")
+                } else {
+                    ForEach(model.recentNotices) { item in
+                        noticeRow(item)
+                    }
+                }
+                Button(role: .destructive, action: model.clearDeviceNotices) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "trash")
+                        Text("删除圆屏弹窗与历史")
+                    }
+                }
+                .disabled(!model.deviceReady)
+                .accessibilityIdentifier("notice-clear-device")
             } header: {
                 Text("消息弹窗")
             } footer: {
-                Text(model.deviceReady && !model.device.supportsNoticeHold
-                     ? "需更新圆屏固件后才能自定义停留时长。"
-                     : "点击弹窗即可提前删除；再次上滑或左右滑动同样可以删除。")
+                Text(footerText)
             }
 
             Section {
@@ -348,6 +361,55 @@ struct DisplayPagesView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .environment(\.editMode, $editMode)
+    }
+
+    private var noticeHoldFooter: String {
+        if model.deviceReady && !model.device.supportsNoticeHold {
+            return "需更新圆屏固件后才能自定义停留时长。"
+        }
+        return "圆屏通知页只保留最近几条，且不支持按条删除：左滑只能删掉手机上的记录，"
+            + "要让圆屏立即消失请用下面的删除按钮。在圆屏上点一下横幅，或上滑、左右滑动，"
+            + "同样可以提前删除。"
+    }
+
+    /// 一条已转发给圆屏的消息：左滑删除本地记录。
+    private func noticeRow(_ item: PhoneNoticeItem) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(item.app.isEmpty ? item.kindTitle : item.app)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Moto.inkSecondary)
+                Text(item.kindTitle)
+                    .font(.caption2)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Moto.ink.opacity(0.08), in: Capsule())
+                    .foregroundStyle(Moto.inkSecondary)
+                Spacer(minLength: 8)
+                Text(item.date, style: .time)
+                    .font(.caption2)
+                    .foregroundStyle(Moto.inkTertiary)
+            }
+            Text(item.headline)
+                .font(.subheadline)
+                .foregroundStyle(Moto.ink)
+                .lineLimit(1)
+            if let detail = item.detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Moto.inkSecondary)
+                    .lineLimit(2)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("notice-row-\(item.id)")
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                model.deleteNotice(item)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
     }
 
     private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {

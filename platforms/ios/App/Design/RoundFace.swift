@@ -655,8 +655,8 @@ struct RoundFaceCanvas: View {
         .clipShape(Circle())
     }
 
-    /// 墨黑 pure black; 雾白 paper-texture image (MistPaper), same as the
-    /// device's baked mist background.
+    /// 墨黑 pure black; 羊皮 uses the parchment nautical chart (MistPaper),
+    /// the same 466x466 image the firmware bakes as its mist background.
     @ViewBuilder
     private var backgroundGradient: some View {
         if theme == .ink {
