@@ -209,25 +209,35 @@ struct DisplayPagesView: View {
                     .tint(Moto.ink)
                     .accessibilityLabel("消息弹窗停留时长")
                 }
-                if model.recentNotices.isEmpty {
-                    LabeledContent("本次启动转发的消息", value: "暂无")
-                } else {
-                    ForEach(model.recentNotices) { item in
-                        noticeRow(item)
-                    }
-                }
-                Button(role: .destructive, action: model.clearDeviceNotices) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "trash")
-                        Text("删除圆屏弹窗与历史")
-                    }
-                }
-                .disabled(!model.deviceReady)
-                .accessibilityIdentifier("notice-clear-device")
             } header: {
                 Text("消息弹窗")
             } footer: {
                 Text(noticeHoldFooter)
+            }
+
+            Section {
+                Toggle("高德导航投屏", isOn: Binding(
+                    get: { model.amapMirrorEnabled },
+                    set: { model.setAmapMirrorEnabled($0) }
+                ))
+                if model.amapMirrorEnabled {
+                    Picker("投屏方式", selection: Binding(
+                        get: { model.amapMirrorMode },
+                        set: { model.setAmapMirrorMode($0) }
+                    )) {
+                        ForEach(AmapMirrorMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(mirrorStatusText)
+                        .font(.subheadline)
+                        .foregroundStyle(Moto.inkSecondary)
+                }
+            } header: {
+                Text("高德导航投屏")
+            } footer: {
+                Text("「实时画面」把高德车道级导航画面截取后实时推到圆屏（约 2 帧/秒，画面会放大到圆屏分辨率）；「导航信息」把转向指引、剩余距离与车速送入圆屏导航页。均支持手机直连与 CarPlay 高德；需安装越狱插件 Moto Notify Bridge，安装或更新后请重新打开高德。")
             }
 
             Section {
@@ -367,49 +377,18 @@ struct DisplayPagesView: View {
         if model.deviceReady && !model.device.supportsNoticeHold {
             return "需更新圆屏固件后才能自定义停留时长。"
         }
-        return "圆屏通知页只保留最近几条，且不支持按条删除：左滑只能删掉手机上的记录，"
-            + "要让圆屏立即消失请用下面的删除按钮。在圆屏上点一下横幅，或上滑、左右滑动，"
-            + "同样可以提前删除。"
+        return "在圆屏上点一下横幅，或上下滑动，可以提前关闭。"
     }
 
-    /// 一条已转发给圆屏的消息：左滑删除本地记录。
-    private func noticeRow(_ item: PhoneNoticeItem) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(item.app.isEmpty ? item.kindTitle : item.app)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Moto.inkSecondary)
-                Text(item.kindTitle)
-                    .font(.caption2)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Moto.ink.opacity(0.08), in: Capsule())
-                    .foregroundStyle(Moto.inkSecondary)
-                Spacer(minLength: 8)
-                Text(item.date, style: .time)
-                    .font(.caption2)
-                    .foregroundStyle(Moto.inkTertiary)
-            }
-            Text(item.headline)
-                .font(.subheadline)
-                .foregroundStyle(Moto.ink)
-                .lineLimit(1)
-            if let detail = item.detail {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Moto.inkSecondary)
-                    .lineLimit(2)
-            }
+    /// 插件侧是否还在送数据。没有事件时给排障提示，有事件时给相对时间。
+    private var mirrorStatusText: String {
+        guard let last = model.mirrorLastEventAt else {
+            return "等待插件数据（请确认已安装越狱插件并重启高德）"
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("notice-row-\(item.id)")
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                model.deleteNotice(item)
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        }
+        let seconds = max(0, Int(Date().timeIntervalSince(last)))
+        if seconds < 5 { return "刚刚收到高德导航数据" }
+        if seconds < 60 { return "\(seconds) 秒前收到高德导航数据" }
+        return "\(seconds / 60) 分钟前收到高德导航数据"
     }
 
     private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {

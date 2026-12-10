@@ -404,6 +404,29 @@ Error validate(const ThemeBackgroundChunk& value) {
   return Error::None;
 }
 
+Error validate(const NavFrameChunk& value) {
+  if ((value.flags & ~0x03U) != 0U || value.format != 1U) {
+    return Error::OutOfRange;
+  }
+  if (value.total_bytes == 0U) {
+    return (value.flags & 0x02U) != 0U && value.data.empty()
+               ? Error::None
+               : Error::OutOfRange;
+  }
+  if (value.frame_id == 0 || value.total_bytes > kMaxNavFrameBytes ||
+      value.width == 0 || value.height == 0 || value.width > 1024 ||
+      value.height > 1024 || value.data.empty() ||
+      value.offset > value.total_bytes ||
+      value.data.size() > value.total_bytes - value.offset) {
+    return Error::OutOfRange;
+  }
+  if ((value.flags & 0x01U) != 0U &&
+      value.offset + value.data.size() != value.total_bytes) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const AheadGuidance& value) {
   if ((value.flags & ~kKnownAheadGuidanceFlags) != 0U) {
     return Error::OutOfRange;
@@ -610,9 +633,8 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100 ||
       value.page_order > 0x7fffU) return Error::OutOfRange;
-  // 0 = 经典墨黑，16 = 羊皮（原雾白），20 = GTA 黑紫。
-  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U &&
-      value.nav_style != 20U)
+  // 0 = 经典墨黑，16 = 暗金。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U)
     return Error::InvalidEnum;
   if (value.has_boot_logo && value.boot_logo > 4U) return Error::InvalidEnum;
   if (value.has_calibration &&
@@ -783,6 +805,15 @@ BytesResult encode_payload(const T& value) {
     writer.u16(value.color);
     writer.u32(value.offset);
     writer.u32(value.total_bytes);
+    for (const auto byte : value.data) writer.u8(byte);
+  } else if constexpr (std::is_same_v<T, NavFrameChunk>) {
+    writer.u32(value.frame_id);
+    writer.u32(value.offset);
+    writer.u32(value.total_bytes);
+    writer.u16(value.width);
+    writer.u16(value.height);
+    writer.u8(value.format);
+    writer.u8(value.flags);
     for (const auto byte : value.data) writer.u8(byte);
   } else if constexpr (std::is_same_v<T, AheadGuidance>) {
     writer.u16(value.flags);
@@ -1090,6 +1121,23 @@ MessageResult decode_theme_background(ByteView payload) {
     value.color = reader.u16();
     value.offset = reader.u32();
     value.total_bytes = reader.u32();
+    while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_nav_frame_chunk(ByteView payload) {
+  Reader reader(payload);
+  NavFrameChunk value;
+  if (begin_payload(reader)) {
+    value.frame_id = reader.u32();
+    value.offset = reader.u32();
+    value.total_bytes = reader.u32();
+    value.width = reader.u16();
+    value.height = reader.u16();
+    value.format = reader.u8();
+    value.flags = reader.u8();
+    if (reader.remaining() > kMaxNavFrameBytes) reader.fail(Error::OutOfRange);
     while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
   }
   return decoded_result(std::move(value), reader);
@@ -2016,6 +2064,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::CarouselAsset;
         } else if constexpr (std::is_same_v<T, ThemeBackgroundChunk>) {
           return MessageType::ThemeBackground;
+        } else if constexpr (std::is_same_v<T, NavFrameChunk>) {
+          return MessageType::NavFrameChunk;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -2056,6 +2106,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_carousel_asset(payload);
     case MessageType::ThemeBackground:
       return decode_theme_background(payload);
+    case MessageType::NavFrameChunk:
+      return decode_nav_frame_chunk(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
   }

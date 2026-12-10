@@ -49,6 +49,7 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsGtaTheme = false
     var supportsCarousel = false
     var supportsThemeBackground = false
+    var supportsNavFrameMirror = false
 }
 
 enum BLECarouselError: LocalizedError {
@@ -101,6 +102,22 @@ struct PhoneAheadGuidance: Equatable {
         input.signalDistanceMeters = signalDistanceMeters
         return input
     }
+}
+
+/// 越狱插件镜像过来的高德导航状态。只用于「投屏」，不进入 NavCore，也没有
+/// 路线几何，所以它走的是同一条 NavigationSnapshot 消息但没有 geometry 帧。
+struct MirrorNavigationState {
+    let active: Bool
+    let maneuver: String
+    let instruction: String
+    let road: String
+    let distanceM: UInt32
+    let remainM: UInt32
+    let remainS: UInt32
+    let speedKPH: UInt32
+    let headingDeg: Double
+    let limitKPH: UInt32
+    let exit: UInt32
 }
 
 enum BLECommandDisposition: UInt8 {
@@ -698,6 +715,16 @@ final class ESP32BLECentral: NSObject {
     private var codec: MotoBLEProtocolCodec?
     private var handshake: BLEHandshakeGate?
     private var pendingNavigationState: MotoNavCoreSnapshot?
+    /// 高德投屏的待发帧；优先级高于 pendingNavigationState。
+    private var pendingMirrorState: MirrorNavigationState?
+    /// 投屏进行中：此时 App 自己的导航快照只暂存，避免把圆屏画面抢回去。
+    private var mirrorGuidanceActive = false
+    /// 车道级实时画面（JPEG）。只保留最新一帧，旧帧在泵任务里被跳过。
+    private var pendingNavFrame: (jpeg: Data, width: UInt16, height: UInt16)?
+    private var navFrameTask: Task<Void, Never>?
+    private var navFrameID: UInt32 = 0
+    /// 投屏用的固定 route token（"MOTO"），固件据此把它当成一条独立路线。
+    private static let mirrorRouteToken: UInt32 = 0x4D4F_544F
     /// Nearest named street from the offline map, used only when the live
     /// route provider does not supply a road name for the current step.
     var navigationRoadNameFallback: String?
@@ -850,8 +877,107 @@ final class ESP32BLECentral: NSObject {
     }
 
     func sendNavigationSnapshot(_ state: MotoNavCoreSnapshot) {
+        // 投屏期间核心快照只记住不发：圆屏当前该显示的是越狱插件的高德画面，
+        // 等投屏结束（active=false 的那帧）再补发。
         pendingNavigationState = state
+        guard !mirrorGuidanceActive else { return }
         scheduleNavigationTransmit()
+    }
+
+    /// 越狱插件的高德导航状态。inactive 帧同样要发，圆屏才知道该回 idle。
+    func sendMirrorNavigationState(_ state: MirrorNavigationState) {
+        pendingMirrorState = state
+        mirrorGuidanceActive = state.active
+        scheduleNavigationTransmit()
+    }
+
+    /// 车道级实时画面：插件经回环 TCP 送来 JPEG，这里按 2 KiB 分块发往固件。
+    /// 带宽有限时只保留最新一帧，旧帧直接丢，保证镜像延迟不累积。
+    func sendLiveNavFrame(jpeg: Data, width: UInt16, height: UInt16) {
+        guard protocolReady, snapshot.supportsNavFrameMirror,
+              !jpeg.isEmpty, jpeg.count <= 96 * 1_024
+        else { return }
+        pendingNavFrame = (jpeg, width, height)
+        startNavFramePumpIfNeeded()
+    }
+
+    /// 退出实时画面模式：取消在途帧并通知固件立即交还合成器。
+    func stopLiveNavFrameMirror() {
+        pendingNavFrame = nil
+        navFrameTask?.cancel()
+        navFrameTask = nil
+        guard protocolReady, snapshot.supportsNavFrameMirror, let codec else { return }
+        do {
+            let frames = try codec.encodeNavFrameChunk(
+                withFrameID: navFrameID,
+                offset: 0,
+                totalBytes: 0,
+                width: 0,
+                height: 0,
+                format: 1,
+                flags: 2,
+                data: Data()
+            )
+            _ = try send(frames)
+        } catch {
+            trace("nav frame stop failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func startNavFramePumpIfNeeded() {
+        guard navFrameTask == nil, pendingNavFrame != nil,
+              protocolReady, snapshot.supportsNavFrameMirror, codec != nil
+        else { return }
+        navFrameTask = Task { @MainActor [weak self] in
+            while true {
+                guard let self, let frame = self.pendingNavFrame else { break }
+                self.pendingNavFrame = nil
+                self.navFrameID &+= 1
+                let frameID = self.navFrameID
+                let total = UInt32(frame.jpeg.count)
+                var offset = 0
+                var interrupted = false
+                while offset < frame.jpeg.count {
+                    if Task.isCancelled {
+                        interrupted = true
+                        break
+                    }
+                    guard self.protocolReady, let codec = self.codec else {
+                        interrupted = true
+                        break
+                    }
+                    if self.outboundFrames.count > 64 {
+                        try? await Task.sleep(for: .milliseconds(24))
+                        continue
+                    }
+                    let end = min(offset + 2_048, frame.jpeg.count)
+                    do {
+                        let frames = try codec.encodeNavFrameChunk(
+                            withFrameID: frameID,
+                            offset: UInt32(offset),
+                            totalBytes: total,
+                            width: frame.width,
+                            height: frame.height,
+                            format: 1,
+                            flags: 0,
+                            data: frame.jpeg.subdata(in: offset ..< end)
+                        )
+                        _ = try self.send(frames)
+                    } catch {
+                        self.trace("nav frame send failed: \(error.localizedDescription)")
+                        interrupted = true
+                        break
+                    }
+                    offset = end
+                }
+                if interrupted { break }
+            }
+            guard let self else { return }
+            self.navFrameTask = nil
+            if self.pendingNavFrame != nil, self.protocolReady {
+                self.startNavFramePumpIfNeeded()
+            }
+        }
     }
 
     /// Retains the newest Apple Music projection while disconnected and sends
@@ -926,11 +1052,11 @@ final class ESP32BLECentral: NSObject {
         context.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
         var pixels = Data(capacity: side * side * 3)
         var alpha = [UInt8](repeating: 0, count: side * side)
-        // CGContext 原点在左下，逐行翻转成 LVGL 的左上原点。
+        // CGBitmapContext 的缓冲第 0 行就是图像顶行（Quartz 绘制已按此落盘），
+        // 逐行再翻转会让圆屏图标上下颠倒。
         for y in 0..<side {
-            let sourceY = side - 1 - y
             for x in 0..<side {
-                let base = (sourceY * side + x) * 4
+                let base = (y * side + x) * 4
                 alpha[y * side + x] = rgba[base + 3]
                 let value = UInt16(rgba[base] >> 3) << 11
                     | UInt16(rgba[base + 1] >> 2) << 5
@@ -1341,6 +1467,8 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.carouselCapability != 0
                 snapshot.supportsThemeBackground =
                     peerCapabilities & MotoBLEProtocolCodec.themeBackgroundCapability != 0
+                snapshot.supportsNavFrameMirror =
+                    peerCapabilities & MotoBLEProtocolCodec.navFrameMirrorCapability != 0
                 snapshot.connection = .connected(
                     name: peripheral?.name ?? "roundDisplay"
                 )
@@ -1351,6 +1479,11 @@ final class ESP32BLECentral: NSObject {
                 displaySettingsPending = true
                 flushDisplaySettings()
                 startHeartbeat()
+                // 投屏优先补发；核心快照此时会被 mirrorGuidanceActive 抑制，
+                // 只暂存，等插件发来 inactive 帧再恢复。
+                if pendingMirrorState != nil {
+                    scheduleNavigationTransmit()
+                }
                 if let pendingNavigationState {
                     sendNavigationSnapshot(pendingNavigationState)
                 }
@@ -1476,6 +1609,10 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsGtaTheme = false
         snapshot.supportsCarousel = false
         snapshot.supportsThemeBackground = false
+        snapshot.supportsNavFrameMirror = false
+        navFrameTask?.cancel()
+        navFrameTask = nil
+        pendingNavFrame = nil
         sentCameraState = nil
         snapshot.lastCommandID = nil
     }
@@ -1580,7 +1717,7 @@ final class ESP32BLECentral: NSObject {
     private func scheduleNavigationTransmit() {
         guard protocolReady,
               codec != nil,
-              pendingNavigationState != nil
+              pendingNavigationState != nil || pendingMirrorState != nil
         else { return }
 
         let now = Self.monotonicMs()
@@ -1626,7 +1763,44 @@ final class ESP32BLECentral: NSObject {
 
     private func flushPendingNavigationState() {
         guard protocolReady,
-              let codec,
+              let codec
+        else { return }
+
+        // 投屏帧优先：插件数据比 App 内导航更新，先把它送出去。
+        if let mirror = pendingMirrorState {
+            pendingMirrorState = nil
+            do {
+                let input = mirror.active
+                    ? makeMirrorSnapshotInput(mirror)
+                    : Self.makeIdleMirrorSnapshotInput()
+                let frames = try BLEOutboundBatch.encodeNavigation(
+                    geometryRequired: false,
+                    encodeGeometry: { [] },
+                    encodeSnapshot: {
+                        try codec.encodeNavigationSnapshot(input)
+                    }
+                )
+                try send(frames)
+                // 投屏没有路线轮廓，队列被重置后也没有几何要补。
+                lastRouteGeometrySignature = nil
+                lastNavigationTransmitAtMs = Self.monotonicMs()
+            } catch {
+                // 保留最新投屏帧，等下一次握手完成再发。
+                if pendingMirrorState == nil {
+                    pendingMirrorState = mirror
+                }
+                recoverFromTransportError(error.localizedDescription)
+                return
+            }
+            if !mirror.active, pendingNavigationState != nil {
+                // 投屏刚结束：把最新的 App 内快照补回去，圆屏才不会停在 idle。
+                scheduleNavigationTransmit()
+            }
+            return
+        }
+
+        // 投屏进行中，核心快照一律只暂存。
+        guard !mirrorGuidanceActive,
               let state = pendingNavigationState
         else { return }
 
@@ -2039,6 +2213,72 @@ final class ESP32BLECentral: NSObject {
         input.instructionText = state.instructionText
         input.trafficName = state.trafficName
         return input
+    }
+
+    /// 高德投屏快照：字段几乎全部来自插件，App 只补协议要求的固定项。
+    private func makeMirrorSnapshotInput(
+        _ state: MirrorNavigationState
+    ) -> MotoBLENavigationSnapshotInput {
+        let input = MotoBLENavigationSnapshotInput()
+        input.stateName = "navigating"
+        input.networkName = "online"
+        input.displayPageName = "navigation"
+        input.maneuverName = state.maneuver
+        input.hasDestination = true
+        input.hasFix = true
+        input.hasRouteView = false
+        input.routeToken = Self.mirrorRouteToken
+        input.routeGeneration = 1
+        input.maneuverID = Self.mirrorManeuverID(
+            instruction: state.instruction,
+            maneuver: state.maneuver
+        )
+        input.distanceToManeuverM = state.distanceM
+        input.remainingDistanceM = state.remainM
+        input.remainingDurationS = state.remainS
+        input.speedDeciKPH = UInt16(clamping: Int(state.speedKPH) * 10)
+        input.speedLimitKPH = UInt16(clamping: state.limitKPH)
+        let heading = state.headingDeg.isFinite
+            ? state.headingDeg.truncatingRemainder(dividingBy: 360)
+            : 0
+        let normalized = heading < 0 ? heading + 360 : heading
+        input.headingCentiDegrees = UInt16(clamping: Int((normalized * 100).rounded()))
+        input.roundaboutExit = UInt8(clamping: state.exit)
+        input.roadName = state.road
+        input.instructionText = state.instruction
+        return input
+    }
+
+    /// 投屏结束帧：显式 idle，圆屏才会收起导航卡片。
+    private static func makeIdleMirrorSnapshotInput() -> MotoBLENavigationSnapshotInput {
+        let input = MotoBLENavigationSnapshotInput()
+        input.stateName = "idle"
+        input.networkName = "online"
+        input.displayPageName = "navigation"
+        input.maneuverName = "unknown"
+        input.hasDestination = false
+        input.hasFix = false
+        input.hasRouteView = false
+        input.routeToken = mirrorRouteToken
+        input.routeGeneration = 1
+        input.maneuverID = 0
+        input.roadName = ""
+        input.instructionText = ""
+        return input
+    }
+
+    /// 指令 + 转向做稳定 FNV-1a。固件只在 maneuverID 变化时刷新转向卡片，
+    /// 用随机值会让每一帧都被当成新指令而反复重绘。
+    private static func mirrorManeuverID(
+        instruction: String,
+        maneuver: String
+    ) -> UInt32 {
+        var hash: UInt32 = 2_166_136_261
+        for byte in Array("\(maneuver)|\(instruction)".utf8) {
+            hash ^= UInt32(byte)
+            hash = hash &* 16_777_619
+        }
+        return hash == 0 ? 1 : hash
     }
 
     private func makeMediaStateInput(

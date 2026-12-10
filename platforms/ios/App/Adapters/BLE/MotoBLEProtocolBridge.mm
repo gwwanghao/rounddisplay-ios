@@ -371,7 +371,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                         moto::ble::CapabilityDisplayPageOrder |
                         moto::ble::CapabilityMapBrowse |
                         moto::ble::CapabilityActionCamera |
-                        moto::ble::CapabilityAheadGuidance;
+                        moto::ble::CapabilityAheadGuidance |
+                        moto::ble::CapabilityNavFrameMirror;
   status.session_id = session_id;
   status.max_frame_size =
       static_cast<std::uint16_t>(storage->maximum_frame_size);
@@ -610,6 +611,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityThemeBackground;
 }
 
++ (uint32_t)navFrameMirrorCapability {
+  return moto::ble::CapabilityNavFrameMirror;
+}
+
 + (uint32_t)noticeHoldCapability {
   return moto::ble::CapabilityNoticeHold;
 }
@@ -779,6 +784,31 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
       moto::ble::Message{ThemeBackgroundFromParts(token, theme, mode, color,
                                                   offset, totalBytes, data)},
       0, error);
+}
+
+- (NSArray<NSData *> *)encodeNavFrameChunkWithFrameID:(uint32_t)frameID
+                                                offset:(uint32_t)offset
+                                            totalBytes:(uint32_t)totalBytes
+                                                 width:(uint16_t)width
+                                                height:(uint16_t)height
+                                                format:(uint8_t)format
+                                                 flags:(uint8_t)flags
+                                                  data:(NSData *)data
+                                                 error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  moto::ble::NavFrameChunk chunk;
+  chunk.frame_id = frameID;
+  chunk.offset = offset;
+  chunk.total_bytes = totalBytes;
+  chunk.width = width;
+  chunk.height = height;
+  chunk.format = format;
+  chunk.flags = flags;
+  if (data.length > 0) {
+    const auto *bytes = static_cast<const uint8_t *>(data.bytes);
+    chunk.data.assign(bytes, bytes + data.length);
+  }
+  return EncodeMessage(storage, moto::ble::Message{chunk}, 0, error);
 }
 
 - (NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)input

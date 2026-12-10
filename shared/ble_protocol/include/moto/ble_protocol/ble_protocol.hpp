@@ -59,6 +59,7 @@ constexpr std::size_t kMaxMapSceneBuildingPoints = 128;
 constexpr std::size_t kMaxAheadLanes = 5;
 constexpr std::uint8_t kMaxSignalCountdownS = 60;
 constexpr std::uint16_t kMaxSignalDistanceM = 5'000;
+constexpr std::size_t kMaxNavFrameBytes = 96 * 1024;
 
 struct ByteView {
   const std::uint8_t* data = nullptr;
@@ -131,6 +132,7 @@ enum class MessageType : std::uint8_t {
   PhoneNotificationIcon = 0x1C,
   CarouselAsset = 0x1D,
   ThemeBackground = 0x1E,
+  NavFrameChunk = 0x1F,
   DeviceCommand = 0x20,
 };
 
@@ -318,6 +320,8 @@ enum Capability : std::uint32_t {
   CapabilityThemeBackground = 1U << 27U,
   // DisplaySettings carries the notification banner hold time.
   CapabilityNoticeHold = 1U << 28U,
+  // Real-time Amap picture frames (NavFrameChunk 0x1F).
+  CapabilityNavFrameMirror = 1U << 29U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -937,6 +941,23 @@ struct ThemeBackgroundChunk {
   }
 };
 
+struct NavFrameChunk {
+  std::uint32_t frame_id = 0;
+  std::uint32_t offset = 0;
+  std::uint32_t total_bytes = 0;
+  std::uint16_t width = 0;
+  std::uint16_t height = 0;
+  std::uint8_t format = 1;  // 1 = JPEG
+  std::uint8_t flags = 0;   // bit0 final, bit1 stop
+  Bytes data;
+  bool operator==(const NavFrameChunk& rhs) const noexcept {
+    return frame_id == rhs.frame_id && offset == rhs.offset &&
+           total_bytes == rhs.total_bytes && width == rhs.width &&
+           height == rhs.height && format == rhs.format &&
+           flags == rhs.flags && data == rhs.data;
+  }
+};
+
 using Message = std::variant<ConnectionStatus,
                              Heartbeat,
                              Ack,
@@ -955,6 +976,7 @@ using Message = std::variant<ConnectionStatus,
                              PhoneNotificationIconChunk,
                              CarouselAssetChunk,
                              ThemeBackgroundChunk,
+                             NavFrameChunk,
                              DeviceCommand>;
 
 using MessageResult = Result<Message>;

@@ -267,6 +267,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t noticeIconCapability;
 @property(class, nonatomic, readonly) uint32_t carouselCapability;
 @property(class, nonatomic, readonly) uint32_t themeBackgroundCapability;
+@property(class, nonatomic, readonly) uint32_t navFrameMirrorCapability;
 /// Firmware accepts the optional notification-banner hold time in DisplaySettings.
 @property(class, nonatomic, readonly) uint32_t noticeHoldCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
@@ -346,6 +347,19 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                          totalBytes:(uint32_t)totalBytes
                                                                data:(NSData *)data
                                                               error:(NSError **)error;
+
+/// 高德车道级实时画面的一段 JPEG（format=1）。flags bit0 = 最后一块，
+/// bit1 = 停止镜像（此时 totalBytes/data 传 0/空）。仅当固件声明
+/// `navFrameMirrorCapability` 时发送，且各块必须按 offset 顺序到达。
+- (nullable NSArray<NSData *> *)encodeNavFrameChunkWithFrameID:(uint32_t)frameID
+                                                        offset:(uint32_t)offset
+                                                    totalBytes:(uint32_t)totalBytes
+                                                         width:(uint16_t)width
+                                                        height:(uint16_t)height
+                                                        format:(uint8_t)format
+                                                         flags:(uint8_t)flags
+                                                          data:(NSData *)data
+                                                         error:(NSError **)error;
 
 - (nullable NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)snapshot
                                                            error:(NSError **)error;

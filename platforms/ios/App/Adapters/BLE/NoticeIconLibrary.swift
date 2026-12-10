@@ -65,7 +65,8 @@ enum NoticeIconLibrary {
         guard let base = FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first else { return nil }
-        let url = base.appendingPathComponent("MotoNoticeIcons", isDirectory: true)
+        // 目录名带 v2：旧版把图标行序翻反落了盘，换目录直接作废旧缓存。
+        let url = base.appendingPathComponent("MotoNoticeIcons2", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

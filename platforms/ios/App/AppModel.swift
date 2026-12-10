@@ -65,50 +65,6 @@ struct RoundDisplayPages: Codable, Equatable {
     private static let key = "MotoGPS.RoundDisplayPages.v1"
 }
 
-/// App 侧留存的圆屏消息记录，只覆盖本次启动，不落盘（通知内容不留在文件里）。
-/// 圆屏通知页自己保留最近几条且只能整体清空，所以删除分两个动作：本条记录
-/// 左滑删除，圆屏上的横幅加历史用「清空」按钮。
-struct PhoneNoticeItem: Identifiable, Equatable {
-    /// 事件唯一标识：unix 秒与插件自增 token 拼出来，重启后仍可安全去重。
-    let id: UInt64
-    let kind: MotoBLENotificationKind
-    let app: String
-    let title: String
-    let body: String
-    let date: Date
-
-    init(kind: MotoBLENotificationKind, token: UInt32, eventUnixS: UInt32,
-         app: String, title: String, body: String, date: Date) {
-        self.kind = kind
-        self.id = (UInt64(eventUnixS) << 32) | UInt64(token)
-        self.app = app
-        self.title = title
-        self.body = body
-        self.date = date
-    }
-
-    var kindTitle: String {
-        switch kind {
-        case MotoBLENotificationKind.message: return "消息"
-        case MotoBLENotificationKind.callRinging: return "来电"
-        case MotoBLENotificationKind.callAnswered: return "通话中"
-        case MotoBLENotificationKind.callEnded: return "通话结束"
-        default: return "通知"
-        }
-    }
-
-    var headline: String {
-        if !title.isEmpty { return title }
-        if !body.isEmpty { return body }
-        return app
-    }
-
-    var detail: String? {
-        guard !title.isEmpty, !body.isEmpty else { return nil }
-        return body
-    }
-}
-
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var navigation = MotoNavCoreBridge().snapshot
@@ -159,8 +115,25 @@ final class AppModel: ObservableObject {
     /// 消息横幅在圆屏上的停留秒数，固件收到后覆盖默认 5 秒。
     @Published private(set) var noticeHoldSeconds: Int =
         AppModel.restoredPreference("NoticeHoldSeconds", valid: 1...30, fallback: 5)
-    /// 本次启动后转发给圆屏的消息，最新在前，最多留 20 条。
-    @Published private(set) var recentNotices: [PhoneNoticeItem] = []
+    /// 高德导航投屏：越狱插件把高德状态写进共享偏好域，这里转成 BLE 帧。
+    @Published private(set) var amapMirrorEnabled: Bool =
+        UserDefaults.standard.bool(forKey: "rounddisplay.AmapNavMirror")
+    /// 投屏模式：live 推送车道级实时画面，info 只推结构化导航信息。
+    @Published private(set) var amapMirrorMode: AmapMirrorMode = AmapMirrorMode(
+        rawValue: UserDefaults.standard.string(forKey: "rounddisplay.AmapNavMode") ?? ""
+    ) ?? .info
+    /// 最近一次收到插件事件的时间，设置页用它显示「N 秒前」。
+    @Published private(set) var mirrorLastEventAt: Date?
+    private let naviMirror = NaviMirrorBridge()
+    /// 实时画面 JPEG 的回环 TCP 接收器（插件 → App）。
+    private let navFrameReceiver = NavFrameReceiver()
+    /// 投屏模式共享偏好域，插件每次抓帧前读取。
+    static let navModeDomain = "org.example.motogps.navmode"
+    static let navModePlistPath =
+        "/var/mobile/Library/Preferences/org.example.motogps.navmode.plist"
+    /// 看门狗只在投屏开关打开时跑；高德被杀时收不到结束帧，得自己补 idle。
+    private var mirrorWatchdogTimer: Timer?
+    private var mirrorLastActiveEvent = false
     /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
     /// 亮度自动切换。
     private var nightDimTimer: Timer?
@@ -347,6 +320,30 @@ final class AppModel: ObservableObject {
             self?.forward(event)
         }
         notificationBridge.start()
+
+        // 桥接器内部把回调收敛到主线程；开关关闭时事件直接丢弃。
+        naviMirror.onEvent = { [weak self] event in
+            self?.handleNaviMirrorEvent(event)
+        }
+        naviMirror.start()
+        // 车道级画面：只在开关打开且选 live 模式时转发给 BLE。
+        navFrameReceiver.onFrame = { [weak self] jpeg, width, height in
+            Task { @MainActor [weak self] in
+                guard let self, self.amapMirrorEnabled,
+                      self.amapMirrorMode == .live
+                else { return }
+                self.mirrorLastEventAt = Date()
+                self.mirrorLastActiveEvent = true
+                self.bluetooth.sendLiveNavFrame(
+                    jpeg: jpeg, width: width, height: height
+                )
+            }
+        }
+        navFrameReceiver.start()
+        syncAmapMirrorModeToPlugin()
+        if amapMirrorEnabled {
+            startMirrorWatchdog()
+        }
 
         #if DEBUG
         // Offline UI checks must not request device permissions or contact services.
@@ -1019,21 +1016,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 统一出口：先进「最近消息」列表，再经蓝牙发给圆屏。列表只存文字与时间，
-    /// 不写盘，圆屏侧的图标像素由 NoticeIconLibrary 单独缓存。
+    /// 统一出口：直接经蓝牙发给圆屏。手机端不再留存消息记录。
     private func forward(kind: MotoBLENotificationKind, token: UInt32,
                          eventUnixS: UInt32, app: String, title: String,
                          body: String, iconPNG: Data?, iconCRC: UInt32,
                          date: Date) {
-        let item = PhoneNoticeItem(kind: kind, token: token,
-                                   eventUnixS: eventUnixS, app: app,
-                                   title: title, body: body, date: date)
-        // 同一通电话的响铃/接通/挂断共用 token，列表里就地更新为一行。
-        recentNotices.removeAll { $0.id == item.id }
-        recentNotices.insert(item, at: 0)
-        if recentNotices.count > 20 {
-            recentNotices.removeLast(recentNotices.count - 20)
-        }
         bluetooth.sendPhoneNotification(
             kind: kind, token: token, eventUnixS: eventUnixS, app: app,
             title: title, body: body, iconPNG: iconPNG, iconCRC: iconCRC
@@ -1048,15 +1035,126 @@ final class AppModel: ObservableObject {
                 date: event.receivedAt)
     }
 
-    /// 左滑删除：只去掉 App 里的这条记录。圆屏不支持按条删除。
-    func deleteNotice(_ item: PhoneNoticeItem) {
-        recentNotices.removeAll { $0.id == item.id }
+    // MARK: - 高德导航投屏
+
+    /// 关闭投屏时用的空闲帧：圆屏收到后收起导航卡片，回到 App 内状态。
+    private static let mirrorInactiveState = MirrorNavigationState(
+        active: false,
+        maneuver: "unknown",
+        instruction: "",
+        road: "",
+        distanceM: 0,
+        remainM: 0,
+        remainS: 0,
+        speedKPH: 0,
+        headingDeg: 0,
+        limitKPH: 0,
+        exit: 0
+    )
+
+    func setAmapMirrorEnabled(_ enabled: Bool) {
+        guard enabled != amapMirrorEnabled else { return }
+        amapMirrorEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rounddisplay.AmapNavMirror")
+        syncAmapMirrorModeToPlugin()
+        if enabled {
+            startMirrorWatchdog()
+        } else {
+            // 关掉开关必须立刻发 idle：否则圆屏会一直停在最后一帧高德画面。
+            stopMirrorWatchdog()
+            mirrorLastEventAt = nil
+            mirrorLastActiveEvent = false
+            bluetooth.stopLiveNavFrameMirror()
+            bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
+        }
     }
 
-    /// 让圆屏立即删掉横幅并清空通知页保留的历史，同时清掉本地列表。
-    func clearDeviceNotices() {
-        bluetooth.sendNotificationClear()
-        recentNotices.removeAll()
+    /// 切换「实时画面 / 导航信息」。插件通过共享偏好域读到新值后改变推送方式。
+    func setAmapMirrorMode(_ mode: AmapMirrorMode) {
+        guard mode != amapMirrorMode else { return }
+        amapMirrorMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "rounddisplay.AmapNavMode")
+        syncAmapMirrorModeToPlugin()
+        if mode == .info {
+            // 离开实时画面：让固件立刻交还合成器，别等 3 秒超时。
+            bluetooth.stopLiveNavFrameMirror()
+        }
+    }
+
+    /// 把当前模式写进 CFPreferences 域和偏好文件，插件两种读法都能拿到。
+    private func syncAmapMirrorModeToPlugin() {
+        let payload: [String: Any] = [
+            "mode": amapMirrorMode.rawValue,
+            "enabled": amapMirrorEnabled,
+        ]
+        CFPreferencesSetValue(
+            "mode" as CFString,
+            amapMirrorMode.rawValue as CFString,
+            Self.navModeDomain as CFString,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesCurrentHost
+        )
+        CFPreferencesSetValue(
+            "enabled" as CFString,
+            (amapMirrorEnabled ? "1" : "0") as CFString,
+            Self.navModeDomain as CFString,
+            kCFPreferencesCurrentUser,
+            kCFPreferencesCurrentHost
+        )
+        CFPreferencesAppSynchronize(Self.navModeDomain as CFString)
+        if let data = try? PropertyListSerialization.data(
+            fromPropertyList: payload, format: .binary, options: 0
+        ) {
+            try? data.write(to: URL(fileURLWithPath: Self.navModePlistPath),
+                             options: .atomic)
+        }
+    }
+
+    /// 插件事件 → BLE 投屏帧。active == false 也照发，圆屏才知道要回 idle。
+    private func handleNaviMirrorEvent(_ event: NaviMirrorEvent) {
+        guard amapMirrorEnabled else { return }
+        mirrorLastEventAt = Date()
+        mirrorLastActiveEvent = event.active
+        bluetooth.sendMirrorNavigationState(
+            MirrorNavigationState(
+                active: event.active,
+                maneuver: event.maneuver,
+                instruction: event.instruction,
+                road: event.road,
+                distanceM: event.distanceM,
+                remainM: event.remainM,
+                remainS: event.remainS,
+                speedKPH: event.speedKPH,
+                headingDeg: Double(event.headingDeg),
+                limitKPH: event.limitKPH,
+                exit: event.exit
+            )
+        )
+    }
+
+    private func startMirrorWatchdog() {
+        guard mirrorWatchdogTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.checkMirrorWatchdog() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        mirrorWatchdogTimer = timer
+    }
+
+    private func stopMirrorWatchdog() {
+        mirrorWatchdogTimer?.invalidate()
+        mirrorWatchdogTimer = nil
+    }
+
+    /// 高德被系统杀掉时插件来不及发 active=false，10 秒没有新事件就补一帧
+    /// idle，避免圆屏停在过期指引上。
+    private func checkMirrorWatchdog() {
+        guard amapMirrorEnabled, mirrorLastActiveEvent, let last = mirrorLastEventAt
+        else { return }
+        guard Date().timeIntervalSince(last) > 10 else { return }
+        mirrorLastEventAt = nil
+        mirrorLastActiveEvent = false
+        bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
     }
 
     func setDisplayTheme(_ theme: Int) {
