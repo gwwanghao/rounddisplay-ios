@@ -81,6 +81,37 @@ typedef NS_ENUM(uint8_t, MotoBLENotificationKind) {
 @property(nonatomic, copy) NSString *body;
 @end
 
+/// 照片/视频轮播资产的一个分块。像素由手机端预渲染成 200x200 RGB565 帧，
+/// 视频按固定帧率抽帧后顺序拼接。
+typedef NS_ENUM(uint8_t, MotoBLECarouselKind) {
+  MotoBLECarouselKindPhoto = 0,
+  MotoBLECarouselKindVideo = 1,
+};
+
+typedef NS_ENUM(uint8_t, MotoBLECarouselTransition) {
+  MotoBLECarouselTransitionNone = 0,
+  MotoBLECarouselTransitionFade = 1,
+  MotoBLECarouselTransitionSlide = 2,
+  MotoBLECarouselTransitionZoom = 3,
+};
+
+@interface MotoBLECarouselAssetInput : NSObject
+/// 整套轮播配置的版本号，内容变化时自增。
+@property(nonatomic) uint32_t token;
+/// 0...4，最多五个槽位。
+@property(nonatomic) uint8_t slot;
+@property(nonatomic) MotoBLECarouselKind kind;
+/// 轮播切换动画，全局设置，随每个分块重复携带。
+@property(nonatomic) MotoBLECarouselTransition transition;
+/// 照片固定为 1；视频为抽出的总帧数。
+@property(nonatomic) uint16_t frameCount;
+/// 视频帧间隔毫秒；照片填 0。
+@property(nonatomic) uint16_t frameMs;
+@property(nonatomic) uint32_t offset;
+@property(nonatomic) uint32_t totalBytes;
+@property(nonatomic, copy) NSData *data;
+@end
+
 typedef NS_ENUM(uint8_t, MotoBLECameraBrand) {
   MotoBLECameraBrandUnknown = 0,
   MotoBLECameraBrandDji = 1,
@@ -233,6 +264,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t deviceClockCapability;
 @property(class, nonatomic, readonly) uint32_t speedStyleCapability;
 @property(class, nonatomic, readonly) uint32_t phoneNotificationCapability;
+@property(class, nonatomic, readonly) uint32_t noticeIconCapability;
+@property(class, nonatomic, readonly) uint32_t carouselCapability;
+@property(class, nonatomic, readonly) uint32_t themeBackgroundCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
 @property(class, nonatomic, readonly) uint32_t navigationThemeGtaCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
@@ -281,6 +315,35 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 - (nullable NSArray<NSData *> *)encodePhoneNotification:
                                       (MotoBLEPhoneNotificationInput *)notification
                                                     error:(NSError **)error;
+
+/// Encodes one chunk of a 48x48 RGB565A8 notification app icon. Only send
+/// when the firmware advertises `noticeIconCapability`; chunks must arrive in
+/// offset order and complete before the matching PhoneNotification.
+- (nullable NSArray<NSData *> *)encodeNoticeIconChunkWithToken:(uint32_t)token
+                                                        offset:(uint32_t)offset
+                                                    totalBytes:(uint32_t)totalBytes
+                                                          data:(NSData *)data
+                                                         error:(NSError **)error;
+
+/// Encodes one chunk of a carousel photo/video asset. Only send when the
+/// firmware advertises `carouselCapability`; chunks must arrive in offset
+/// order.
+- (nullable NSArray<NSData *> *)encodeCarouselAsset:
+                                     (MotoBLECarouselAssetInput *)asset
+                                                 error:(NSError **)error;
+
+/// 圆屏主题背景：每个主题（0 墨黑 / 1 雾白 / 2 GTA）可单独设置默认、纯色或
+/// 照片。Photo 模式 data 为 466x466 小端 RGB565，需按 offset 顺序分块上传；
+/// Color/Default 模式 data 为空且只需一包。仅当固件声明
+/// `themeBackgroundCapability` 时发送。
+- (nullable NSArray<NSData *> *)encodeThemeBackgroundChunkWithToken:(uint32_t)token
+                                                              theme:(uint8_t)theme
+                                                               mode:(uint8_t)mode
+                                                              color:(uint16_t)color
+                                                             offset:(uint32_t)offset
+                                                         totalBytes:(uint32_t)totalBytes
+                                                               data:(NSData *)data
+                                                              error:(NSError **)error;
 
 - (nullable NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)snapshot
                                                            error:(NSError **)error;
@@ -372,6 +435,13 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 
 - (uint32_t)routeTokenForRouteID:(NSString *)routeID;
 
+@end
+
+/// Darwin 通知的 Swift 桥接。libnotify 的 C 接口不会自动导入 Swift，
+/// 由这里注册/注销，回调统一派发到主队列。
+@interface MotoDarwinNotificationBridge : NSObject
++ (void)startWithName:(NSString *)name handler:(dispatch_block_t)handler;
++ (void)stop;
 @end
 
 NS_ASSUME_NONNULL_END

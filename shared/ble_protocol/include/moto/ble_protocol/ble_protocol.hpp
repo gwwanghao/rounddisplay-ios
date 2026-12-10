@@ -128,6 +128,9 @@ enum class MessageType : std::uint8_t {
   BootImage = 0x19,
   ZoneState = 0x1A,
   PhoneNotification = 0x1B,
+  PhoneNotificationIcon = 0x1C,
+  CarouselAsset = 0x1D,
+  ThemeBackground = 0x1E,
   DeviceCommand = 0x20,
 };
 
@@ -307,6 +310,12 @@ enum Capability : std::uint32_t {
   CapabilityNotificationPage = 1U << 23U,
   // GTA black-purple navigation theme (nav_style 20).
   CapabilityNavigationThemeGta = 1U << 24U,
+  // Notification banner application icon (PhoneNotificationIcon 0x1C).
+  CapabilityNoticeIcon = 1U << 25U,
+  // Photo/video carousel page (page id 6) and CarouselAsset transfers.
+  CapabilityCarousel = 1U << 26U,
+  // Per-theme custom background (color or photo) via ThemeBackground 0x1E.
+  CapabilityThemeBackground = 1U << 27U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -825,6 +834,100 @@ struct PhoneNotification {
   }
 };
 
+// Notification banner application icon, sent before the matching
+// PhoneNotification. Pixels are a 48x48 RGB565 (little endian) plane
+// immediately followed by a 48x48 alpha plane (RGB565A8), so rounded-corner
+// transparency survives the trip.
+constexpr std::uint32_t kNoticeIconSide = 48;
+constexpr std::uint32_t kNoticeIconBytes =
+    kNoticeIconSide * kNoticeIconSide * 3U;
+
+struct PhoneNotificationIconChunk {
+  std::uint32_t token = 0;
+  std::uint32_t offset = 0;
+  std::uint32_t total_bytes = 0;
+  Bytes data;
+  bool operator==(const PhoneNotificationIconChunk& rhs) const noexcept {
+    return token == rhs.token && offset == rhs.offset &&
+           total_bytes == rhs.total_bytes && data == rhs.data;
+  }
+};
+
+// Photo/video carousel asset for the round display's carousel page. Photos
+// are single-frame assets; the phone pre-renders videos into fixed-interval
+// RGB565 frames so the device only streams pixels. Every frame is exactly
+// kCarouselSide*kCarouselSide*2 bytes, concatenated back to back.
+constexpr std::uint32_t kCarouselSlotCount = 5;
+constexpr std::uint32_t kCarouselSide = 200;
+constexpr std::uint32_t kCarouselFrameBytes =
+    kCarouselSide * kCarouselSide * 2U;
+// 5 s at 5 fps rounds up to 25 frames; keep one spare frame of headroom.
+constexpr std::uint32_t kCarouselMaxFrames = 26;
+constexpr std::uint32_t kCarouselMaxBytes =
+    kCarouselFrameBytes * kCarouselMaxFrames;
+
+enum class CarouselKind : std::uint8_t {
+  Photo = 0,
+  Video = 1,
+};
+
+// Slide-transition effect between carousel items, chosen in the phone app.
+enum class CarouselTransition : std::uint8_t {
+  None = 0,
+  Fade = 1,
+  Slide = 2,
+  Zoom = 3,
+};
+
+struct CarouselAssetChunk {
+  std::uint32_t token = 0;      // bumps on every carousel config change
+  std::uint8_t slot = 0;        // 0..kCarouselSlotCount-1
+  CarouselKind kind = CarouselKind::Photo;
+  CarouselTransition transition = CarouselTransition::Fade;
+  std::uint16_t frame_count = 1;  // photos always carry exactly one frame
+  std::uint16_t frame_ms = 0;     // video frame interval; 0 for photos
+  std::uint32_t offset = 0;
+  std::uint32_t total_bytes = 0;
+  Bytes data;
+  bool operator==(const CarouselAssetChunk& rhs) const noexcept {
+    return token == rhs.token && slot == rhs.slot && kind == rhs.kind &&
+           transition == rhs.transition &&
+           frame_count == rhs.frame_count && frame_ms == rhs.frame_ms &&
+           offset == rhs.offset && total_bytes == rhs.total_bytes &&
+           data == rhs.data;
+  }
+};
+
+// Per-theme round-display background override chosen in the phone app.
+// theme: 0 = 经典-墨黑, 1 = 雾白-冰蓝, 2 = GTA 黑紫.
+// Default restores the built-in palette, Color carries an RGB565 fill, Photo
+// streams a 466x466 RGB565 image (row-major, little endian) in chunks.
+constexpr std::uint32_t kThemeBackgroundThemeCount = 3;
+constexpr std::uint32_t kThemeBackgroundSide = 466;
+constexpr std::uint32_t kThemeBackgroundBytes =
+    kThemeBackgroundSide * kThemeBackgroundSide * 2U;
+
+enum class ThemeBackgroundMode : std::uint8_t {
+  Default = 0,
+  Color = 1,
+  Photo = 2,
+};
+
+struct ThemeBackgroundChunk {
+  std::uint32_t token = 0;
+  std::uint8_t theme = 0;
+  ThemeBackgroundMode mode = ThemeBackgroundMode::Default;
+  std::uint16_t color = 0;      // RGB565 (little endian), Color mode only
+  std::uint32_t offset = 0;
+  std::uint32_t total_bytes = 0;  // Photo mode: kThemeBackgroundBytes
+  Bytes data;
+  bool operator==(const ThemeBackgroundChunk& rhs) const noexcept {
+    return token == rhs.token && theme == rhs.theme && mode == rhs.mode &&
+           color == rhs.color && offset == rhs.offset &&
+           total_bytes == rhs.total_bytes && data == rhs.data;
+  }
+};
+
 using Message = std::variant<ConnectionStatus,
                              Heartbeat,
                              Ack,
@@ -840,6 +943,9 @@ using Message = std::variant<ConnectionStatus,
                              BootImageChunk,
                              ZoneState,
                              PhoneNotification,
+                             PhoneNotificationIconChunk,
+                             CarouselAssetChunk,
+                             ThemeBackgroundChunk,
                              DeviceCommand>;
 
 using MessageResult = Result<Message>;

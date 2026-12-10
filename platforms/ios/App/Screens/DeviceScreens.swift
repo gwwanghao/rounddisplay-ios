@@ -143,8 +143,8 @@ struct DeviceDetailView: View {
 /// Order and visibility of the roundDisplay's pages.
 struct DisplayPagesView: View {
     @ObservedObject var model: AppModel
-    /// 默认展开编辑态：右侧拖动把手直接可见，无需先点「编辑」。
-    @State private var editMode: EditMode = .active
+    /// 默认非编辑态，行内入口可直接点击；点右上角「编辑」再拖动排序。
+    @State private var editMode: EditMode = .inactive
 
     var body: some View {
         List {
@@ -279,10 +279,14 @@ struct DisplayPagesView: View {
                         .font(.subheadline)
                         .foregroundStyle(Moto.inkSecondary)
                 }
-                ForEach(model.displayPages.order) { page in
+                ForEach(model.displayPages.order.filter { !RoundDisplayPages.retiredPages.contains($0) }) { page in
                     Toggle(isOn: visibleBinding(page)) {
                         HStack(spacing: 14) {
-                            HomeRowIcon(asset: page.assetName)
+                            if page.assetName.isEmpty {
+                                MotoRowIcon(systemImage: page.systemImageName)
+                            } else {
+                                HomeRowIcon(asset: page.assetName)
+                            }
                             Text(page.title).foregroundStyle(Moto.ink)
                         }
                     }
@@ -293,7 +297,7 @@ struct DisplayPagesView: View {
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。上下拖动右侧把手即可调整顺序，排序会同步到圆屏。")
+                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」后可上下拖动调整顺序，排序会同步到圆屏。")
             }
 
             Section {
@@ -346,7 +350,16 @@ extension RoundDisplayPage {
         switch self {
         case .speed: return "HomeIconSpeed"
         case .music: return "HomeIconMusic"
-        case .notifications: return "HomeIconNotify"
+        case .carousel: return ""
+        }
+    }
+
+    /// 没有对应位图资源时改用的 SF Symbol（照片轮播）。
+    var systemImageName: String {
+        switch self {
+        case .speed: return "speedometer"
+        case .music: return "music.note"
+        case .carousel: return "photo.stack"
         }
     }
 }
@@ -384,9 +397,11 @@ func settingsLabel(_ title: String, systemImage: String, value: String? = nil) -
 
 /// A miniature of the round-face theme: the real `RoundFaceCanvas` rendering
 /// of design screen S2 (right turn 300 m), scaled down, so the phone previews
-/// exactly what the round face draws.
-private struct ClassicFacePreview: View {
+/// exactly what the round face draws. 首页主题选择卡也复用这张预览。
+struct ClassicFacePreview: View {
     let theme: FaceTheme
+    /// 缩略边长；主题选择卡里用 76pt 小图，其他位置保持 100pt。
+    var side: CGFloat = 100
 
     private var face: RoundFace {
         var ride = RoundFace.Ride(
@@ -414,8 +429,8 @@ private struct ClassicFacePreview: View {
     var body: some View {
         RoundFaceCanvas(face: face)
             .frame(width: 466, height: 466)
-            .scaleEffect(100.0 / 466.0)
-            .frame(width: 100, height: 100)
+            .scaleEffect(side / 466.0)
+            .frame(width: side, height: side)
             .clipShape(Circle())
             .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
             .accessibilityHidden(true)

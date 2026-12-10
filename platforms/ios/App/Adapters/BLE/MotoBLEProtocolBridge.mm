@@ -5,6 +5,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <notify.h>
 
 #include "moto/ble_protocol/ble_protocol.hpp"
 
@@ -167,6 +168,49 @@ moto::ble::PhoneNotification PhoneNotificationFromInput(
   notification.body =
       TruncateUTF8(input.body, moto::ble::kMaxNotificationBodyBytes);
   return notification;
+}
+
+moto::ble::PhoneNotificationIconChunk NoticeIconFromParts(
+    uint32_t token, uint32_t offset, uint32_t totalBytes, NSData *data) {
+  moto::ble::PhoneNotificationIconChunk chunk;
+  chunk.token = token;
+  chunk.offset = offset;
+  chunk.total_bytes = totalBytes;
+  const auto *bytes = static_cast<const uint8_t *>(data.bytes);
+  chunk.data.assign(bytes, bytes + data.length);
+  return chunk;
+}
+
+moto::ble::CarouselAssetChunk CarouselFromParts(
+    MotoBLECarouselAssetInput *input) {
+  moto::ble::CarouselAssetChunk chunk;
+  chunk.token = input.token;
+  chunk.slot = input.slot;
+  chunk.kind = static_cast<moto::ble::CarouselKind>(input.kind);
+  chunk.transition =
+      static_cast<moto::ble::CarouselTransition>(input.transition);
+  chunk.frame_count = input.frameCount;
+  chunk.frame_ms = input.frameMs;
+  chunk.offset = input.offset;
+  chunk.total_bytes = input.totalBytes;
+  const auto *bytes = static_cast<const uint8_t *>(input.data.bytes);
+  chunk.data.assign(bytes, bytes + input.data.length);
+  return chunk;
+}
+
+moto::ble::ThemeBackgroundChunk ThemeBackgroundFromParts(
+    uint32_t token, uint8_t theme, uint8_t mode, uint16_t color,
+    uint32_t offset, uint32_t totalBytes, NSData *data) {
+  moto::ble::ThemeBackgroundChunk chunk;
+  chunk.token = token;
+  chunk.theme = theme;
+  chunk.mode = static_cast<moto::ble::ThemeBackgroundMode>(mode);
+  chunk.color = color;
+  chunk.offset = offset;
+  chunk.total_bytes = totalBytes;
+  const auto *bytes = static_cast<const uint8_t *>(data.bytes);
+  chunk.data.assign(bytes, bytes + data.length);
+  return chunk;
 }
 
 moto::ble::AheadGuidance AheadGuidanceFromInput(
@@ -361,6 +405,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @implementation MotoBLEPhoneNotificationInput
 @end
 
+@implementation MotoBLECarouselAssetInput
+@end
+
 @implementation MotoBLEMediaStateInput
 
 - (instancetype)init {
@@ -551,6 +598,18 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityPhoneNotification;
 }
 
++ (uint32_t)noticeIconCapability {
+  return moto::ble::CapabilityNoticeIcon;
+}
+
++ (uint32_t)carouselCapability {
+  return moto::ble::CapabilityCarousel;
+}
+
++ (uint32_t)themeBackgroundCapability {
+  return moto::ble::CapabilityThemeBackground;
+}
+
 + (uint32_t)notificationPageCapability {
   return moto::ble::CapabilityNotificationPage;
 }
@@ -681,6 +740,41 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return EncodeMessage(storage,
                        moto::ble::Message{PhoneNotificationFromInput(input)}, 0,
                        error);
+}
+
+- (NSArray<NSData *> *)encodeNoticeIconChunkWithToken:(uint32_t)token
+                                               offset:(uint32_t)offset
+                                           totalBytes:(uint32_t)totalBytes
+                                                 data:(NSData *)data
+                                                error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(
+      storage,
+      moto::ble::Message{NoticeIconFromParts(token, offset, totalBytes, data)},
+      0, error);
+}
+
+- (NSArray<NSData *> *)encodeCarouselAsset:(MotoBLECarouselAssetInput *)input
+                                     error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(storage,
+                       moto::ble::Message{CarouselFromParts(input)}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeThemeBackgroundChunkWithToken:(uint32_t)token
+                                                     theme:(uint8_t)theme
+                                                      mode:(uint8_t)mode
+                                                     color:(uint16_t)color
+                                                    offset:(uint32_t)offset
+                                                totalBytes:(uint32_t)totalBytes
+                                                      data:(NSData *)data
+                                                     error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(
+      storage,
+      moto::ble::Message{ThemeBackgroundFromParts(token, theme, mode, color,
+                                                  offset, totalBytes, data)},
+      0, error);
 }
 
 - (NSArray<NSData *> *)encodeRouteGeometryFromSnapshot:(MotoNavCoreSnapshot *)input
@@ -975,6 +1069,28 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 - (uint32_t)routeTokenForRouteID:(NSString *)routeID {
   const char *bytes = routeID.UTF8String ?: "";
   return moto::ble::route_token(std::string_view(bytes));
+}
+
+@end
+
+@implementation MotoDarwinNotificationBridge
+
+static int gMotoDarwinToken = 0;
+
++ (void)startWithName:(NSString *)name handler:(dispatch_block_t)handler {
+  [self stop];
+  notify_register_dispatch(name.UTF8String, &gMotoDarwinToken,
+                           dispatch_get_main_queue(), ^(int token) {
+    (void)token;
+    handler();
+  });
+}
+
++ (void)stop {
+  if (gMotoDarwinToken != 0) {
+    notify_cancel(gMotoDarwinToken);
+    gMotoDarwinToken = 0;
+  }
 }
 
 @end

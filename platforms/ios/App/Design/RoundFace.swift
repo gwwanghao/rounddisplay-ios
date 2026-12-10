@@ -655,18 +655,18 @@ struct RoundFaceCanvas: View {
         .clipShape(Circle())
     }
 
-    /// 墨黑 pure black; 雾白 radial #F7F9F8 → #E9EDEC cx 50% cy 42% r 70%.
+    /// 墨黑 pure black; 雾白 paper-texture image (MistPaper), same as the
+    /// device's baked mist background.
     @ViewBuilder
     private var backgroundGradient: some View {
         if theme == .ink {
             Color.black
         } else {
-            RadialGradient(
-                colors: [P.bg0, P.bg1],
-                center: P.bgCenter,
-                startRadius: 0,
-                endRadius: P.bgRadius * RoundFace.canvas
-            )
+            Image("MistPaper")
+                .resizable()
+                .interpolation(.medium)
+                .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+                .clipped()
         }
     }
 

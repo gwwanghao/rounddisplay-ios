@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UIKit
 
 /// The former settings sheet, now embedded on the home screen as cards.
 /// Reboot lives in the home top bar;「我的圆屏」is reached from the status pill.
@@ -34,23 +36,55 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    Picker("圆屏主题", selection: Binding(
-                        get: { model.displayTheme },
-                        set: { model.setDisplayTheme($0) }
-                    )) {
-                        Text("经典-墨黑").tag(0)
-                        Text("雾白-冰蓝").tag(16)
-                        if model.displaySupportsGtaTheme {
-                            Text("GTA 黑紫").tag(20)
+                    // 选项卡式选择：每个主题一张实时渲染的圆屏预览图。
+                    HStack(spacing: 12) {
+                        ThemeOptionCard(
+                            title: "经典-墨黑",
+                            isSelected: model.displayTheme == 0
+                        ) {
+                            ClassicFacePreview(theme: .ink, side: 76)
                         }
+                        .onTapGesture { model.setDisplayTheme(0) }
+                        .accessibilityIdentifier("home-theme-ink")
+                        ThemeOptionCard(
+                            title: "雾白-冰蓝",
+                            isSelected: model.displayTheme == 16
+                        ) {
+                            ClassicFacePreview(theme: .mist, side: 76)
+                        }
+                        .onTapGesture { model.setDisplayTheme(16) }
+                        .accessibilityIdentifier("home-theme-mist")
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("home-theme-picker")
-                    Text("墨黑：纯黑底 + 白色路线；雾白：冰蓝路线 + 雾白插画地图；GTA 黑紫：雷达黑紫地图 + 紫色路线。")
+                    Text("墨黑：纯黑底 + 白色路线；雾白：冰蓝路线 + 雾白插画地图。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 6)
+                    Divider()
+                    NavigationLink {
+                        ThemeBackgroundSettingsView(model: model)
+                    } label: {
+                        HStack(spacing: 14) {
+                            MotoRowIcon(systemImage: "photo.on.rectangle.angled")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("主题背景")
+                                    .foregroundStyle(Moto.ink)
+                                Text("每个主题单独设置纯色或照片")
+                                    .font(.caption)
+                                    .foregroundStyle(Moto.inkSecondary)
+                            }
+                            Spacer(minLength: 8)
+                            Text(model.themeBackgroundsSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(Moto.inkSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(Moto.inkTertiary)
+                        }
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("theme-background-settings")
                 }
                 .padding(16)
                 .motoCard()
@@ -218,3 +252,307 @@ struct MotoAppGlyph: View {
         .accessibilityHidden(true)
     }
 }
+
+/// 主题选择卡：圆屏实时预览 + 名称，选中态描边高亮。
+struct ThemeOptionCard<Preview: View>: View {
+    let title: String
+    let isSelected: Bool
+    @ViewBuilder let preview: Preview
+
+    var body: some View {
+        VStack(spacing: 8) {
+            preview
+                .frame(width: 76, height: 76)
+            Text(title)
+                .font(.caption2.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Moto.ink : Moto.inkSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isSelected ? Moto.raised : Color.clear)
+        )
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Moto.ink, lineWidth: 1.5)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+// MARK: - 圆屏主题背景
+
+/// 每个圆屏主题独立选择：默认 / 纯色 / 照片（二选一）。
+enum ThemeBackgroundMode: Int, CaseIterable, Identifiable, Hashable {
+    case system = 0
+    case color = 1
+    case photo = 2
+
+    var id: Int { rawValue }
+    var title: String {
+        switch self {
+        case .system: return "默认"
+        case .color: return "纯色"
+        case .photo: return "照片"
+        }
+    }
+}
+
+struct ThemeBackgroundOption: Equatable {
+    var mode: ThemeBackgroundMode = .system
+    var colorHex: Int = 0x101418
+}
+
+/// 主题背景配置的本地存储。照片保存为 466×466 小端 RGB565，与固件协议一致。
+enum ThemeBackgroundStore {
+    static let side = 466
+    static let photoBytes = side * side * 2
+    /// 固件主题索引：0 墨黑，1 雾白（2 为已下线的 GTA）。
+    static let themes = [0, 1]
+
+    static func title(for theme: Int) -> String {
+        theme == 1 ? "雾白-冰蓝" : "经典-墨黑"
+    }
+
+    static func defaultColor(for theme: Int) -> Int {
+        theme == 1 ? 0xF2F4F3 : 0x050607
+    }
+
+    private static var root: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
+                                                  in: .userDomainMask).first else {
+            return nil
+        }
+        let url = base.appendingPathComponent("ThemeBackgrounds", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private static func rgbURL(_ theme: Int) -> URL? {
+        root?.appendingPathComponent("theme\(theme).rgb565")
+    }
+
+    private static func previewURL(_ theme: Int) -> URL? {
+        root?.appendingPathComponent("theme\(theme)-preview.jpg")
+    }
+
+    private static func key(_ theme: Int) -> String { "rounddisplay.ThemeBackground\(theme)" }
+
+    static func loadOptions() -> [Int: ThemeBackgroundOption] {
+        var result: [Int: ThemeBackgroundOption] = [:]
+        for theme in themes {
+            let raw = UserDefaults.standard.dictionary(forKey: key(theme))
+            let mode = ThemeBackgroundMode(rawValue: raw?["mode"] as? Int ?? 0) ?? .system
+            let color = raw?["color"] as? Int ?? defaultColor(for: theme)
+            result[theme] = ThemeBackgroundOption(mode: mode, colorHex: color)
+        }
+        return result
+    }
+
+    static func loadPreviews() -> [Int: UIImage] {
+        var result: [Int: UIImage] = [:]
+        for theme in themes {
+            if let preview = preview(theme) { result[theme] = preview }
+        }
+        return result
+    }
+
+    static func saveOption(_ option: ThemeBackgroundOption, theme: Int) {
+        UserDefaults.standard.set(
+            ["mode": option.mode.rawValue, "color": option.colorHex],
+            forKey: key(theme)
+        )
+    }
+
+    static func photo(_ theme: Int) -> Data? {
+        guard let url = rgbURL(theme) else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    static func preview(_ theme: Int) -> UIImage? {
+        guard let url = previewURL(theme) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    static func savePhoto(_ data: Data, preview: UIImage, theme: Int) {
+        guard data.count == photoBytes else { return }
+        if let url = rgbURL(theme) {
+            try? data.write(to: url, options: .atomic)
+        }
+        if let jpeg = preview.jpegData(compressionQuality: 0.9),
+           let url = previewURL(theme) {
+            try? jpeg.write(to: url, options: .atomic)
+        }
+    }
+
+    static func clearPhoto(theme: Int) {
+        if let url = rgbURL(theme) { try? FileManager.default.removeItem(at: url) }
+        if let url = previewURL(theme) { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// 等比填满并居中裁成 466×466，再转小端 RGB565。
+    static func rgb565(from image: UIImage) -> Data? {
+        guard let cgImage = image.cgImage else { return nil }
+        let dimension = side
+        var rgba = [UInt8](repeating: 0, count: dimension * dimension * 4)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              rgba.withUnsafeMutableBytes({
+                  guard let base = $0.baseAddress else { return false }
+                  let context = CGContext(data: base,
+                                          width: dimension,
+                                          height: dimension,
+                                          bitsPerComponent: 8,
+                                          bytesPerRow: dimension * 4,
+                                          space: colorSpace,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                  guard let context else { return false }
+                  context.interpolationQuality = .medium
+                  let scale = max(CGFloat(dimension) / CGFloat(cgImage.width),
+                                  CGFloat(dimension) / CGFloat(cgImage.height))
+                  let width = CGFloat(cgImage.width) * scale
+                  let height = CGFloat(cgImage.height) * scale
+                  context.draw(cgImage, in: CGRect(x: (CGFloat(dimension) - width) / 2,
+                                                   y: (CGFloat(dimension) - height) / 2,
+                                                   width: width, height: height))
+                  return true
+              }) else { return nil }
+        var data = Data(count: dimension * dimension * 2)
+        data.withUnsafeMutableBytes { output in
+            guard let destination = output.bindMemory(to: UInt16.self).baseAddress else { return }
+            for index in 0 ..< (dimension * dimension) {
+                let r = UInt16(rgba[index * 4]) >> 3
+                let g = UInt16(rgba[index * 4 + 1]) >> 2
+                let b = UInt16(rgba[index * 4 + 2]) >> 3
+                destination[index] = (r << 11) | (g << 5) | b
+            }
+        }
+        return data
+    }
+}
+
+/// 主题背景设置：每个主题三选一（默认 / 纯色调色盘 / 照片）。
+struct ThemeBackgroundSettingsView: View {
+    @ObservedObject var model: AppModel
+    @State private var isPhotoPickerPresented = false
+    @State private var pendingTheme = 0
+    @State private var photoItem: PhotosPickerItem?
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(ThemeBackgroundStore.themes, id: \.self) { theme in
+                    themeContent(theme)
+                }
+            } header: {
+                Text("按主题设置")
+            } footer: {
+                Text("二选一：纯色调色盘或一张照片。设置后下发到该主题的导航背景、演示导航背景、等待连接背景和车速背景；照片会等比裁成 466 × 466。")
+            }
+
+            Section {
+                Button {
+                    model.syncThemeBackgrounds(force: true)
+                } label: {
+                    HStack {
+                        Text("同步到圆屏")
+                        Spacer()
+                        if model.isSyncingThemeBackground { ProgressView() }
+                    }
+                }
+                .disabled(!model.deviceReady || !model.device.supportsThemeBackground ||
+                          model.isSyncingThemeBackground)
+                if let error = model.themeBackgroundSyncError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(Moto.critical)
+                }
+            } footer: {
+                if !model.deviceReady {
+                    Text("连接圆屏后会自动同步，也可以在这里手动重推。")
+                } else if !model.device.supportsThemeBackground {
+                    Text("当前固件不支持自定义主题背景，请先更新固件。")
+                } else {
+                    Text("每个主题的照片约 434 KB，上传时会与导航数据分时传输。")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("主题背景")
+        .navigationBarTitleDisplayMode(.inline)
+        .photosPicker(isPresented: $isPhotoPickerPresented,
+                      selection: $photoItem,
+                      matching: .images)
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            let theme = pendingTheme
+            photoItem = nil
+            Task {
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      let image = UIImage(data: data) else { return }
+                model.setThemeBackgroundPhoto(theme: theme, image: image)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func themeContent(_ theme: Int) -> some View {
+        let option = model.themeBackgroundOptions[theme]
+            ?? ThemeBackgroundOption(mode: .system,
+                                     colorHex: ThemeBackgroundStore.defaultColor(for: theme))
+        VStack(alignment: .leading, spacing: 12) {
+            Text(ThemeBackgroundStore.title(for: theme))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Moto.ink)
+            Picker("背景", selection: modeBinding(theme)) {
+                ForEach(ThemeBackgroundMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            if option.mode == .color {
+                ColorPicker("背景颜色", selection: Binding(
+                    get: { Color(hexRGB: option.colorHex) },
+                    set: { model.setThemeBackgroundColor(theme: theme, hex: $0.rgbHex ?? 0x101418) }
+                ), supportsOpacity: false)
+            } else if option.mode == .photo {
+                HStack(spacing: 12) {
+                    if let preview = model.themeBackgroundPreviews[theme] {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    } else {
+                        Image(systemName: "photo")
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(Moto.inkSecondary)
+                            .frame(width: 64, height: 64)
+                    }
+                    Button("选择照片") {
+                        pendingTheme = theme
+                        isPhotoPickerPresented = true
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func modeBinding(_ theme: Int) -> Binding<ThemeBackgroundMode> {
+        Binding(
+            get: { model.themeBackgroundOptions[theme]?.mode ?? .system },
+            set: { model.setThemeBackgroundMode(theme: theme, mode: $0) }
+        )
+    }
+}
+

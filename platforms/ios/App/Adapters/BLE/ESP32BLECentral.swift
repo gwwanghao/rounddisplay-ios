@@ -1,6 +1,7 @@
 @preconcurrency import CoreBluetooth
 import Foundation
 import MotoNavigationCore
+import UIKit
 
 enum BLEBootImageError: LocalizedError {
     static let expectedBytes = 466 * 466 * 2
@@ -43,6 +44,36 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsActionCamera = false
     var supportsNotificationPage = false
     var supportsGtaTheme = false
+    var supportsCarousel = false
+    var supportsThemeBackground = false
+}
+
+enum BLECarouselError: LocalizedError {
+    case unsupported
+    case cancelled
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return "圆屏固件不支持照片轮播，请先更新固件。"
+        case .cancelled: return "已取消上传。"
+        case .failed(let message): return message
+        }
+    }
+}
+
+enum BLEThemeBackgroundError: LocalizedError {
+    case unsupported
+    case cancelled
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return "圆屏固件不支持自定义主题背景，请先更新固件。"
+        case .cancelled: return "已取消上传。"
+        case .failed(let message): return message
+        }
+    }
 }
 
 /// Junction overlay as reported by the phone's navigation data source.
@@ -248,10 +279,11 @@ final class ESP32BLECentral: NSObject {
 
     private static let restorationID = "org.example.motogps.central"
     private static let knownPeripheralKey = "MotoGPS.KnownPeripheralIdentifier"
-    /// Keep the radio feed at the frozen v1 protocol ceiling of 5 Hz. The
-    /// terminal interpolates heading/position locally at 40 Hz, so animation
-    /// remains smooth without forcing a full LVGL redraw ten times per second.
-    private static let navigationTransmitIntervalMs: UInt64 = 200
+    /// The terminal only learns that the rider rotated the phone from these
+    /// snapshots, so the merge window is the follow latency: 5 Hz needed four
+    /// or five samples to absorb a turn even though the terminal interpolates
+    /// heading/position locally at 40 Hz.
+    private static let navigationTransmitIntervalMs: UInt64 = 100
     /// CoreBluetooth's `canSendWriteWithoutResponse` only reflects the
     /// phone-side buffer, not how quickly the terminal application drains its
     /// RX queue. Pace application frames instead of bursting every fragment in
@@ -273,6 +305,8 @@ final class ESP32BLECentral: NSObject {
     private var displaySettingsPending = true
     private var displayRebootPending = false
     private var bootUploadTask: Task<Void, Never>?
+    private var carouselUploadTask: Task<Void, Never>?
+    private var themeBackgroundUploadTask: Task<Void, Never>?
 
     func updateDisplaySettings(
         brightness: UInt8,
@@ -349,6 +383,182 @@ final class ESP32BLECentral: NSObject {
             self.bootUploadTask = nil
             completion(.success(()))
         }
+    }
+
+    /// Uploads one carousel slot (photo frames or pre-rendered video frames).
+    /// `data` is frame_count * 200 * 200 * 2 bytes of little-endian RGB565.
+    /// Same backpressure scheme as uploadBootImage so navigation keeps flowing.
+    func uploadCarouselAsset(
+        slot: Int,
+        kind: MotoBLECarouselKind,
+        transition: MotoBLECarouselTransition,
+        frameCount: Int,
+        frameMs: UInt16,
+        data: Data,
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        carouselUploadTask?.cancel()
+        guard protocolReady, snapshot.supportsCarousel, let codec else {
+            completion(.failure(BLECarouselError.unsupported))
+            return
+        }
+        guard slot >= 0, slot < 5,
+              frameCount >= 1, frameCount <= 26,
+              data.count == frameCount * 200 * 200 * 2 else {
+            completion(.failure(BLECarouselError.failed("轮播素材数据不完整，请重新生成。")))
+            return
+        }
+        let total = UInt32(data.count)
+        carouselUploadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var offset = 0
+            let chunkSize = 2_048
+            while offset < data.count {
+                if Task.isCancelled {
+                    completion(.failure(BLECarouselError.cancelled))
+                    return
+                }
+                if self.outboundFrames.count > 48 {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    continue
+                }
+                let end = min(offset + chunkSize, data.count)
+                let input = MotoBLECarouselAssetInput()
+                input.token = Self.carouselToken
+                input.slot = UInt8(slot)
+                input.kind = kind
+                input.transition = transition
+                input.frameCount = UInt16(frameCount)
+                input.frameMs = frameMs
+                input.offset = UInt32(offset)
+                input.totalBytes = total
+                input.data = data.subdata(in: offset ..< end)
+                do {
+                    let frames = try codec.encodeCarouselAsset(input)
+                    _ = try self.send(frames)
+                    offset = end
+                    progress(Double(offset) / Double(data.count))
+                } catch {
+                    completion(.failure(error))
+                    return
+                }
+            }
+            self.carouselUploadTask = nil
+            completion(.success(()))
+        }
+    }
+
+    /// Carousel config revision; bumping it invalidates firmware-side partial
+    /// uploads from a previous session.
+    nonisolated static var carouselToken: UInt32 {
+        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.CarouselToken")
+        return UInt32(max(counter, 1))
+    }
+
+    nonisolated static func bumpCarouselToken() {
+        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.CarouselToken")
+        UserDefaults.standard.set(max(counter, 1) + 1, forKey: "rounddisplay.CarouselToken")
+    }
+
+    /// 圆屏主题背景：默认/纯色只有一包，照片按 466x466 小端 RGB565 分块上传。
+    /// `mode` 与固件一致：0 默认、1 纯色、2 照片。
+    func uploadThemeBackground(
+        theme: Int,
+        mode: UInt8,
+        color: UInt16,
+        image: Data?,
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        themeBackgroundUploadTask?.cancel()
+        guard protocolReady, snapshot.supportsThemeBackground, let codec else {
+            completion(.failure(BLEThemeBackgroundError.unsupported))
+            return
+        }
+        let photoBytes = 466 * 466 * 2
+        let data: Data
+        if mode == 2 {
+            guard let image, image.count == photoBytes else {
+                completion(.failure(BLEThemeBackgroundError.failed("背景照片数据不完整，请重新选择。")))
+                return
+            }
+            data = image
+        } else {
+            guard mode == 0 || mode == 1 else {
+                completion(.failure(BLEThemeBackgroundError.failed("未知的背景模式。")))
+                return
+            }
+            guard image == nil else {
+                completion(.failure(BLEThemeBackgroundError.failed("背景模式与数据不匹配。")))
+                return
+            }
+            data = Data()
+        }
+        let token = Self.bumpThemeBackgroundToken()
+        let total = UInt32(data.count)
+        themeBackgroundUploadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if data.isEmpty {
+                do {
+                    let frames = try codec.encodeThemeBackgroundChunk(
+                        withToken: token,
+                        theme: UInt8(theme),
+                        mode: mode,
+                        color: color,
+                        offset: 0,
+                        totalBytes: 0,
+                        data: Data()
+                    )
+                    _ = try self.send(frames)
+                    self.themeBackgroundUploadTask = nil
+                    completion(.success(()))
+                } catch {
+                    completion(.failure(error))
+                }
+                return
+            }
+            var offset = 0
+            let chunkSize = 2_048
+            while offset < data.count {
+                if Task.isCancelled {
+                    completion(.failure(BLEThemeBackgroundError.cancelled))
+                    return
+                }
+                if self.outboundFrames.count > 48 {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    continue
+                }
+                let end = min(offset + chunkSize, data.count)
+                do {
+                    let frames = try codec.encodeThemeBackgroundChunk(
+                        withToken: token,
+                        theme: UInt8(theme),
+                        mode: mode,
+                        color: color,
+                        offset: UInt32(offset),
+                        totalBytes: total,
+                        data: data.subdata(in: offset ..< end)
+                    )
+                    _ = try self.send(frames)
+                    offset = end
+                    progress(Double(offset) / Double(data.count))
+                } catch {
+                    completion(.failure(error))
+                    return
+                }
+            }
+            self.themeBackgroundUploadTask = nil
+            completion(.success(()))
+        }
+    }
+
+    /// 背景上传批次标识；每次上传自增，让固件丢弃上一次未收齐的分块。
+    nonisolated static func bumpThemeBackgroundToken() -> UInt32 {
+        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.ThemeBackgroundToken")
+        let next = max(counter, 0) + 1
+        UserDefaults.standard.set(next, forKey: "rounddisplay.ThemeBackgroundToken")
+        return UInt32(next)
     }
 
     /// Reboots the round display. The panel goes dark for a moment, then the
@@ -614,16 +824,100 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    /// 通知应用图标缓存：应用名 -> (crc, RGB565A8 像素)。
+    private var noticeIconCache: [String: (crc: UInt32, pixels: Data)] = [:]
+
+    /// 把插件发来的图标 PNG 缩放成 48x48 RGB565+A8（布局与固件
+    /// LV_COLOR_FORMAT_RGB565A8 一致：先 RGB 平面再 alpha 平面）。
+    static func noticeIconPixels(from png: Data) -> Data? {
+        let side = 48
+        guard let image = UIImage(data: png), let cg = image.cgImage else {
+            return nil
+        }
+        var rgba = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &rgba,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .medium
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var pixels = Data(capacity: side * side * 3)
+        var alpha = [UInt8](repeating: 0, count: side * side)
+        // CGContext 原点在左下，逐行翻转成 LVGL 的左上原点。
+        for y in 0..<side {
+            let sourceY = side - 1 - y
+            for x in 0..<side {
+                let base = (sourceY * side + x) * 4
+                alpha[y * side + x] = rgba[base + 3]
+                let value = UInt16(rgba[base] >> 3) << 11
+                    | UInt16(rgba[base + 1] >> 2) << 5
+                    | UInt16(rgba[base + 2] >> 3)
+                pixels.append(UInt8(value & 0xFF))
+                pixels.append(UInt8(value >> 8))
+            }
+        }
+        pixels.append(contentsOf: alpha)
+        return pixels
+    }
+
+    /// CRC32 (IEEE) 用于与插件侧的 icon_crc 比对。
+    static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1
+            }
+        }
+        return ~crc
+    }
+
     /// 越狱插件截获的系统通知/来电，经 App 转成 PhoneNotification (0x1B)
-    /// 发给圆屏。旧固件没有对应能力位，直接忽略。
+    /// 发给圆屏。旧固件没有对应能力位，直接忽略。带图标且固件支持时，
+    /// 先发 PhoneNotificationIcon (0x1C) 分块再发通知本体。
     func sendPhoneNotification(kind: MotoBLENotificationKind, token: UInt32,
                                eventUnixS: UInt32, app: String, title: String,
-                               body: String) {
+                               body: String, iconPNG: Data? = nil,
+                               iconCRC: UInt32 = 0) {
         guard let codec, protocolReady else { return }
         guard peerCapabilities & MotoBLEProtocolCodec.phoneNotificationCapability != 0 else {
             return
         }
         do {
+            if let iconPNG,
+               peerCapabilities & MotoBLEProtocolCodec.noticeIconCapability != 0 {
+                let key = app
+                let pixels: Data?
+                if let cached = noticeIconCache[key], cached.crc == iconCRC {
+                    pixels = cached.pixels
+                } else if let converted = Self.noticeIconPixels(from: iconPNG) {
+                    noticeIconCache[key] = (iconCRC, converted)
+                    pixels = converted
+                } else {
+                    pixels = nil
+                }
+                if let pixels {
+                    let total = UInt32(pixels.count)
+                    let chunkSize = 2_304
+                    var offset = 0
+                    while offset < pixels.count {
+                        let end = min(offset + chunkSize, pixels.count)
+                        let frames = try codec.encodeNoticeIconChunk(
+                            withToken: token,
+                            offset: UInt32(offset),
+                            totalBytes: total,
+                            data: pixels.subdata(in: offset..<end)
+                        )
+                        _ = try send(frames)
+                        offset = end
+                    }
+                }
+            }
             let input = MotoBLEPhoneNotificationInput()
             input.kind = kind
             input.token = token
@@ -963,6 +1257,10 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.notificationPageCapability != 0
                 snapshot.supportsGtaTheme =
                     peerCapabilities & MotoBLEProtocolCodec.navigationThemeGtaCapability != 0
+                snapshot.supportsCarousel =
+                    peerCapabilities & MotoBLEProtocolCodec.carouselCapability != 0
+                snapshot.supportsThemeBackground =
+                    peerCapabilities & MotoBLEProtocolCodec.themeBackgroundCapability != 0
                 snapshot.connection = .connected(
                     name: peripheral?.name ?? "roundDisplay"
                 )
@@ -1094,6 +1392,8 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsActionCamera = false
         snapshot.supportsNotificationPage = false
         snapshot.supportsGtaTheme = false
+        snapshot.supportsCarousel = false
+        snapshot.supportsThemeBackground = false
         sentCameraState = nil
         snapshot.lastCommandID = nil
     }

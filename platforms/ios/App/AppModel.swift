@@ -1,17 +1,18 @@
 import Combine
 import Foundation
 import MotoNavigationCore
+import UIKit
 import WidgetKit
 
 enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
-    case speed = 1, music = 3, notifications = 5
+    case speed = 1, music = 3, carousel = 6
 
     var id: Int { rawValue }
     var title: String {
         switch self {
         case .speed: return "车速"
         case .music: return "音乐"
-        case .notifications: return "通知"
+        case .carousel: return "照片轮播"
         }
     }
     /// 2-bit legacy packing can only carry page ids 0...3.
@@ -22,8 +23,16 @@ struct RoundDisplayPages: Codable, Equatable {
     var order = RoundDisplayPage.allCases
     var hidden: Set<RoundDisplayPage> = []
 
+    /// 已下线的页面：照片轮播已从 App 移除，始终不展示、不下发到圆屏。
+    static let retiredPages: Set<RoundDisplayPage> = [.carousel]
+
+    /// 生效的隐藏集合 = 用户隐藏 ∪ 已下线页面。
+    private var effectiveHidden: Set<RoundDisplayPage> {
+        hidden.union(Self.retiredPages)
+    }
+
     var packed: Int16 {
-        order.filter { !hidden.contains($0) && $0.isLegacyPackable }
+        order.filter { !effectiveHidden.contains($0) && $0.isLegacyPackable }
             .prefix(3)
             .enumerated().reduce(Int16(0)) {
                 $0 | (Int16($1.element.rawValue) << ($1.offset * 2))
@@ -31,7 +40,7 @@ struct RoundDisplayPages: Codable, Equatable {
     }
 
     func extendedOrder(excluding unsupported: Set<RoundDisplayPage> = []) -> UInt16 {
-        order.filter { !hidden.contains($0) && !unsupported.contains($0) }
+        order.filter { !effectiveHidden.contains($0) && !unsupported.contains($0) }
             .enumerated().reduce(UInt16(0)) {
                 $0 | (UInt16($1.element.rawValue) << ($1.offset * 3))
             }
@@ -44,6 +53,8 @@ struct RoundDisplayPages: Codable, Equatable {
         // Older installations stored compass/camera pages; the decode above then fails
         // and this falls back to the default order, which is what we want.
         saved.order += RoundDisplayPage.allCases.filter { !saved.order.contains($0) }
+        // 已下线页面一律归入隐藏，避免旧配置把轮播页推到圆屏。
+        saved.hidden.formUnion(Self.retiredPages)
         return saved
     }
 
@@ -59,6 +70,21 @@ final class AppModel: ObservableObject {
     @Published private(set) var navigation = MotoNavCoreBridge().snapshot
     @Published private(set) var device = BLEDeviceSnapshot()
     @Published private(set) var displayPages = RoundDisplayPages.load(from: .standard)
+    /// 照片轮播同步状态：-1 空闲，否则为 0...1 的总进度。
+    @Published private(set) var isSyncingCarousel = false
+    @Published private(set) var carouselSyncProgress: Double = 0
+    @Published private(set) var carouselSyncError: String?
+    private var carouselSyncTask: Task<Void, Never>?
+    private var carouselAutoSynced = false
+    /// 每个圆屏主题（0 墨黑 / 1 雾白）的背景：默认 / 纯色 / 照片。
+    @Published private(set) var themeBackgroundOptions: [Int: ThemeBackgroundOption] =
+        ThemeBackgroundStore.loadOptions()
+    @Published private(set) var themeBackgroundPreviews: [Int: UIImage] =
+        ThemeBackgroundStore.loadPreviews()
+    @Published private(set) var isSyncingThemeBackground = false
+    @Published private(set) var themeBackgroundSyncError: String?
+    private var themeBackgroundSyncTask: Task<Void, Never>?
+    private var themeBackgroundAutoSynced = false
     @Published private(set) var displayBrightness: Int =
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
@@ -203,6 +229,8 @@ final class AppModel: ObservableObject {
                 self.surroundingMap.setBrowseFocus(nil)
             }
             self.device = snapshot
+            self.handleCarouselConnection(snapshot)
+            self.handleThemeBackgroundConnection(snapshot)
         }
         bluetooth.onDeviceCommand = { [weak self] command in
             guard let self else { return .failed }
@@ -268,7 +296,9 @@ final class AppModel: ObservableObject {
                 eventUnixS: event.eventUnixS,
                 app: event.app,
                 title: event.title,
-                body: event.body
+                body: event.body,
+                iconPNG: event.iconPNG,
+                iconCRC: event.iconCRC
             )
         }
         notificationBridge.start()
@@ -707,12 +737,177 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
+    // MARK: - 照片轮播同步（已下线，保留空实现避免引用处报错）
+
+    private func handleCarouselConnection(_ snapshot: BLEDeviceSnapshot) {
+        // 照片轮播功能已从 App 移除：不再自动推送素材，圆屏页序也已排除该页。
+        if case .connected = snapshot.connection {
+        } else {
+            carouselAutoSynced = false
+        }
+    }
+
+    /// 把本地保存的轮播槽位依次推给圆屏；force 会在同步中重启一次任务。
+    func syncCarouselToDisplay(force: Bool = false) {
+        synchronizeDisplaySettings()
+        if isSyncingCarousel {
+            guard force else { return }
+        }
+        carouselSyncTask?.cancel()
+        guard deviceReady, device.supportsCarousel else { return }
+        carouselSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isSyncingCarousel = true
+            self.carouselSyncError = nil
+            self.carouselSyncProgress = 0
+            let transition = CarouselStore.transition.bleValue
+            for slot in 0 ..< CarouselStore.count {
+                guard !Task.isCancelled,
+                      let info = CarouselStore.info(slot),
+                      let frames = CarouselStore.frames(slot) else { continue }
+                do {
+                    try await withCheckedThrowingContinuation {
+                        (cont: CheckedContinuation<Void, Error>) in
+                        self.bluetooth.uploadCarouselAsset(
+                            slot: slot,
+                            kind: info.isVideo ? .video : .photo,
+                            transition: transition,
+                            frameCount: info.frameCount,
+                            frameMs: info.frameMs,
+                            data: frames,
+                            progress: { [weak self] fraction in
+                                Task { @MainActor [weak self] in
+                                    self?.carouselSyncProgress =
+                                        (Double(slot) + fraction) / Double(CarouselStore.count)
+                                }
+                            },
+                            completion: { cont.resume(with: $0) }
+                        )
+                    }
+                } catch is CancellationError {
+                } catch BLECarouselError.cancelled {
+                } catch {
+                    if !Task.isCancelled {
+                        self.carouselSyncError = error.localizedDescription
+                    }
+                }
+            }
+            self.isSyncingCarousel = false
+            self.carouselSyncProgress = 0
+        }
+    }
+
     func setDisplayBrightness(_ value: Int) {
         let value = min(100, max(1, value))
         guard value != displayBrightness else { return }
         displayBrightness = value
         UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayBrightness")
         synchronizeDisplaySettings()
+    }
+
+    // MARK: - 圆屏主题背景
+
+    /// 连接建立后自动重推所有主题背景；固件不持久化这些数据。
+    private func handleThemeBackgroundConnection(_ snapshot: BLEDeviceSnapshot) {
+        if case .connected = snapshot.connection, snapshot.supportsThemeBackground {
+            guard !themeBackgroundAutoSynced else { return }
+            themeBackgroundAutoSynced = true
+            syncThemeBackgrounds()
+        } else if case .connected = snapshot.connection {
+        } else {
+            themeBackgroundAutoSynced = false
+        }
+    }
+
+    /// 设置页摘要：有任一主题自定义过背景时显示「已自定义」。
+    var themeBackgroundsSummary: String {
+        let customized = ThemeBackgroundStore.themes.contains {
+            (themeBackgroundOptions[$0]?.mode ?? .system) != .system
+        }
+        return customized ? "已自定义" : "跟随主题"
+    }
+
+    func setThemeBackgroundMode(theme: Int, mode: ThemeBackgroundMode) {
+        var option = themeBackgroundOptions[theme]
+            ?? ThemeBackgroundOption(mode: .system,
+                                     colorHex: ThemeBackgroundStore.defaultColor(for: theme))
+        option.mode = mode
+        ThemeBackgroundStore.saveOption(option, theme: theme)
+        themeBackgroundOptions[theme] = option
+        if mode != .photo {
+            ThemeBackgroundStore.clearPhoto(theme: theme)
+            themeBackgroundPreviews[theme] = nil
+        }
+        syncThemeBackgrounds(force: true)
+    }
+
+    func setThemeBackgroundColor(theme: Int, hex: Int) {
+        var option = themeBackgroundOptions[theme]
+            ?? ThemeBackgroundOption(mode: .color, colorHex: hex)
+        option.colorHex = min(0xFF_FFFF, max(1, hex))
+        if option.mode == .system { option.mode = .color }
+        ThemeBackgroundStore.saveOption(option, theme: theme)
+        themeBackgroundOptions[theme] = option
+        syncThemeBackgrounds(force: true)
+    }
+
+    /// 等比填满裁成 466x466 后转成小端 RGB565 存储，并立即下发。
+    func setThemeBackgroundPhoto(theme: Int, image: UIImage) {
+        guard let data = ThemeBackgroundStore.rgb565(from: image) else {
+            themeBackgroundSyncError = "照片处理失败，请换一张。"
+            return
+        }
+        var option = themeBackgroundOptions[theme]
+            ?? ThemeBackgroundOption(mode: .photo,
+                                     colorHex: ThemeBackgroundStore.defaultColor(for: theme))
+        option.mode = .photo
+        ThemeBackgroundStore.saveOption(option, theme: theme)
+        ThemeBackgroundStore.savePhoto(data, preview: image, theme: theme)
+        themeBackgroundOptions[theme] = option
+        themeBackgroundPreviews[theme] = ThemeBackgroundStore.preview(theme)
+        syncThemeBackgrounds(force: true)
+    }
+
+    /// 把每个主题的默认/纯色/照片背景推给圆屏；照片按分块顺序上传。
+    func syncThemeBackgrounds(force: Bool = false) {
+        if isSyncingThemeBackground {
+            guard force else { return }
+        }
+        themeBackgroundSyncTask?.cancel()
+        guard deviceReady, device.supportsThemeBackground else { return }
+        themeBackgroundSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isSyncingThemeBackground = true
+            self.themeBackgroundSyncError = nil
+            for theme in ThemeBackgroundStore.themes {
+                guard !Task.isCancelled else { break }
+                let option = self.themeBackgroundOptions[theme]
+                    ?? ThemeBackgroundOption(mode: .system,
+                                             colorHex: ThemeBackgroundStore.defaultColor(for: theme))
+                let image = option.mode == .photo ? ThemeBackgroundStore.photo(theme) : nil
+                if option.mode == .photo && image == nil { continue }
+                do {
+                    try await withCheckedThrowingContinuation {
+                        (cont: CheckedContinuation<Void, Error>) in
+                        self.bluetooth.uploadThemeBackground(
+                            theme: theme,
+                            mode: UInt8(option.mode.rawValue),
+                            color: AppModel.rgb565(from: option.colorHex),
+                            image: image,
+                            progress: { _ in },
+                            completion: { cont.resume(with: $0) }
+                        )
+                    }
+                } catch is CancellationError {
+                } catch BLEThemeBackgroundError.cancelled {
+                } catch {
+                    if !Task.isCancelled {
+                        self.themeBackgroundSyncError = error.localizedDescription
+                    }
+                }
+            }
+            self.isSyncingThemeBackground = false
+        }
     }
 
     func setDisplayBootLogo(_ logo: Int) {
@@ -726,7 +921,6 @@ final class AppModel: ObservableObject {
     private static func normalizedTheme(_ raw: Int) -> Int {
         switch raw {
         case 16: return 16
-        case 20: return 20
         default: return 0
         }
     }
@@ -739,8 +933,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var displaySupportsNotificationPage: Bool { device.supportsNotificationPage }
-    var displaySupportsGtaTheme: Bool { device.supportsGtaTheme }
+    var displaySupportsNotificationPage: Bool { false }
+    // GTA 主题已下线，旧设备即使仍声明该能力也不再提供入口。
+    var displaySupportsGtaTheme: Bool { false }
 
     /// 手机端通知链路自测：直接按协议发一条假消息，不经过越狱插件。
     func sendTestNotification() {
@@ -874,12 +1069,10 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeDisplaySettings() {
-        let unsupported: Set<RoundDisplayPage> =
-            displaySupportsNotificationPage ? [] : [.notifications]
         bluetooth.displayPageOrder = displayPages.packed
         bluetooth.updateDisplaySettings(
             brightness: UInt8(effectiveDisplayBrightness),
-            order: displayPages.extendedOrder(excluding: unsupported),
+            order: displayPages.extendedOrder(),
             // 墨黑 = 0，雾白 = 16；与固件 nav_style 枚举一致。
             navStyle: UInt8(displayTheme),
             bootLogo: UInt8(displayBootLogo),

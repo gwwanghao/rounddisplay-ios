@@ -363,6 +363,47 @@ Error validate(const PhoneNotification& value) {
   return Error::None;
 }
 
+Error validate(const PhoneNotificationIconChunk& value) {
+  if (value.total_bytes != kNoticeIconBytes || value.token == 0 ||
+      value.data.empty() || value.offset > value.total_bytes ||
+      value.data.size() > value.total_bytes - value.offset) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
+Error validate(const CarouselAssetChunk& value) {
+  if (value.token == 0 || value.slot >= kCarouselSlotCount ||
+      static_cast<std::uint8_t>(value.kind) > 1 ||
+      static_cast<std::uint8_t>(value.transition) > 3 ||
+      (value.kind == CarouselKind::Video &&
+       (value.frame_ms < 100 || value.frame_ms > 1000)) ||
+      value.frame_count == 0 ||
+      value.frame_count > kCarouselMaxFrames ||
+      value.total_bytes != value.frame_count * kCarouselFrameBytes ||
+      value.data.empty() || value.offset > value.total_bytes ||
+      value.data.size() > value.total_bytes - value.offset) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
+Error validate(const ThemeBackgroundChunk& value) {
+  if (value.token == 0 || value.theme >= kThemeBackgroundThemeCount ||
+      static_cast<std::uint8_t>(value.mode) > 2) {
+    return Error::OutOfRange;
+  }
+  if (value.mode != ThemeBackgroundMode::Photo) {
+    return value.data.empty() ? Error::None : Error::OutOfRange;
+  }
+  if (value.total_bytes != kThemeBackgroundBytes || value.data.empty() ||
+      value.offset > value.total_bytes ||
+      value.data.size() > value.total_bytes - value.offset) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const AheadGuidance& value) {
   if ((value.flags & ~kKnownAheadGuidanceFlags) != 0U) {
     return Error::OutOfRange;
@@ -592,7 +633,9 @@ Error validate(const DisplaySettings& value) {
   unsigned seen = 0;
   for (unsigned order = value.page_order; order; order >>= 3U) {
     const unsigned page = order & 7U;
-    if (page < 1 || page > 5 || (seen & (1U << page))) return Error::OutOfRange;
+    // Page id 6 is the photo/video carousel; only carousel-capable firmware
+    // builds the page, so the phone gates it on CapabilityCarousel instead.
+    if (page < 1 || page > 6 || (seen & (1U << page))) return Error::OutOfRange;
     seen |= 1U << page;
   }
   return Error::None;
@@ -712,6 +755,29 @@ BytesResult encode_payload(const T& value) {
     writer.string_u8(value.app);
     writer.string_u8(value.title);
     writer.string_u8(value.body);
+  } else if constexpr (std::is_same_v<T, PhoneNotificationIconChunk>) {
+    writer.u32(value.token);
+    writer.u32(value.offset);
+    writer.u32(value.total_bytes);
+    for (const auto byte : value.data) writer.u8(byte);
+  } else if constexpr (std::is_same_v<T, CarouselAssetChunk>) {
+    writer.u32(value.token);
+    writer.u8(value.slot);
+    writer.u8(static_cast<std::uint8_t>(value.kind));
+    writer.u8(static_cast<std::uint8_t>(value.transition));
+    writer.u16(value.frame_count);
+    writer.u16(value.frame_ms);
+    writer.u32(value.offset);
+    writer.u32(value.total_bytes);
+    for (const auto byte : value.data) writer.u8(byte);
+  } else if constexpr (std::is_same_v<T, ThemeBackgroundChunk>) {
+    writer.u32(value.token);
+    writer.u8(value.theme);
+    writer.u8(static_cast<std::uint8_t>(value.mode));
+    writer.u16(value.color);
+    writer.u32(value.offset);
+    writer.u32(value.total_bytes);
+    for (const auto byte : value.data) writer.u8(byte);
   } else if constexpr (std::is_same_v<T, AheadGuidance>) {
     writer.u16(value.flags);
     writer.u32(value.route_token);
@@ -972,6 +1038,52 @@ MessageResult decode_phone_notification(ByteView payload) {
       reader.fail(Error::InvalidEnum);
     }
     reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_phone_notification_icon(ByteView payload) {
+  Reader reader(payload);
+  PhoneNotificationIconChunk value;
+  if (begin_payload(reader)) {
+    value.token = reader.u32();
+    value.offset = reader.u32();
+    value.total_bytes = reader.u32();
+    if (reader.remaining() > kNoticeIconBytes) reader.fail(Error::OutOfRange);
+    while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_carousel_asset(ByteView payload) {
+  Reader reader(payload);
+  CarouselAssetChunk value;
+  if (begin_payload(reader)) {
+    value.token = reader.u32();
+    value.slot = reader.u8();
+    value.kind = static_cast<CarouselKind>(reader.u8());
+    value.transition = static_cast<CarouselTransition>(reader.u8());
+    value.frame_count = reader.u16();
+    value.frame_ms = reader.u16();
+    value.offset = reader.u32();
+    value.total_bytes = reader.u32();
+    if (reader.remaining() > kCarouselMaxBytes) reader.fail(Error::OutOfRange);
+    while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_theme_background(ByteView payload) {
+  Reader reader(payload);
+  ThemeBackgroundChunk value;
+  if (begin_payload(reader)) {
+    value.token = reader.u32();
+    value.theme = reader.u8();
+    value.mode = static_cast<ThemeBackgroundMode>(reader.u8());
+    value.color = reader.u16();
+    value.offset = reader.u32();
+    value.total_bytes = reader.u32();
+    while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
   }
   return decoded_result(std::move(value), reader);
 }
@@ -1887,6 +1999,12 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::ZoneState;
         } else if constexpr (std::is_same_v<T, PhoneNotification>) {
           return MessageType::PhoneNotification;
+        } else if constexpr (std::is_same_v<T, PhoneNotificationIconChunk>) {
+          return MessageType::PhoneNotificationIcon;
+        } else if constexpr (std::is_same_v<T, CarouselAssetChunk>) {
+          return MessageType::CarouselAsset;
+        } else if constexpr (std::is_same_v<T, ThemeBackgroundChunk>) {
+          return MessageType::ThemeBackground;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -1921,6 +2039,12 @@ MessageResult decode_message(MessageType type, ByteView payload) {
     case MessageType::ZoneState: return decode_zone_state(payload);
     case MessageType::PhoneNotification:
       return decode_phone_notification(payload);
+    case MessageType::PhoneNotificationIcon:
+      return decode_phone_notification_icon(payload);
+    case MessageType::CarouselAsset:
+      return decode_carousel_asset(payload);
+    case MessageType::ThemeBackground:
+      return decode_theme_background(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
   }
