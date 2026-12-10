@@ -1,0 +1,8 @@
+name: macOS Probe
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 3
+    steps:
+      - run: sw_vers && nproc
