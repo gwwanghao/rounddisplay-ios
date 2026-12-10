@@ -255,8 +255,9 @@ final class AppModel: ObservableObject {
         let configuredKey = AppConfiguration.amapAPIKey
         amapAPIKey = configuredKey
         liveRouteProvider = AmapDirectRouteProvider(apiKey: configuredKey ?? "")
-        travelMode = NavigationTravelMode.stored
-        liveRouteProvider.updateTravelMode(travelMode)
+        let storedTravelMode = NavigationTravelMode.stored
+        travelMode = storedTravelMode
+        liveRouteProvider.updateTravelMode(storedTravelMode)
         placeProvider = AmapDirectPlaceProvider(apiKey: configuredKey ?? "")
         let mapGateway = AppConfiguration.gatewayBaseURL
         mapGatewayBaseURL = mapGateway
