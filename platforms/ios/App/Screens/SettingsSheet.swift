@@ -47,7 +47,7 @@ struct HomeSettingsCards: View {
                         .onTapGesture { model.setDisplayTheme(0) }
                         .accessibilityIdentifier("home-theme-ink")
                         ThemeOptionCard(
-                            title: "雾白-冰蓝",
+                            title: "羊皮-冰蓝",
                             isSelected: model.displayTheme == 16
                         ) {
                             ClassicFacePreview(theme: .mist, side: 76)
@@ -55,7 +55,7 @@ struct HomeSettingsCards: View {
                         .onTapGesture { model.setDisplayTheme(16) }
                         .accessibilityIdentifier("home-theme-mist")
                     }
-                    Text("墨黑：纯黑底 + 白色路线；雾白：冰蓝路线 + 雾白插画地图。")
+                    Text("墨黑：纯黑底 + 白色路线；羊皮：羊皮纸插画地图 + 冰蓝路线。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -319,7 +319,7 @@ enum ThemeBackgroundStore {
     static let themes = [0, 1]
 
     static func title(for theme: Int) -> String {
-        theme == 1 ? "雾白-冰蓝" : "经典-墨黑"
+        theme == 1 ? "羊皮-冰蓝" : "经典-墨黑"
     }
 
     static func defaultColor(for theme: Int) -> Int {

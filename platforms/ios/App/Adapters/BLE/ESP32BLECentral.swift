@@ -40,6 +40,9 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsDeviceReboot = false
     var supportsDisplayClock = false
     var supportsSpeedStyle = false
+    /// Firmware honours the optional banner hold time appended to
+    /// DisplaySettings.
+    var supportsNoticeHold = false
     var supportsDisplayPageOrder = false
     var supportsActionCamera = false
     var supportsNotificationPage = false
@@ -279,11 +282,20 @@ final class ESP32BLECentral: NSObject {
 
     private static let restorationID = "org.example.motogps.central"
     private static let knownPeripheralKey = "MotoGPS.KnownPeripheralIdentifier"
+    /// Whether the rider wants the display attached. `shouldMaintainConnection`
+    /// is memory-only, so without this the flag dies with every relaunch and
+    /// only an explicit connect() from the UI can revive it.
+    private static let connectionDesiredKey = "MotoGPS.ConnectionDesired"
     /// The terminal only learns that the rider rotated the phone from these
     /// snapshots, so the merge window is the follow latency: 5 Hz needed four
     /// or five samples to absorb a turn even though the terminal interpolates
     /// heading/position locally at 40 Hz.
     private static let navigationTransmitIntervalMs: UInt64 = 100
+    /// A turn of the mounted phone is only reported by a snapshot, and the
+    /// terminal cannot predict it from the handlebar gyroscope, so once the
+    /// heading moves this far the merge window is abandoned.
+    private static let headingBypassDeltaDeg: Double = 10
+    private static let headingBypassFloorMs: UInt64 = 50
     /// CoreBluetooth's `canSendWriteWithoutResponse` only reflects the
     /// phone-side buffer, not how quickly the terminal application drains its
     /// RX queue. Pace application frames instead of bursting every fragment in
@@ -301,6 +313,9 @@ final class ESP32BLECentral: NSObject {
     private var displaySpeedShowKph: UInt8 = 15
     private var displaySpeedColorKph: UInt8 = 60
     private var displaySpeedColor565: UInt16 = 0xC227
+    /// Zero keeps the firmware's own default; only sent when the firmware
+    /// advertises the hold-time capability.
+    private var displayNoticeHoldMs: UInt16 = 0
     private var extendedPageOrder: UInt16 = 0
     private var displaySettingsPending = true
     private var displayRebootPending = false
@@ -318,7 +333,8 @@ final class ESP32BLECentral: NSObject {
         offsetY: Int8,
         speedShowKph: UInt8,
         speedColorKph: UInt8,
-        speedColor565: UInt16
+        speedColor565: UInt16,
+        noticeHoldSeconds: Int = 5
     ) {
         displayBrightness = brightness
         extendedPageOrder = order
@@ -330,6 +346,9 @@ final class ESP32BLECentral: NSObject {
         displaySpeedShowKph = speedShowKph
         displaySpeedColorKph = speedColorKph
         displaySpeedColor565 = speedColor565
+        displayNoticeHoldMs = snapshot.supportsNoticeHold
+            ? UInt16(min(30, max(1, noticeHoldSeconds)) * 1000)
+            : 0
         displaySettingsPending = true
         flushDisplaySettings()
     }
@@ -594,7 +613,8 @@ final class ESP32BLECentral: NSObject {
                     clockUnix: clockUnixEpoch,
                     speedShowKph: displaySpeedShowKph,
                     speedColorKph: displaySpeedColorKph,
-                    speedColor565: displaySpeedColor565
+                    speedColor565: displaySpeedColor565,
+                    noticeHoldMs: displayNoticeHoldMs
                 ))
                 displayRebootPending = false
                 displaySettingsPending = false
@@ -621,7 +641,8 @@ final class ESP32BLECentral: NSObject {
                     clockUnix: clockUnixEpoch,
                     speedShowKph: displaySpeedShowKph,
                     speedColorKph: displaySpeedColorKph,
-                    speedColor565: displaySpeedColor565
+                    speedColor565: displaySpeedColor565,
+                    noticeHoldMs: displayNoticeHoldMs
                 ))
             } else if snapshot.supportsDisplayCalibration {
                 try send(codec.encodeDisplaySettings(
@@ -710,6 +731,7 @@ final class ESP32BLECentral: NSObject {
     private var navigationTransmitTask: Task<Void, Never>?
     private var writePumpTask: Task<Void, Never>?
     private var lastNavigationTransmitAtMs: UInt64 = 0
+    private var lastTransmittedHeadingDeg: Double?
     private var lastWriteWithoutResponseAtMs: UInt64 = 0
     private var lastRouteGeometrySignature: RouteGeometrySignature?
     private var lastValidDeviceFrameAtMs: UInt64 = 0
@@ -726,6 +748,34 @@ final class ESP32BLECentral: NSObject {
         return value
     }()
 
+    override init() {
+        super.init()
+        // CoreBluetooth hands the restoration dictionary to the delegate when
+        // the manager is created. A background relaunch never reaches a
+        // user-initiated connect(), so the manager has to exist at launch;
+        // centralManagerDidUpdateState then starts the reconnect loop.
+        _ = central
+        if UserDefaults.standard.bool(forKey: Self.connectionDesiredKey) {
+            shouldMaintainConnection = true
+            allowsStateRestoration = true
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
+    }
+
+    /// Reconnect backoff sleeps do not advance while the process is suspended,
+    /// so a long tier would otherwise stall attachment until the next BLE event.
+    @objc private func applicationDidBecomeActive() {
+        guard shouldMaintainConnection, peripheral == nil, reconnectTask == nil,
+              central.state == .poweredOn
+        else { return }
+        connectKnownPeripheralOrScan()
+    }
+
     func toggleConnection() {
         switch snapshot.connection {
         case .connected, .connecting, .scanning:
@@ -738,6 +788,8 @@ final class ESP32BLECentral: NSObject {
     func connect() {
         trace("connect requested; central=\(central.state.rawValue)")
         shouldMaintainConnection = true
+        allowsStateRestoration = true
+        UserDefaults.standard.set(true, forKey: Self.connectionDesiredKey)
         reconnectTask?.cancel()
         reconnectTask = nil
         switch central.state {
@@ -753,6 +805,7 @@ final class ESP32BLECentral: NSObject {
     func disconnect() {
         shouldMaintainConnection = false
         allowsStateRestoration = false
+        UserDefaults.standard.set(false, forKey: Self.connectionDesiredKey)
         reconnectTask?.cancel()
         reconnectTask = nil
         cancelTransportTeardown()
@@ -1251,6 +1304,8 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.deviceClockCapability != 0
                 snapshot.supportsSpeedStyle =
                     peerCapabilities & MotoBLEProtocolCodec.speedStyleCapability != 0
+                snapshot.supportsNoticeHold =
+                    peerCapabilities & MotoBLEProtocolCodec.noticeHoldCapability != 0
                 snapshot.supportsDisplayPageOrder = peerCapabilities & Self.displayPageOrderCapability != 0
                 snapshot.supportsActionCamera = peerCapabilities & MotoBLEProtocolCodec.actionCameraCapability != 0
                 snapshot.supportsNotificationPage =
@@ -1362,6 +1417,7 @@ final class ESP32BLECentral: NSObject {
         writePumpTask?.cancel()
         writePumpTask = nil
         lastNavigationTransmitAtMs = 0
+        lastTransmittedHeadingDeg = nil
         lastWriteWithoutResponseAtMs = 0
         lastRouteGeometrySignature = nil
         artworkTask?.cancel()
@@ -1386,6 +1442,7 @@ final class ESP32BLECentral: NSObject {
         gattSetupInProgress = false
         snapshot.negotiatedProtocol = "--"
         snapshot.supportsDisplaySettings = false
+        snapshot.supportsNoticeHold = false
         displaySettingsPending = true
         displayRebootPending = false
         snapshot.supportsDisplayPageOrder = false
@@ -1498,11 +1555,24 @@ final class ESP32BLECentral: NSObject {
     private func scheduleNavigationTransmit() {
         guard protocolReady,
               codec != nil,
-              pendingNavigationState != nil,
-              navigationTransmitTask == nil
+              pendingNavigationState != nil
         else { return }
 
         let now = Self.monotonicMs()
+        // The terminal only rotates the map for a phone turn once this snapshot
+        // lands, so a deliberate turn is worth skipping the merge window for.
+        // The floor keeps a sustained spin on the handlebar from turning the
+        // snapshot channel into a 30 Hz firehose and starving map transfers.
+        if let state = pendingNavigationState, headingJumped(state),
+           now >= lastNavigationTransmitAtMs &+ Self.headingBypassFloorMs {
+            navigationTransmitTask?.cancel()
+            navigationTransmitTask = nil
+            flushPendingNavigationState()
+            return
+        }
+
+        guard navigationTransmitTask == nil else { return }
+
         let nextAllowed = lastNavigationTransmitAtMs &+
             Self.navigationTransmitIntervalMs
         if lastNavigationTransmitAtMs == 0 || now >= nextAllowed {
@@ -1517,6 +1587,16 @@ final class ESP32BLECentral: NSObject {
             self.navigationTransmitTask = nil
             self.flushPendingNavigationState()
         }
+    }
+
+    private func headingJumped(_ state: MotoNavCoreSnapshot) -> Bool {
+        guard let previous = lastTransmittedHeadingDeg,
+              state.headingDeg.isFinite
+        else { return false }
+        let raw = (state.headingDeg - previous)
+            .truncatingRemainder(dividingBy: 360)
+        let delta = abs((raw + 540).truncatingRemainder(dividingBy: 360) - 180)
+        return delta >= Self.headingBypassDeltaDeg
     }
 
     private func flushPendingNavigationState() {
@@ -1558,6 +1638,7 @@ final class ESP32BLECentral: NSObject {
                 lastRouteGeometrySignature = nil
             }
             lastNavigationTransmitAtMs = Self.monotonicMs()
+            lastTransmittedHeadingDeg = state.headingDeg
             flushPendingMapScene()
         } catch {
             // Preserve the newest state for the next protocol-ready session.
@@ -1982,11 +2063,20 @@ extension ESP32BLECentral: CBCentralManagerDelegate {
         willRestoreState dict: [String: Any]
     ) {
         guard central === self.central, allowsStateRestoration,
-              !transportTeardownInProgress,
-              let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
-              let peripheral = restored.first
+              !transportTeardownInProgress
         else { return }
         shouldMaintainConnection = true
+        UserDefaults.standard.set(true, forKey: Self.connectionDesiredKey)
+        guard let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral],
+              let peripheral = restored.first
+        else {
+            // Terminated while scanning leaves an empty peripheral list. Keep
+            // the intent alive so didUpdateState resumes the scan instead of
+            // leaving didDiscover blocked on shouldMaintainConnection.
+            trace("restored without peripherals; resuming discovery")
+            if central.state == .poweredOn { connectKnownPeripheralOrScan() }
+            return
+        }
         trace("restored peripheral \(peripheral.identifier); state=\(peripheral.state.rawValue) services=\(peripheral.services?.count ?? 0)")
         cancelTransportTeardown()
         self.peripheral = peripheral

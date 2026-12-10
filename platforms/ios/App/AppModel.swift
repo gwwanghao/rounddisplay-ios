@@ -112,6 +112,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var speedColorHex: Int =
         AppModel.restoredPreference("DisplaySpeedColor", valid: 1...0xFF_FFFF,
                                     fallback: 0xC2453C)
+    /// 消息横幅在圆屏上的停留秒数，固件收到后覆盖默认 5 秒。
+    @Published private(set) var noticeHoldSeconds: Int =
+        AppModel.restoredPreference("NoticeHoldSeconds", valid: 1...30, fallback: 5)
     /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
     /// 亮度自动切换。
     private var nightDimTimer: Timer?
@@ -927,7 +930,7 @@ final class AppModel: ObservableObject {
 
     var displayThemeName: String {
         switch displayTheme {
-        case 16: return "雾白"
+        case 16: return "羊皮"
         case 20: return "GTA 黑紫"
         default: return "墨黑"
         }
@@ -1061,6 +1064,14 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
+    func setNoticeHoldSeconds(_ value: Int) {
+        let clamped = min(30, max(1, value))
+        guard clamped != noticeHoldSeconds else { return }
+        noticeHoldSeconds = clamped
+        UserDefaults.standard.set(clamped, forKey: "rounddisplay.NoticeHoldSeconds")
+        synchronizeDisplaySettings()
+    }
+
     private static func rgb565(from hex: Int) -> UInt16 {
         let r = UInt16((hex >> 16) & 0xFF) >> 3
         let g = UInt16((hex >> 8) & 0xFF) >> 2
@@ -1081,7 +1092,8 @@ final class AppModel: ObservableObject {
             offsetY: 0,
             speedShowKph: UInt8(speedShowThreshold),
             speedColorKph: UInt8(speedColorThreshold),
-            speedColor565: AppModel.rgb565(from: speedColorHex)
+            speedColor565: AppModel.rgb565(from: speedColorHex),
+            noticeHoldSeconds: noticeHoldSeconds
         )
     }
 

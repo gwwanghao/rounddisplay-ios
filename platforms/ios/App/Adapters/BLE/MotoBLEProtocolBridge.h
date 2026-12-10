@@ -267,6 +267,8 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t noticeIconCapability;
 @property(class, nonatomic, readonly) uint32_t carouselCapability;
 @property(class, nonatomic, readonly) uint32_t themeBackgroundCapability;
+/// Firmware accepts the optional notification-banner hold time in DisplaySettings.
+@property(class, nonatomic, readonly) uint32_t noticeHoldCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
 @property(class, nonatomic, readonly) uint32_t navigationThemeGtaCapability;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
@@ -401,6 +403,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                        speedShowKph:(uint8_t)speedShowKph
                                                       speedColorKph:(uint8_t)speedColorKph
                                                       speedColor565:(uint16_t)speedColor565
+                                                       noticeHoldMs:(uint16_t)noticeHoldMs
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;

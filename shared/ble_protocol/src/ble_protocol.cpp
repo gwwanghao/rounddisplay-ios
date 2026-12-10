@@ -610,7 +610,7 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100 ||
       value.page_order > 0x7fffU) return Error::OutOfRange;
-  // 0 = 经典墨黑，16 = 经典雾白，20 = GTA 黑紫。
+  // 0 = 经典墨黑，16 = 羊皮（原雾白），20 = GTA 黑紫。
   if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U &&
       value.nav_style != 20U)
     return Error::InvalidEnum;
@@ -628,6 +628,12 @@ Error validate(const DisplaySettings& value) {
       (!value.has_clock || value.speed_show_kph < 1U ||
        value.speed_show_kph > 199U || value.speed_color_kph < 1U ||
        value.speed_color_kph > 199U)) {
+    return Error::InvalidArgument;
+  }
+  // Positional payload: the hold time only follows the speed-style block.
+  if (value.has_notice_hold &&
+      (!value.has_speed_style || value.notice_hold_ms < 1000U ||
+       value.notice_hold_ms > 30000U)) {
     return Error::InvalidArgument;
   }
   unsigned seen = 0;
@@ -885,6 +891,7 @@ BytesResult encode_payload(const T& value) {
       writer.u8(value.speed_color_kph);
       writer.u16(value.speed_color_rgb565);
     }
+    if (value.has_notice_hold) writer.u16(value.notice_hold_ms);
   } else if constexpr (std::is_same_v<T, MediaArtwork>) {
     writer.u32(value.track_token);
     writer.u8(value.first_row);
@@ -1327,6 +1334,10 @@ MessageResult decode_display_settings(ByteView payload) {
       value.speed_color_kph = reader.u8();
       value.speed_color_rgb565 = reader.u16();
       value.has_speed_style = true;
+    }
+    if (reader.ok() && reader.remaining() >= 2) {
+      value.notice_hold_ms = reader.u16();
+      value.has_notice_hold = true;
     }
     reader.require_end();
   }

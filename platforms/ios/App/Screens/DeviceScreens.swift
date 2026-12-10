@@ -199,6 +199,25 @@ struct DisplayPagesView: View {
             }
 
             Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("消息弹窗停留",
+                                   value: "\(model.noticeHoldSeconds) 秒")
+                    Slider(value: Binding(
+                        get: { Double(model.noticeHoldSeconds) },
+                        set: { model.setNoticeHoldSeconds(Int($0.rounded())) }
+                    ), in: 2...20, step: 1)
+                    .tint(Moto.ink)
+                    .accessibilityLabel("消息弹窗停留时长")
+                }
+            } header: {
+                Text("消息弹窗")
+            } footer: {
+                Text(model.deviceReady && !model.device.supportsNoticeHold
+                     ? "需更新圆屏固件后才能自定义停留时长。"
+                     : "点击弹窗即可提前删除；再次上滑或左右滑动同样可以删除。")
+            }
+
+            Section {
                 Toggle("按时段自动调暗", isOn: Binding(
                     get: { model.nightDimEnabled },
                     set: { model.setNightDimEnabled($0) }

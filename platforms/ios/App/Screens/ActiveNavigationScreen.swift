@@ -181,7 +181,7 @@ struct ActiveNavigationScreen: View {
                 set: { model.setDisplayTheme($0) }
             )) {
                 Text("经典-墨黑").tag(0)
-                Text("雾白-冰蓝").tag(16)
+                Text("羊皮-冰蓝").tag(16)
                 if model.displaySupportsGtaTheme {
                     Text("GTA 黑紫").tag(20)
                 }

@@ -316,6 +316,8 @@ enum Capability : std::uint32_t {
   CapabilityCarousel = 1U << 26U,
   // Per-theme custom background (color or photo) via ThemeBackground 0x1E.
   CapabilityThemeBackground = 1U << 27U,
+  // DisplaySettings carries the notification banner hold time.
+  CapabilityNoticeHold = 1U << 28U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -643,6 +645,11 @@ struct DisplaySettings {
   std::uint8_t speed_color_kph = 60;
   std::uint16_t speed_color_rgb565 = 0;
   bool has_speed_style = false;
+  // How long a message banner stays on screen, in milliseconds. Sent after the
+  // speed-style block only when the firmware advertises CapabilityNoticeHold;
+  // zero leaves the firmware default in place.
+  std::uint16_t notice_hold_ms = 0;
+  bool has_notice_hold = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
@@ -655,7 +662,9 @@ struct DisplaySettings {
            speed_show_kph == rhs.speed_show_kph &&
            speed_color_kph == rhs.speed_color_kph &&
            speed_color_rgb565 == rhs.speed_color_rgb565 &&
-           has_speed_style == rhs.has_speed_style;
+           has_speed_style == rhs.has_speed_style &&
+           notice_hold_ms == rhs.notice_hold_ms &&
+           has_notice_hold == rhs.has_notice_hold;
   }
 };
 
@@ -899,7 +908,7 @@ struct CarouselAssetChunk {
 };
 
 // Per-theme round-display background override chosen in the phone app.
-// theme: 0 = 经典-墨黑, 1 = 雾白-冰蓝, 2 = GTA 黑紫.
+// theme: 0 = 经典-墨黑, 1 = 羊皮-冰蓝, 2 = GTA 黑紫.
 // Default restores the built-in palette, Color carries an RGB565 fill, Photo
 // streams a 466x466 RGB565 image (row-major, little endian) in chunks.
 constexpr std::uint32_t kThemeBackgroundThemeCount = 3;

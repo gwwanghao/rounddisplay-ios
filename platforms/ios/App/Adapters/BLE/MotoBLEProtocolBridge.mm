@@ -610,6 +610,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return moto::ble::CapabilityThemeBackground;
 }
 
++ (uint32_t)noticeHoldCapability {
+  return moto::ble::CapabilityNoticeHold;
+}
+
 + (uint32_t)notificationPageCapability {
   return moto::ble::CapabilityNotificationPage;
 }
@@ -897,6 +901,7 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                                                speedShowKph:(uint8_t)speedShowKph
                                               speedColorKph:(uint8_t)speedColorKph
                                               speedColor565:(uint16_t)speedColor565
+                                                noticeHoldMs:(uint16_t)noticeHoldMs
                                                       error:(NSError **)error {
   moto::ble::DisplaySettings settings;
   settings.brightness_percent = brightness;
@@ -917,6 +922,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   settings.speed_color_kph = speedColorKph;
   settings.speed_color_rgb565 = speedColor565;
   settings.has_speed_style = clockUnix != 0U && speedShowKph != 0U;
+  // The hold time sits after the speed-style block, so it needs that block too.
+  settings.notice_hold_ms = noticeHoldMs;
+  settings.has_notice_hold = settings.has_speed_style && noticeHoldMs != 0U;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }

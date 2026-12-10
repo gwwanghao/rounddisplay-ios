@@ -447,8 +447,8 @@ enum FaceTheme: Int, CaseIterable, Identifiable {
     case mist = 16
 
     var id: Int { rawValue }
-    var title: String { self == .ink ? "经典-墨黑" : "雾白-冰蓝" }
-    var shortTitle: String { self == .ink ? "墨黑" : "雾白" }
+    var title: String { self == .ink ? "经典-墨黑" : "羊皮-冰蓝" }
+    var shortTitle: String { self == .ink ? "墨黑" : "羊皮" }
     var palette: FacePalette { self == .ink ? .ink : .mist }
     var metrics: FaceMetrics { self == .ink ? .ink : .mist }
 }
