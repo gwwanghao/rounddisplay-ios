@@ -15,6 +15,44 @@
 #import <string.h>
 #import <notify.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <CoreVideo/CoreVideo.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreImage/CoreImage.h>
+#import <Metal/Metal.h>
+#import <dlfcn.h>
+
+// CGWindowListCreateImage 在 iOS SDK 头文件与链接 stub 里都不公开，但
+// CoreGraphics 框架实际导出该符号（越狱环境可正常调用），故用 dlsym
+// 运行时解析。实时画面抓帧用它取 WindowServer 合成缓冲，才能包含高德
+// 地图的 GPU 图层。
+typedef uint32_t MotoCGWindowID;
+typedef uint32_t MotoCGWindowListOption;
+typedef uint32_t MotoCGWindowImageOption;
+enum {
+    kMotoCGNullWindowID = 0,
+    kMotoCGWindowListOptionOnScreenOnly = (1 << 0),
+    kMotoCGWindowListExcludeDesktopElements = (1 << 4),
+    kMotoCGWindowImageBoundsIgnoreFraming = (1 << 0),
+};
+typedef CGImageRef (*MotoCGWindowListCreateImageFn)(
+    CGRect imageRect, MotoCGWindowListOption listOption,
+    MotoCGWindowID windowID, MotoCGWindowImageOption imageOption);
+
+static MotoCGWindowListCreateImageFn MotoCGWindowListCreateImage(void) {
+    static MotoCGWindowListCreateImageFn fn = NULL;
+    static BOOL resolved = NO;
+    if (!resolved) {
+        resolved = YES;
+        void *handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+                              RTLD_LAZY);
+        if (handle != NULL) {
+            fn = (MotoCGWindowListCreateImageFn)dlsym(handle,
+                                                      "CGWindowListCreateImage");
+        }
+    }
+    return fn;
+}
 
 // LaunchServices 私有接口：用于找到 App 自己的数据容器。池文件写在
 // App/Documents 下，即使 App 仍有沙盒也一定能读到，不依赖 TrollStore 的
@@ -503,6 +541,49 @@ static void MotoNavProbe(NSString *format, ...) {
     CFPreferencesAppSynchronize(kMotoNavDomain);
 }
 
+// 落盘诊断：写当前进程自己沙盒的 Documents/MotoNavDiag.txt（高德进程写不了
+// /var/mobile/Documents，但自己的容器随便写），Filza 路径：
+// /var/mobile/Containers/Data/Application/<高德UUID>/Documents/MotoNavDiag.txt
+// 用于区分：没注入 / 注入了但 TCP 连不上 / TCP 正常。
+static void MotoNavDiag(NSString *line) {
+    @autoreleasepool {
+        NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+        NSString *path = [dir stringByAppendingPathComponent:@"MotoNavDiag.txt"];
+        NSString *stamp = [NSString stringWithFormat:@"%.0f %@\n",
+                           [NSDate date].timeIntervalSince1970, line];
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+        if (fh == nil) {
+            [stamp writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        } else {
+            @try {
+                [fh seekToEndOfFile];
+                [fh writeData:[stamp dataUsingEncoding:NSUTF8StringEncoding]];
+            } @catch (NSException *e) {
+            } @finally {
+                [fh closeFile];
+            }
+        }
+    }
+}
+
+// ---- 回环 TCP 通道（前向声明） ---------------------------------------------
+// 高德是沙盒 App，cfprefsd 拒绝其写跨域偏好（实测 navbridge.plist 不生成），
+// 故结构化导航数据与注入心跳改走 127.0.0.1:47823 TCP，与实时画面共用端口、
+// 用 magic 区分帧。完整实现见下方 live 段之后（复用 gMotoNavLiveSocket
+// 与 MotoNavLiveConnect）。
+static int MotoNavLiveConnect(void);
+static BOOL MotoNavTCPSendFrame(const char *magic, const NSData *payload);
+static void MotoNavSendJSON(const char *magic, NSDictionary *dict);
+static void MotoNavSendHello(void);
+static void MotoNavTCPStart(void);
+/// 由 App 经 MCTL 控制帧设置：是否应推送实时画面。收到控制帧后不再读偏好。
+static BOOL gMotoNavLiveWanted = NO;
+static BOOL gMotoNavTCPReceivedControl = NO;
+
 // ---- 字段取值小工具 --------------------------------------------------------
 // 高德 SDK 的属性在不同版本里名字略有差异，全部走 KVC 并逐个 @try，读不到
 // 就当 0/空，绝不把异常抛给高德自己的回调。
@@ -716,6 +797,8 @@ static void MotoNavEmit(BOOL active, NSString *source, NSString *maneuver,
         CFPreferencesAppSynchronize(kMotoNavDomain);
         // Darwin 通知只是让 App 立刻来读，读不到也没关系（App 另有轮询）。
         notify_post(kMotoNavDarwinEvent);
+        // 同步走回环 TCP 发给 App：高德沙盒写不了跨域偏好，TCP 才是可靠通道。
+        MotoNavSendJSON("MNAV", nav);
         NSLog(@"[MotoNav] nav seq=%u active=%d src=%@ man=%@ dist=%um "
               @"remain=%um/%us spd=%u hdg=%u lim=%u ins=%@",
               seq, active ? 1 : 0, src, man, distanceM, remainM, remainS,
@@ -819,6 +902,25 @@ static NSArray<NSString *> *MotoNavArrivedSelectorNames(void) {
     return names;
 }
 
+// 实时画面叠加用的导航状态：主线程（导航回调）写，抓帧后台线程读。
+static volatile BOOL gNavOverlayActive = NO;
+static volatile uint32_t gNavOverlaySegM = 0;
+static volatile uint32_t gNavOverlayRemainM = 0;
+static volatile uint32_t gNavOverlayRemainS = 0;
+static NSString *gNavOverlayRoad = nil;
+static NSString *gNavOverlayInstruction = nil;
+
+static void MotoNavOverlayUpdate(BOOL active, NSString *instruction,
+                                 NSString *road, uint32_t segM,
+                                 uint32_t remainM, uint32_t remainS) {
+    gNavOverlayActive = active;
+    gNavOverlaySegM = segM;
+    gNavOverlayRemainM = remainM;
+    gNavOverlayRemainS = remainS;
+    gNavOverlayRoad = [road copy];
+    gNavOverlayInstruction = [instruction copy];
+}
+
 static void MotoNavHandleAMapUpdate(id manager, id naviInfo) {
     if (naviInfo == nil) return;
     NSNumber *iconNumber = MotoNavKVC(naviInfo, @"iconType");
@@ -854,6 +956,7 @@ static void MotoNavHandleAMapUpdate(id manager, id naviInfo) {
     if (man == nil) man = MotoNavManeuverFromText(road);
     if (man == nil) man = MotoNavManeuverFromText(nextRoad);
     if (man == nil) man = @"unknown";
+    MotoNavOverlayUpdate(active, instruction, road, segM, remainM, remainS);
     MotoNavEmit(active, @"amap", man, instruction, road, nextRoad, segM, remainM,
                 remainS, limit, exitNo);
 }
@@ -994,6 +1097,67 @@ static void MotoNavCPPauseHook(id self, SEL _cmd, NSUInteger reason, id descript
 }
 
 // ---- 安装 ------------------------------------------------------------------
+/// hooked==0 时倾倒真实类名/协议名，用于对齐高德 15.x 的代理协议。
+/// 只跑一次，输出写到高德沙盒 Documents/MotoNavDiag.txt。
+static void MotoNavDumpHookCandidates(void) {
+    static BOOL dumped = NO;
+    if (dumped) return;
+    dumped = YES;
+
+    unsigned int pcount = 0;
+    Protocol *__unsafe_unretained *protocols = objc_copyProtocolList(&pcount);
+    NSMutableString *protoLine = [NSMutableString stringWithString:@"[proto]"];
+    if (protocols != NULL) {
+        for (unsigned int i = 0; i < pcount; ++i) {
+            const char *pn = protocol_getName(protocols[i]);
+            if (pn == NULL) continue;
+            if (strstr(pn, "Navi") || strstr(pn, "Drive") || strstr(pn, "drive")) {
+                [protoLine appendFormat:@" %s", pn];
+            }
+        }
+        free(protocols);
+    }
+    MotoNavDiag(protoLine);
+
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc(sizeof(Class) * (size_t)count);
+    if (classes == NULL) return;
+    count = objc_getClassList(classes, count);
+    int emitted = 0;
+    for (int i = 0; i < count && emitted < 60; ++i) {
+        Class cls = classes[i];
+        if (cls == Nil) continue;
+        const char *name = class_getName(cls);
+        if (name == NULL) continue;
+        if (!strstr(name, "Navi") && !strstr(name, "Drive") &&
+            !strstr(name, "drive")) {
+            continue;
+        }
+        NSMutableString *line =
+            [NSMutableString stringWithFormat:@"[cls] %s:", name];
+        unsigned int mcount = 0;
+        Method *methods = class_copyMethodList(cls, &mcount);
+        int shown = 0;
+        for (unsigned int j = 0; j < mcount && shown < 6; ++j) {
+            const char *sel = sel_getName(method_getName(methods[j]));
+            if (sel == NULL) continue;
+            if (strstr(sel, "update") || strstr(sel, "Update") ||
+                strstr(sel, "arrive") || strstr(sel, "Arrive")) {
+                [line appendFormat:@" %s", sel];
+                shown++;
+            }
+        }
+        if (methods != NULL) free(methods);
+        if (shown > 0) {
+            MotoNavDiag(line);
+            emitted++;
+        }
+    }
+    free(classes);
+    MotoNavDiag([NSString stringWithFormat:@"[dump] done classes=%d", count]);
+}
+
 static NSUInteger MotoNavInstallAMapDelegates(void) {
     MotoNavSwizzleInit();
     int count = objc_getClassList(NULL, 0);
@@ -1056,6 +1220,7 @@ static NSUInteger MotoNavInstallAMapDelegates(void) {
     }
     MotoNavProbe(@"classes=%d delegates=%lu hooked=%lu", count,
                  (unsigned long)candidates.count, (unsigned long)hooked);
+    if (hooked == 0) MotoNavDumpHookCandidates();
     return hooked;
 }
 
@@ -1161,16 +1326,33 @@ static void MotoNavTryInstallCarPlay(void) {
 #define kMotoNavLivePort 47823
 #define kMotoNavLiveNoSigPipe 0x1022  // SO_NOSIGPIPE
 
-static const CGFloat kMotoNavLiveSide = 232.0;
-static const NSTimeInterval kMotoNavLiveInterval = 0.4;
+// 圆屏实测（12-11，串口 spd_dbg_mir + spd_dbg_rx）：
+//   固件侧已不是瓶颈：收到多少帧就渲染多少帧（fps 完全相等，零丢帧），
+//   单帧 12.5(解码) + 76.5(放大) + 8.9(推送) ≈ 98 ms，即 10 fps 余量。
+//   链路参数：2M PHY（tx=2/rx=2）、ATT MTU=517、连接间隔 30ms。
+//   但实测只跑到 18~20 KB/s（320x320 q0.50 → 约 5.6 KB/帧，3.3 fps），
+//   折算约等于「每个连接事件只写出一个 512B 分块」，与射频能力差近 10 倍，
+//   限速在手机端 CoreBluetooth 的写调度，不在圆屏。
+//   目标 12 fps @ 320x320 需要约 68 KB/s，靠 App 侧成批写出去吃满连接事件。
+//   采集间隔取 1/12 s 与目标帧率对齐。
+// 采集边长直接取圆屏的 466：固件完全不做放大，1:1 写屏，比任何插值算法
+// 都锐，同时把固件每帧 77ms 的放大开销整个省掉。
+static const CGFloat kMotoNavLiveSide = 466.0;
+static const NSTimeInterval kMotoNavLiveInterval = 1.0 / 12.0;
 
 static int gMotoNavLiveSocket = -1;
 static uint32_t gMotoNavLiveFrameID = 0;
 static NSTimer *gMotoNavLiveTimer = nil;
+static NSUInteger gMotoNavAMapHookCount = 0;
+static NSUInteger gMotoNavHookRetryTick = 0;
 
 // 开关与模式都由 App 经 CFPreferences 写入；cfprefsd 跨进程可见。
 // 键缺失时按「关闭」处理，避免用户没装新版 App 时插件空转。
 static BOOL MotoNavLiveModeEnabled(void) {
+    // 收到 App 的 MCTL 控制帧后以控制帧为准（高德沙盒读不到跨域偏好）。
+    if (gMotoNavTCPReceivedControl) {
+        return gMotoNavLiveWanted;
+    }
     CFPropertyListRef modeValue = CFPreferencesCopyValue(
         CFSTR("mode"), kMotoNavModeDomain, kCFPreferencesCurrentUser,
         kCFPreferencesCurrentHost);
@@ -1235,35 +1417,229 @@ static BOOL MotoNavLiveWriteAll(const uint8_t *bytes, size_t length) {
     return YES;
 }
 
+// 所有对 gMotoNavLiveSocket 的写必须串行：导航回调线程、实时画面发送
+// （现在在后台队列）与心跳可能并发，不加锁会让帧头和数据交错写坏。
+static NSLock *gMotoNavTCPLock = nil;
+
+static void MotoNavTCPEnsureLock(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gMotoNavTCPLock = [[NSLock alloc] init]; });
+}
+
 static void MotoNavLiveSend(NSData *jpeg, uint16_t width, uint16_t height) {
     if (jpeg.length == 0) return;
-    if (gMotoNavLiveSocket < 0) {
-        gMotoNavLiveSocket = MotoNavLiveConnect();
-        if (gMotoNavLiveSocket < 0) return;
+    MotoNavTCPEnsureLock();
+    [gMotoNavTCPLock lock];
+    @try {
+        if (gMotoNavLiveSocket < 0) {
+            gMotoNavLiveSocket = MotoNavLiveConnect();
+            if (gMotoNavLiveSocket < 0) return;
+        }
+        uint8_t header[16];
+        header[0] = 'M';
+        header[1] = 'F';
+        header[2] = 'R';
+        header[3] = '1';
+        uint32_t frameID = ++gMotoNavLiveFrameID;
+        uint32_t length = (uint32_t)jpeg.length;
+        header[4] = (uint8_t)(frameID >> 24);
+        header[5] = (uint8_t)(frameID >> 16);
+        header[6] = (uint8_t)(frameID >> 8);
+        header[7] = (uint8_t)frameID;
+        header[8] = (uint8_t)(width >> 8);
+        header[9] = (uint8_t)width;
+        header[10] = (uint8_t)(height >> 8);
+        header[11] = (uint8_t)height;
+        header[12] = (uint8_t)(length >> 24);
+        header[13] = (uint8_t)(length >> 16);
+        header[14] = (uint8_t)(length >> 8);
+        header[15] = (uint8_t)length;
+        if (!MotoNavLiveWriteAll(header, sizeof(header)) ||
+            !MotoNavLiveWriteAll((const uint8_t *)jpeg.bytes, jpeg.length)) {
+            return;
+        }
+    } @finally {
+        [gMotoNavTCPLock unlock];
     }
-    uint8_t header[16];
-    header[0] = 'M';
-    header[1] = 'F';
-    header[2] = 'R';
-    header[3] = '1';
-    uint32_t frameID = ++gMotoNavLiveFrameID;
-    uint32_t length = (uint32_t)jpeg.length;
-    header[4] = (uint8_t)(frameID >> 24);
-    header[5] = (uint8_t)(frameID >> 16);
-    header[6] = (uint8_t)(frameID >> 8);
-    header[7] = (uint8_t)frameID;
-    header[8] = (uint8_t)(width >> 8);
-    header[9] = (uint8_t)width;
-    header[10] = (uint8_t)(height >> 8);
-    header[11] = (uint8_t)height;
-    header[12] = (uint8_t)(length >> 24);
-    header[13] = (uint8_t)(length >> 16);
-    header[14] = (uint8_t)(length >> 8);
-    header[15] = (uint8_t)length;
-    if (!MotoNavLiveWriteAll(header, sizeof(header)) ||
-        !MotoNavLiveWriteAll((const uint8_t *)jpeg.bytes, jpeg.length)) {
-        return;
+}
+
+// ---- 回环 TCP 通用通道（实现） ---------------------------------------------
+// 帧格式：magic(4 ASCII) + payloadLen(u32 BE) + payload。MFR1 例外（16 字节头
+// 直接跟 JPEG，见上）。所有写都加锁，因为导航回调线程与 live timer 可能并发。
+
+// gMotoNavTCPLock 与 MotoNavTCPEnsureLock 已提前到 MotoNavLiveSend 之前定义。
+static BOOL gMotoNavTCPHelloSent = NO;
+
+/// 已持锁状态下写满指定字节，失败关闭 socket。
+static BOOL MotoNavTCPWriteAllLocked(const uint8_t *bytes, size_t length) {
+    while (length > 0) {
+        ssize_t sent = send(gMotoNavLiveSocket, bytes, length, 0);
+        if (sent <= 0) {
+            close(gMotoNavLiveSocket);
+            gMotoNavLiveSocket = -1;
+            return NO;
+        }
+        bytes += sent;
+        length -= (size_t)sent;
     }
+    return YES;
+}
+
+/// 加锁发送原始字节流（header + payload，无 length 前缀），自动连接。
+static BOOL MotoNavTCPSendRaw(const void *header, size_t headerLen,
+                              const void *payload, size_t payloadLen) {
+    MotoNavTCPEnsureLock();
+    [gMotoNavTCPLock lock];
+    BOOL ok = NO;
+    @try {
+        if (gMotoNavLiveSocket < 0) {
+            gMotoNavLiveSocket = MotoNavLiveConnect();
+        }
+        if (gMotoNavLiveSocket >= 0) {
+            ok = MotoNavTCPWriteAllLocked((const uint8_t *)header, headerLen);
+            if (ok && payloadLen > 0) {
+                ok = MotoNavTCPWriteAllLocked((const uint8_t *)payload, payloadLen);
+            }
+            if (!ok) {
+                close(gMotoNavLiveSocket);
+                gMotoNavLiveSocket = -1;
+            }
+        }
+    } @finally {
+        [gMotoNavTCPLock unlock];
+    }
+    return ok;
+}
+
+/// 发送 magic(4) + len(u32 BE) + payload。
+static BOOL MotoNavTCPSendFrame(const char *magic, const NSData *payload) {
+    uint8_t header[8];
+    header[0] = (uint8_t)magic[0];
+    header[1] = (uint8_t)magic[1];
+    header[2] = (uint8_t)magic[2];
+    header[3] = (uint8_t)magic[3];
+    uint32_t len = payload ? (uint32_t)payload.length : 0;
+    header[4] = (uint8_t)(len >> 24);
+    header[5] = (uint8_t)(len >> 16);
+    header[6] = (uint8_t)(len >> 8);
+    header[7] = (uint8_t)len;
+    return MotoNavTCPSendRaw(header, 8,
+                             payload ? payload.bytes : NULL,
+                             payload ? payload.length : 0);
+}
+
+static NSData *MotoNavJSONData(NSDictionary *dict) {
+    if (dict == nil) return nil;
+    NSError *err = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:dict options:0 error:&err];
+    if (json == nil) NSLog(@"[MotoNav] tcp json serialize failed %@", err);
+    return json;
+}
+
+static void MotoNavSendJSON(const char *magic, NSDictionary *dict) {
+    NSData *json = MotoNavJSONData(dict);
+    if (json == nil) return;
+    if (!MotoNavTCPSendFrame(magic, json)) {
+        NSLog(@"[MotoNav] tcp send %s failed (app not listening?)", magic);
+    } else if (strcmp(magic, "MNAV") == 0) {
+        // 导航数据发送成功，60s 一条落盘确认数据流。
+        static CFAbsoluteTime lastOk = 0;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - lastOk > 60.0) {
+            lastOk = now;
+            MotoNavDiag(@"mnav sent ok");
+        }
+    }
+}
+
+/// 进程启动后发一次心跳，让 App 确认插件已注入本进程。
+static void MotoNavSendHello(void) {
+    if (gMotoNavTCPHelloSent) return;
+    NSDictionary *hello = @{
+        @"pid": @((int)getpid()),
+        @"bundle": @"com.autonavi.amap",
+        @"ts": @((uint32_t)time(NULL)),
+    };
+    NSData *json = MotoNavJSONData(hello);
+    if (json != nil && MotoNavTCPSendFrame("MHEL", json)) {
+        gMotoNavTCPHelloSent = YES;
+        NSLog(@"[MotoNav] tcp hello sent (app connected)");
+        MotoNavDiag(@"tcp hello sent (app connected)");
+    } else {
+        // 读循环每 0.5s 重试，失败诊断限流 30s 一条，避免刷爆文件。
+        static CFAbsoluteTime lastFailLog = 0;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (now - lastFailLog > 30.0) {
+            lastFailLog = now;
+            MotoNavDiag(@"tcp hello failed (app not listening?)");
+        }
+    }
+}
+
+/// 后台线程：收 App 的 MCTL 控制帧驱动 live 开关；断线重连并重发心跳。
+static void MotoNavTCPReadLoop(void) {
+    NSMutableData *pending = [NSMutableData data];
+    uint8_t buf[4096];
+    while (YES) {
+        MotoNavTCPEnsureLock();
+        [gMotoNavTCPLock lock];
+        int fd = gMotoNavLiveSocket;
+        [gMotoNavTCPLock unlock];
+        if (fd < 0) {
+            [NSThread sleepForTimeInterval:0.5];
+            MotoNavSendHello();
+            continue;
+        }
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            MotoNavTCPEnsureLock();
+            [gMotoNavTCPLock lock];
+            if (gMotoNavLiveSocket == fd) { close(fd); gMotoNavLiveSocket = -1; }
+            [gMotoNavTCPLock unlock];
+            gMotoNavTCPHelloSent = NO;
+            [NSThread sleepForTimeInterval:0.5];
+            MotoNavSendHello();
+            continue;
+        }
+        @autoreleasepool {
+            [pending appendBytes:buf length:(NSUInteger)n];
+            while (pending.length >= 8) {
+                const uint8_t *h = (const uint8_t *)pending.bytes;
+                if (!(h[0] == 'M' && h[1] == 'C' && h[2] == 'T' && h[3] == 'L')) {
+                    [pending replaceBytesInRange:NSMakeRange(0, 1) withBytes:NULL length:0];
+                    continue;
+                }
+                uint32_t len = ((uint32_t)h[4] << 24) | ((uint32_t)h[5] << 16) |
+                               ((uint32_t)h[6] << 8) | h[7];
+                if (len > 64 * 1024) {
+                    [pending replaceBytesInRange:NSMakeRange(0, 1) withBytes:NULL length:0];
+                    continue;
+                }
+                if (pending.length < 8 + len) break;
+                NSData *payload = [pending subdataWithRange:NSMakeRange(8, len)];
+                [pending replaceBytesInRange:NSMakeRange(0, 8 + len) withBytes:NULL length:0];
+                NSError *e = nil;
+                id obj = [NSJSONSerialization JSONObjectWithData:payload options:0 error:&e];
+                if ([obj isKindOfClass:[NSDictionary class]]) {
+                    NSDictionary *ctl = (NSDictionary *)obj;
+                    NSNumber *en = ctl[@"enabled"];
+                    NSString *mode = ctl[@"mode"];
+                    gMotoNavLiveWanted = (en != nil && en.boolValue) &&
+                                         [mode isEqualToString:@"live"];
+                    gMotoNavTCPReceivedControl = YES;
+                    NSLog(@"[MotoNav] mctl enabled=%@ mode=%@ liveWanted=%d",
+                          en, mode, gMotoNavLiveWanted);
+                }
+            }
+        }
+    }
+}
+
+static void MotoNavTCPStart(void) {
+    MotoNavSendHello();
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        MotoNavTCPReadLoop();
+    });
 }
 
 // CarPlay 场景优先（车机正在导航时手机本体会被收起），其次是手机前台场景。
@@ -1296,6 +1672,714 @@ static UIWindow *MotoNavLiveCaptureWindow(void) {
     return best;
 }
 
+// 把整幅 CGImage 裁中心正方形并缩放到 kMotoNavLiveSide。调用方持有 shot。
+// 高质量下采样：按 2 倍逐级缩小，每级都是一次覆盖整个像素足迹的采样，
+// 等效面积平均，细节保留远好于单次大幅缩小。
+// 注意：这里不能用 CoreImage —— 在 SpringBoard 里创建 CIContext 会让
+// 看门狗把桌面拖黑，实测装机即黑屏。
+static UIImage *MotoNavRenderScaled(CGImageRef image, CGFloat w, CGFloat h) {
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h)
+                                               format:format];
+    return [renderer imageWithActions:^(
+                         UIGraphicsImageRendererContext *context) {
+        CGContextSetInterpolationQuality(context.CGContext,
+                                         kCGInterpolationHigh);
+        CGContextDrawImage(context.CGContext, CGRectMake(0, 0, w, h), image);
+    }];
+}
+
+static UIImage *MotoNavCropScale(CGImageRef shot,
+                                 UIGraphicsImageRenderer *renderer) {
+    (void)renderer;
+    if (shot == NULL) return nil;
+    const size_t pw = CGImageGetWidth(shot);
+    const size_t ph = CGImageGetHeight(shot);
+    if (pw < 32 || ph < 32) return nil;
+    const size_t crop = MIN(pw, ph);
+    CGImageRef square = CGImageCreateWithImageInRect(
+        shot, CGRectMake((pw - crop) / 2, (ph - crop) / 2, crop, crop));
+    if (square == NULL) return nil;
+    const CGFloat side = kMotoNavLiveSide;
+    // 源图是整幅地图纹理的中心方形（约 1080x1080），压到 466 属于 2 倍以上
+    // 下采样。单次 CGContextDrawImage 在这种倍率下只按 2x2 源像素取样，
+    // 会丢掉大部分细节，文字边缘直接糊掉；kCGInterpolationHigh 主要作用于
+    // 放大，对缩小几乎没有改善。先逐级减半把这个倍率压到 2 倍以内，最后
+    // 一步缩放到目标边长，即可拿到接近面积平均的结果。
+    CGImageRef current = CGImageRetain(square);
+    CGImageRelease(square);
+    size_t current_w = crop;
+    while (current != NULL && current_w > static_cast<size_t>(side) * 2) {
+        const CGFloat next = static_cast<CGFloat>(current_w / 2);
+        UIImage *step = MotoNavRenderScaled(current, next, next);
+        CGImageRelease(current);
+        if (step == nil || step.CGImage == NULL) {
+            current = NULL;
+            break;
+        }
+        current = CGImageRetain(step.CGImage);
+        current_w = current_w / 2;
+    }
+    UIImage *result = nil;
+    if (current != NULL) {
+        result = MotoNavRenderScaled(current, side, side);
+        CGImageRelease(current);
+    }
+    return result;
+}
+
+// ---- ReplayKit 屏幕采集 ----------------------------------------------------
+// 高德地图是独立的 GPU 合成层，所有视图重绘类截图都拿不到它（实测
+// drawViewHierarchy / renderInContext / CGWindowListCreateImage /
+// UIScreen _image 全部无效），只有系统级屏幕采集能拿到包含地图的最终
+// 合成帧。故用 ReplayKit 的 startCaptureWithHandler 持续采集，只缓存
+// 最新一帧，避免每帧转换与内存增长。
+// 全部走动态调用：不依赖 ReplayKit 头文件，也不需要链接该框架。
+static BOOL gMotoNavCaptureStarted = NO;
+static BOOL gMotoNavCaptureFailed = NO;
+static CVPixelBufferRef gMotoNavLatestPixel = NULL;
+static NSUInteger gMotoNavCaptureFrames = 0;
+static NSObject *gMotoNavCaptureLock = nil;
+
+static void MotoNavCaptureStorePixel(CVPixelBufferRef pixel) {
+    if (pixel == NULL) return;
+    CVPixelBufferRef copy = (CVPixelBufferRef)CFRetain(pixel);
+    if (gMotoNavCaptureLock == nil) gMotoNavCaptureLock = [NSObject new];
+    @synchronized (gMotoNavCaptureLock) {
+        if (gMotoNavLatestPixel != NULL) CFRelease(gMotoNavLatestPixel);
+        gMotoNavLatestPixel = copy;
+    }
+    gMotoNavCaptureFrames++;
+}
+
+static CVPixelBufferRef MotoNavCaptureTakePixel(void) {
+    if (gMotoNavCaptureLock == nil) return NULL;
+    @synchronized (gMotoNavCaptureLock) {
+        if (gMotoNavLatestPixel == NULL) return NULL;
+        return (CVPixelBufferRef)CFRetain(gMotoNavLatestPixel);
+    }
+}
+
+static void MotoNavCaptureStartIfNeeded(void) {
+    if (gMotoNavCaptureStarted || gMotoNavCaptureFailed) return;
+    gMotoNavCaptureStarted = YES;
+    Class recorderClass = NSClassFromString(@"RPScreenRecorder");
+    if (recorderClass == Nil) {
+        gMotoNavCaptureFailed = YES;
+        MotoNavDiag(@"replaykit: RPScreenRecorder missing");
+        return;
+    }
+    id recorder = ((id (*)(id, SEL))objc_msgSend)(
+        recorderClass, NSSelectorFromString(@"sharedRecorder"));
+    if (recorder == nil) {
+        gMotoNavCaptureFailed = YES;
+        MotoNavDiag(@"replaykit: sharedRecorder nil");
+        return;
+    }
+    @try {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(
+            recorder, NSSelectorFromString(@"setMicrophoneEnabled:"), NO);
+    } @catch (NSException *exception) {
+    }
+    SEL startSel =
+        NSSelectorFromString(@"startCaptureWithHandler:completionHandler:");
+    if (![recorder respondsToSelector:startSel]) {
+        gMotoNavCaptureFailed = YES;
+        MotoNavDiag(@"replaykit: startCapture unavailable");
+        return;
+    }
+    void (^handler)(CMSampleBufferRef, NSInteger, NSError *) =
+        ^(CMSampleBufferRef sampleBuffer, NSInteger type, NSError *error) {
+          // RPSampleBufferTypeVideo == 1
+          if (type != 1 || sampleBuffer == NULL) return;
+          CVPixelBufferRef pixel =
+              (CVPixelBufferRef)CMSampleBufferGetImageBuffer(sampleBuffer);
+          if (pixel != NULL) MotoNavCaptureStorePixel(pixel);
+        };
+    void (^completion)(NSError *) = ^(NSError *error) {
+      if (error != nil) {
+          gMotoNavCaptureFailed = YES;
+          MotoNavDiag([NSString stringWithFormat:@"replaykit start failed: %@",
+                       error.localizedDescription]);
+      } else {
+          MotoNavDiag(@"replaykit capture started");
+      }
+    };
+    @try {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(recorder, startSel, handler,
+                                                  completion);
+    } @catch (NSException *exception) {
+        gMotoNavCaptureFailed = YES;
+        MotoNavDiag(@"replaykit start exception");
+    }
+}
+
+static void MotoNavCaptureStop(void) {
+    if (!gMotoNavCaptureStarted || gMotoNavCaptureFailed) return;
+    gMotoNavCaptureStarted = NO;
+    Class recorderClass = NSClassFromString(@"RPScreenRecorder");
+    if (recorderClass == Nil) return;
+    id recorder = ((id (*)(id, SEL))objc_msgSend)(
+        recorderClass, NSSelectorFromString(@"sharedRecorder"));
+    if (recorder == nil) return;
+    SEL stopSel = NSSelectorFromString(@"stopCaptureWithHandler:");
+    if ([recorder respondsToSelector:stopSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(recorder, stopSel,
+                                                 ^(NSError *error){});
+        } @catch (NSException *exception) {
+        }
+    }
+    MotoNavDiag(@"replaykit capture stopped");
+}
+
+// 取最新采集帧并直接渲染成 side×side 的 UIImage：在 CIContext 里一次
+// 完成中心方形裁剪与缩放，避免「先出全屏大图再丢弃缩放」的双重开销。
+// 必须在后台队列调用。
+static UIImage *MotoNavCaptureTakeImage(CGFloat side) {
+    CVPixelBufferRef pixel = MotoNavCaptureTakePixel();
+    if (pixel == NULL) return nil;
+    UIImage *result = nil;
+    @try {
+        if (CVPixelBufferGetWidth(pixel) >= 32 &&
+            CVPixelBufferGetHeight(pixel) >= 32) {
+            CIImage *ci = [CIImage imageWithCVPixelBuffer:pixel];
+            const CGRect extent = ci.extent;
+            const CGFloat cropSide = MIN(extent.size.width, extent.size.height);
+            const CGRect crop =
+                CGRectMake((extent.size.width - cropSide) * 0.5,
+                           (extent.size.height - cropSide) * 0.5, cropSide,
+                           cropSide);
+            CIImage *cropped = [ci imageByCroppingToRect:crop];
+            const CGFloat scale = side / cropSide;
+            CIImage *scaled = [cropped imageByApplyingTransform:
+                                            CGAffineTransformMakeScale(scale,
+                                                                       scale)];
+            static CIContext *sContext = nil;
+            if (sContext == nil) {
+                sContext = [CIContext contextWithOptions:@{
+                    kCIContextUseSoftwareRenderer : @NO
+                }];
+            }
+            CGImageRef cg = [sContext createCGImage:scaled fromRect:scaled.extent];
+            if (cg != NULL) {
+                result = [UIImage imageWithCGImage:cg];
+                CGImageRelease(cg);
+            }
+        }
+    } @catch (NSException *exception) {
+        result = nil;
+    }
+    CFRelease(pixel);
+    return result;
+}
+
+// 采集帧的裁剪 / 缩放 / JPEG 编码全部很重，放在串行后台队列执行，
+// 主线程只做「取最新帧并投递」，否则会拖慢高德自身的 UI 渲染。
+// 忙时直接丢弃新帧：实时画面只追最新一帧，积压反而增加延迟。
+static dispatch_queue_t gMotoNavFrameQueue = nil;
+static NSObject *gMotoNavFrameBusyLock = nil;
+static BOOL gMotoNavFrameEncoding = NO;
+
+// 自适应 JPEG 质量：链路带宽固定，帧越小帧率越高，而帧大小随地图细节波动。
+// 按上一帧字节数闭环调整，把单帧压在 kMotoNavLiveFrameTargetBytes 附近：
+// 超了就降质量保帧率，明显偏小就升质量换清晰度。
+//
+// 下限必须足够低，否则闭环退化成「一路降到底」：加圆形遮罩后 320x320 下
+// q=0.30 仍能压出约 9.9KB，比当时的 8KB 目标还大，于是每一帧都只走降质量
+// 分支、质量被钉在下限上，字节数却始终超过目标（串口实测 9899 恒定）。
+// 放到 0.20 之后目标才真正落在可达到区间内，闭环恢复调节能力。
+//
+// 源分辨率就是面板原生 466x466，不再有任何放大；码率预算全部用于画质。
+// 链路实测约 31KB/s，15KB/帧折算约 2.1fps。
+static const NSUInteger kMotoNavLiveFrameTargetBytes = 15 * 1024;
+static CGFloat gMotoNavLiveQuality = 0.50;
+static const CGFloat kMotoNavLiveQualityFloor = 0.16;
+static const CGFloat kMotoNavLiveQualityCeil = 0.62;
+
+// 圆屏面板的有效显示区是 466 方图的内接圆，方图四角落在物理不可见的区域，
+// 却照样参与 JPEG 压缩、白吃掉约两成字节预算。这里先把圆外涂黑再编码：面板
+// 上看到的画面完全不变，省下的字节全部回到可见圆内，等于同码率下白赚画质。
+static UIImage *MotoNavCircleMaskImage(UIImage *image) {
+    if (image == nil) return nil;
+    const CGFloat side = kMotoNavLiveSide;
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)
+                                               format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+      CGContextRef context = ctx.CGContext;
+      [[UIColor blackColor] setFill];
+      UIRectFill(CGRectMake(0, 0, side, side));
+      CGContextAddEllipseInRect(context, CGRectMake(0, 0, side, side));
+      CGContextClip(context);
+      [image drawInRect:CGRectMake(0, 0, side, side)];
+    }];
+}
+
+static NSData *MotoNavLiveEncodeJPEG(UIImage *image) {
+    NSData *jpeg =
+        UIImageJPEGRepresentation(MotoNavCircleMaskImage(image),
+                                 gMotoNavLiveQuality);
+    if (jpeg.length == 0) return nil;
+    if (jpeg.length > kMotoNavLiveFrameTargetBytes) {
+        gMotoNavLiveQuality =
+            MAX(kMotoNavLiveQualityFloor, gMotoNavLiveQuality - 0.06);
+    } else if (jpeg.length < kMotoNavLiveFrameTargetBytes * 3 / 4) {
+        gMotoNavLiveQuality =
+            MIN(kMotoNavLiveQualityCeil, gMotoNavLiveQuality + 0.03);
+    }
+    return jpeg;
+}
+
+// 采集与发送解耦。原来编码块里同步调用 MotoNavLiveSend()，而这条回环 TCP
+// 写会一直阻塞到 BLE 把整帧发完（实测 169ms）；这期间 12Hz 的抓帧 tick 全
+// 被 gMotoNavFrameEncoding 挡掉，于是每帧之间有 62ms 链路纯空转，占整个帧
+// 周期的 27%。现在编码完成的帧只丢进「最新帧」槽位，由独立发送线程负责写
+// 链路：链路一空闲就有帧可发，旧帧自动被新帧覆盖，延迟不会累积。
+static NSData *gMotoNavPendingJPEG = nil;
+static NSLock *gMotoNavPendingLock = nil;
+static dispatch_semaphore_t gMotoNavSendSignal = nil;
+
+static void MotoNavSendPumpStart(void) {
+    // 采集与编码在后台队列、发送在主线程 tick 之外的路径上调用，用
+    // dispatch_once 保证只拉起一个发送线程，不会出现两个泵交替写帧。
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      gMotoNavPendingLock = [NSLock new];
+      gMotoNavSendSignal = dispatch_semaphore_create(0);
+      dispatch_queue_t queue =
+          dispatch_queue_create("org.example.motogps.framesend", NULL);
+      dispatch_async(queue, ^{
+        for (;;) {
+            @autoreleasepool {
+                dispatch_semaphore_wait(gMotoNavSendSignal,
+                                        DISPATCH_TIME_FOREVER);
+                NSData *jpeg = nil;
+                [gMotoNavPendingLock lock];
+                jpeg = gMotoNavPendingJPEG;
+                gMotoNavPendingJPEG = nil;
+                [gMotoNavPendingLock unlock];
+                if (jpeg.length > 0) {
+                    MotoNavLiveSend(jpeg, (uint16_t)kMotoNavLiveSide,
+                                    (uint16_t)kMotoNavLiveSide);
+                }
+            }
+        }
+      });
+    });
+}
+
+static void MotoNavLiveSendLatest(NSData *jpeg) {
+    if (jpeg.length == 0) return;
+    MotoNavSendPumpStart();
+    [gMotoNavPendingLock lock];
+    gMotoNavPendingJPEG = jpeg;
+    [gMotoNavPendingLock unlock];
+    dispatch_semaphore_signal(gMotoNavSendSignal);
+}
+
+static void MotoNavSendCapturedFrame(void) {
+    if (gMotoNavFrameQueue == nil) {
+        gMotoNavFrameQueue =
+            dispatch_queue_create("org.example.motogps.liveframe", NULL);
+        gMotoNavFrameBusyLock = [NSObject new];
+    }
+    @synchronized (gMotoNavFrameBusyLock) {
+        if (gMotoNavFrameEncoding) return;
+        gMotoNavFrameEncoding = YES;
+    }
+    dispatch_async(gMotoNavFrameQueue, ^{
+      @autoreleasepool {
+        UIImage *image = MotoNavCaptureTakeImage(kMotoNavLiveSide);
+        if (image != nil) {
+            // 质量与 kMotoNavLiveSide 一起决定帧字节数，进而决定实际帧率。
+            NSData *jpeg = MotoNavLiveEncodeJPEG(image);
+            if (jpeg.length > 0 && jpeg.length <= 96 * 1024) {
+                static int sDumpTick = 0;
+                if (++sDumpTick % 15 == 1) {
+                    NSString *path = [[NSHomeDirectory()
+                        stringByAppendingPathComponent:@"Documents"]
+                        stringByAppendingPathComponent:@"motogps_live_frame.jpg"];
+                    [jpeg writeToFile:path atomically:NO];
+                }
+                MotoNavLiveSendLatest(jpeg);
+            }
+        }
+        @synchronized (gMotoNavFrameBusyLock) {
+            gMotoNavFrameEncoding = NO;
+        }
+      }
+    });
+}
+
+// ---- 高德地图视图快照 ------------------------------------------------------
+// 高德地图提供 -takeSnapshotInRect:timeOut:callback:：直接返回包含路线、
+// 车辆与 3D 建筑图层的地图画面。这条路不需要系统录屏授权（ReplayKit 每次
+// 启动都会弹「允许录屏」），开销也远小于全屏采集编码。
+// 运行时按「方法是否响应」探测视图，不绑定具体类名，兼容高德各版本。
+static BOOL gMotoNavMapSnapshotBusy = NO;
+static NSTimeInterval gMotoNavMapSnapshotAt = 0;
+static BOOL gMotoNavMapSnapshotLogged = NO;
+static NSUInteger gMotoNavMapMissingTicks = 0;
+static NSUInteger gMotoNavMapSnapshotFailures = 0;
+
+static BOOL MotoNavMapViewResponds(id view) {
+    return [view respondsToSelector:@selector(takeSnapshotInRect:timeOut:callback:)] ||
+           [view respondsToSelector:@selector(takeSnapshotInRect:callback:)];
+}
+
+static UIView *gMotoNavLargestMapView = nil;
+static CGFloat gMotoNavLargestMapArea = 0;
+
+static void MotoNavScanMapViews(UIView *root) {
+    if (root == nil) return;
+    if (MotoNavMapViewResponds(root)) {
+        const CGFloat area = root.bounds.size.width * root.bounds.size.height;
+        if (area > gMotoNavLargestMapArea) {
+            gMotoNavLargestMapArea = area;
+            gMotoNavLargestMapView = root;
+        }
+    }
+    for (UIView *sub in root.subviews) MotoNavScanMapViews(sub);
+}
+
+// 导航页常同时存在主地图与顶部车道图/路口放大图。取面积最大的那个，
+// 否则会把顶部小图当主图，导致圆屏只显示顶上一条。
+static UIView *MotoNavFindMapView(UIView *root) {
+    gMotoNavLargestMapView = nil;
+    gMotoNavLargestMapArea = 0;
+    MotoNavScanMapViews(root);
+    return gMotoNavLargestMapView;
+}
+
+static UIImage *MotoNavSquareImage(CGImageRef shot) {
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(kMotoNavLiveSide,
+                                                                 kMotoNavLiveSide)
+                                               format:format];
+    return MotoNavCropScale(shot, renderer);
+}
+
+static NSString *MotoNavOverlayDistanceText(void) {
+    uint32_t m = gNavOverlaySegM > 0 ? gNavOverlaySegM : gNavOverlayRemainM;
+    if (m == 0) return @"";
+    if (m >= 1000) return [NSString stringWithFormat:@"%.1fkm", m / 1000.0];
+    return [NSString stringWithFormat:@"%um", (unsigned)m];
+}
+
+static NSString *MotoNavOverlayTimeText(void) {
+    if (gNavOverlayRemainS == 0) return @"";
+    uint32_t minutes = (gNavOverlayRemainS + 59) / 60;
+    if (minutes >= 60) {
+        return [NSString stringWithFormat:@"%u小时%u分", minutes / 60,
+                                          minutes % 60];
+    }
+    return [NSString stringWithFormat:@"%u分钟", (unsigned)minutes];
+}
+
+// CarPlay 的转弯卡片/剩余时间属于 UIKit 层，Metal 抓帧拿不到，
+// 这里用导航回调里的数据把卡片补画到实时画面顶部。
+static UIImage *MotoNavOverlayCard(UIImage *base) {
+    if (base == nil || !gNavOverlayActive) return base;
+    const CGFloat side = base.size.width;
+    if (side < 64) return base;
+    NSString *line1 = gNavOverlayInstruction.length > 0
+                          ? gNavOverlayInstruction
+                          : gNavOverlayRoad;
+    NSString *dist = MotoNavOverlayDistanceText();
+    NSString *time = MotoNavOverlayTimeText();
+    NSString *line2 = nil;
+    if (time.length > 0 && dist.length > 0) {
+        line2 = [NSString stringWithFormat:@"%@ · %@", time, dist];
+    } else if (time.length > 0) {
+        line2 = time;
+    } else if (dist.length > 0) {
+        line2 = dist;
+    }
+    if (line1.length == 0 && line2.length == 0) return base;
+    UIGraphicsImageRendererFormat *format =
+        [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:base.size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+      [base drawInRect:CGRectMake(0, 0, side, side)];
+      const CGFloat barH = side * 0.28;
+      [[UIColor colorWithWhite:0.0 alpha:0.62] setFill];
+      UIRectFill(CGRectMake(0, 0, side, barH));
+      const CGFloat pad = side * 0.05;
+      const CGFloat font1 = MAX(11.0, side * 0.055);
+      const CGFloat font2 = MAX(10.0, side * 0.048);
+      NSDictionary *a1 = @{
+          NSFontAttributeName : [UIFont boldSystemFontOfSize:font1],
+          NSForegroundColorAttributeName : UIColor.whiteColor
+      };
+      NSDictionary *a2 = @{
+          NSFontAttributeName : [UIFont systemFontOfSize:font2],
+          NSForegroundColorAttributeName :
+              [UIColor colorWithWhite:0.88 alpha:1.0]
+      };
+      if (line1.length > 0) {
+          [line1 drawInRect:CGRectMake(pad, side * 0.03, side - pad * 2,
+                                       font1 * 1.35)
+             withAttributes:a1];
+      }
+      if (line2.length > 0) {
+          [line2 drawInRect:CGRectMake(pad, side * 0.03 + font1 * 1.4,
+                                       side - pad * 2, font2 * 1.35)
+             withAttributes:a2];
+      }
+    }];
+}
+
+static void MotoNavSendFrameImage(UIImage *image) {
+    if (image == nil) return;
+    UIImage *frame = MotoNavSquareImage(image.CGImage);
+    if (frame == nil) return;
+    frame = MotoNavOverlayCard(frame);
+    if (frame == nil) return;
+    // Metal 纹理这条路是高德地图的实际主路径，编码质量由自适应闭环统一
+    // 控制在 ~7 KB/帧（见 MotoNavLiveEncodeJPEG）。
+    NSData *jpeg = MotoNavLiveEncodeJPEG(frame);
+    if (jpeg.length == 0 || jpeg.length > 96 * 1024) return;
+    // 诊断落盘：每 15 帧覆盖写一张，Filza 直接看发出去的图长什么样。
+    static int sDumpTick = 0;
+    if (++sDumpTick % 15 == 1) {
+        NSString *path = [[NSHomeDirectory()
+            stringByAppendingPathComponent:@"Documents"]
+            stringByAppendingPathComponent:@"motogps_live_frame.jpg"];
+        [jpeg writeToFile:path atomically:NO];
+    }
+    MotoNavLiveSendLatest(jpeg);
+}
+
+// ---- CAMetalLayer 纹理捕获 -------------------------------------------------
+// 高德导航的地图渲染类不响应 takeSnapshotInRect（实测找不到该视图），
+// 地图由 Metal 直接画进 CAMetalLayer。hook nextDrawable 记住最近一帧的
+// 纹理，抓帧时用 blit 读回像素——不需要系统录屏授权，也不依赖视图类名。
+static __weak id<MTLTexture> gMotoNavMetalTexture = nil;
+static BOOL gMotoNavMetalIsWide = NO;
+static BOOL gMotoNavMetalWideLogged = NO;
+static IMP gMotoNavOriginalNextDrawable = NULL;
+
+static id MotoNavHookedNextDrawable(id self, SEL _cmd) {
+    id drawable = NULL;
+    if (gMotoNavOriginalNextDrawable != NULL) {
+        drawable = ((id (*)(id, SEL))gMotoNavOriginalNextDrawable)(self, _cmd);
+    }
+    if (drawable != nil) {
+        @try {
+            id<MTLTexture> texture = [drawable texture];
+            if (texture != nil) {
+                CGRect bounds = [(CALayer *)self bounds];
+                // CarPlay 场景优先：车机屏是宽屏（宽 > 高），且导航在
+                // 外部显示场景中持续渲染，手机主屏锁屏/切后台都不影响。
+                // 一旦拿到宽屏帧就固定优先用它，避免被手机竖屏层覆盖。
+                const BOOL wide = bounds.size.width > bounds.size.height * 1.2;
+                if (wide) {
+                    gMotoNavMetalTexture = texture;
+                    gMotoNavMetalIsWide = YES;
+                    if (!gMotoNavMetalWideLogged) {
+                        gMotoNavMetalWideLogged = YES;
+                        MotoNavDiag([NSString stringWithFormat:
+                            @"metal layer: CarPlay wide %.0fx%.0f tex=%lux%lu",
+                            bounds.size.width, bounds.size.height,
+                            (unsigned long)texture.width,
+                            (unsigned long)texture.height]);
+                    }
+                } else if (!gMotoNavMetalIsWide || gMotoNavMetalTexture == nil) {
+                    // CarPlay 断开或宽屏帧已释放时，回落到手机竖屏层。
+                    gMotoNavMetalTexture = texture;
+                    gMotoNavMetalIsWide = NO;
+                }
+            }
+        } @catch (NSException *exception) {
+            gMotoNavMetalTexture = nil;
+        }
+    }
+    return drawable;
+}
+
+static void MotoNavInstallMetalHook(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    installed = YES;
+    Class layerClass = NSClassFromString(@"CAMetalLayer");
+    if (layerClass == Nil) {
+        MotoNavDiag(@"metal hook: CAMetalLayer missing");
+        return;
+    }
+    SEL sel = NSSelectorFromString(@"nextDrawable");
+    Method method = class_getInstanceMethod(layerClass, sel);
+    if (method == NULL) {
+        MotoNavDiag(@"metal hook: nextDrawable missing");
+        return;
+    }
+    gMotoNavOriginalNextDrawable = method_getImplementation(method);
+    method_setImplementation(method, (IMP)MotoNavHookedNextDrawable);
+    MotoNavDiag(@"metal hook installed");
+}
+
+static UIImage *MotoNavTakeMetalImage(void) {
+    id<MTLTexture> texture = gMotoNavMetalTexture;
+    if (texture == nil || texture.width < 200 || texture.height < 200) return nil;
+    UIImage *result = nil;
+    @try {
+        id<MTLDevice> device = texture.device;
+        // 只读回中心正方形：CarPlay 是 1920x720 这类宽屏，整图读回要
+        // 5MB 以上，中心方形直接把读回量砍掉一半以上，也省掉后续裁剪。
+        const NSUInteger side = MIN(texture.width, texture.height);
+        const NSUInteger originX = (texture.width - side) / 2;
+        const NSUInteger originY = (texture.height - side) / 2;
+        const NSUInteger bytesPerRow = side * 4;
+        id<MTLCommandQueue> queue = [device newCommandQueue];
+        id<MTLBuffer> buffer =
+            [device newBufferWithLength:bytesPerRow * side
+                                options:MTLResourceStorageModeShared];
+        if (buffer != nil && queue != nil) {
+            id<MTLCommandBuffer> command = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+            [blit copyFromTexture:texture
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(originX, originY, 0)
+                       sourceSize:MTLSizeMake(side, side, 1)
+                         toBuffer:buffer
+                destinationOffset:0
+           destinationBytesPerRow:bytesPerRow
+         destinationBytesPerImage:0];
+            [blit endEncoding];
+            [command commit];
+            [command waitUntilCompleted];
+            CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+            CGContextRef ctx = CGBitmapContextCreate(
+                buffer.contents, side, side, 8, bytesPerRow, space,
+                kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+            if (ctx != NULL) {
+                CGImageRef cg = CGBitmapContextCreateImage(ctx);
+                if (cg != NULL) {
+                    result = [UIImage imageWithCGImage:cg];
+                    CGImageRelease(cg);
+                }
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(space);
+        }
+    } @catch (NSException *exception) {
+        result = nil;
+    }
+    return result;
+}
+
+// 发起一次地图快照；返回 YES 表示本次 tick 已交给快照处理。
+static BOOL MotoNavTryMapSnapshot(UIView *mapView) {
+    if (mapView == nil) return NO;
+    const NSTimeInterval now = CACurrentMediaTime();
+    if (gMotoNavMapSnapshotBusy) {
+        // 回调迟到的版本也别把路径永久卡死：1 秒后强制复位重试。
+        if (now - gMotoNavMapSnapshotAt < 1.0) return YES;
+        gMotoNavMapSnapshotBusy = NO;
+    }
+    gMotoNavMapSnapshotBusy = YES;
+    gMotoNavMapSnapshotAt = now;
+    const CGRect rect = mapView.bounds;
+    void (^callback)(UIImage *) = ^(UIImage *snapshot) {
+      gMotoNavMapSnapshotBusy = NO;
+      if (snapshot == nil) {
+          gMotoNavMapSnapshotFailures++;
+          if (!gMotoNavMapSnapshotLogged) {
+              gMotoNavMapSnapshotLogged = YES;
+              MotoNavDiag(@"map snapshot: callback nil");
+          }
+          return;
+      }
+      gMotoNavMapSnapshotFailures = 0;
+      if (!gMotoNavMapSnapshotLogged) {
+          gMotoNavMapSnapshotLogged = YES;
+          MotoNavDiag([NSString stringWithFormat:
+              @"map snapshot ok %@ class=%@",
+              NSStringFromCGSize(snapshot.size),
+              NSStringFromClass([mapView class])]);
+      }
+      MotoNavSendFrameImage(snapshot);
+    };
+    @try {
+        if ([mapView respondsToSelector:@selector(takeSnapshotInRect:timeOut:callback:)]) {
+            ((void (*)(id, SEL, CGRect, NSTimeInterval, id))objc_msgSend)(
+                mapView, @selector(takeSnapshotInRect:timeOut:callback:), rect,
+                0.8, callback);
+        } else {
+            // 旧版本只有 takeSnapshotInRect:callback:（默认超时）。
+            ((void (*)(id, SEL, CGRect, id))objc_msgSend)(
+                mapView, @selector(takeSnapshotInRect:callback:), rect,
+                callback);
+        }
+    } @catch (NSException *exception) {
+        gMotoNavMapSnapshotBusy = NO;
+        if (!gMotoNavMapSnapshotLogged) {
+            gMotoNavMapSnapshotLogged = YES;
+            MotoNavDiag([NSString stringWithFormat:@"map snapshot exception %@",
+                         exception.reason]);
+        }
+        return NO;
+    }
+    return YES;
+}
+
+// 一次性窗口清单诊断：若所有截图路径都拿不到地图，用它判断地图
+// 渲染在哪个窗口/图层。
+// 只打印与地图/GPU 相关的视图，定位地图渲染层的真实类名。
+static void MotoNavDumpViewTree(UIView *view, int depth) {
+    if (view == nil || depth > 14) return;
+    NSString *cls = NSStringFromClass(view.class);
+    NSString *layerCls = NSStringFromClass(view.layer.class);
+    if ([layerCls containsString:@"Metal"] || [layerCls containsString:@"GL"] ||
+        [cls containsString:@"Map"] || [cls containsString:@"Navi"]) {
+        MotoNavDiag([NSString stringWithFormat:
+            @"view %@ frame=%@ layer=%@ hidden=%d",
+            cls, NSStringFromCGRect(view.frame), layerCls, view.isHidden]);
+    }
+    for (UIView *sub in view.subviews) MotoNavDumpViewTree(sub, depth + 1);
+}
+
+static void MotoNavDumpWindows(void) {
+    static BOOL dumped = NO;
+    if (dumped) return;
+    dumped = YES;
+    @try {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        NSArray<UIWindow *> *windows =
+            [UIApplication sharedApplication].windows;
+#pragma clang diagnostic pop
+        MotoNavDiag([NSString stringWithFormat:@"windows=%lu",
+                     (unsigned long)windows.count]);
+        for (UIWindow *w in windows) {
+            MotoNavDiag([NSString stringWithFormat:
+                @"win %@ frame=%@ level=%.0f hidden=%d alpha=%.2f layer=%@",
+                NSStringFromClass(w.class), NSStringFromCGRect(w.frame),
+                w.windowLevel, w.isHidden, w.alpha,
+                NSStringFromClass(w.layer.class)]);
+            MotoNavDumpViewTree(w, 0);
+        }
+    } @catch (NSException *exception) {
+        MotoNavDiag(@"windows dump exception");
+    }
+}
+
 static UIImage *MotoNavLiveCapture(UIWindow *window) {
     CGRect bounds = window.bounds;
     CGFloat side = MIN(bounds.size.width, bounds.size.height);
@@ -1308,6 +2392,67 @@ static UIImage *MotoNavLiveCapture(UIWindow *window) {
         [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(kMotoNavLiveSide,
                                                                  kMotoNavLiveSide)
                                                format:format];
+    MotoNavDumpWindows();
+
+    static NSString *sCapturePath = nil;
+
+    // ReplayKit 采集路径不在这里：它要走后台队列编码，见 MotoNavLiveTick。
+    // 下面是采集不可用时的同步兜底（只能截到 UIKit 层，不含 GPU 地图）。
+
+    // 路径 1：-[UIScreen _image]（CGS 合成缓冲，越狱环境 App 进程可用，
+    // 包含 GPU 地图层）。实测新 iOS 上该私有 API 已失效。
+    @try {
+        UIScreen *screen = window.windowScene.screen ?: UIScreen.mainScreen;
+        SEL sel = NSSelectorFromString(@"_image");
+        if ([screen respondsToSelector:sel]) {
+            UIImage *img = ((UIImage *(*)(id, SEL))objc_msgSend)(screen, sel);
+            UIImage *result = MotoNavCropScale(img.CGImage, renderer);
+            if (result != nil) {
+                if (sCapturePath == nil) {
+                    sCapturePath = @"screen _image";
+                    MotoNavDiag(@"live capture path: screen _image");
+                }
+                return result;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+
+    // 路径 2：CGWindowListCreateImage（旧系统可用，保留尝试）。
+    CGImageRef shot = NULL;
+    @try {
+        MotoCGWindowListCreateImageFn createImage =
+            MotoCGWindowListCreateImage();
+        if (createImage != NULL) {
+            shot = createImage(
+                CGRectNull,
+                (MotoCGWindowListOption)(kMotoCGWindowListOptionOnScreenOnly |
+                                         kMotoCGWindowListExcludeDesktopElements),
+                kMotoCGNullWindowID, kMotoCGWindowImageBoundsIgnoreFraming);
+        }
+    } @catch (NSException *exception) {
+        if (shot != NULL) {
+            CGImageRelease(shot);
+            shot = NULL;
+        }
+    }
+    if (shot != NULL) {
+        UIImage *result = MotoNavCropScale(shot, renderer);
+        CGImageRelease(shot);
+        if (result != nil) {
+            if (sCapturePath == nil) {
+                sCapturePath = @"CGWindowList";
+                MotoNavDiag(@"live capture path: CGWindowList");
+            }
+            return result;
+        }
+    } else if (sCapturePath == nil) {
+        static NSUInteger sNullCount = 0;
+        if (++sNullCount <= 3)
+            MotoNavDiag(@"live capture: CGWindowListCreateImage NULL");
+    }
+
+    // 兜底：视图快照（部分系统限制 App 进程调用窗口服务器截图）。
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
       CGContextRef cg = context.CGContext;
       CGFloat scale = kMotoNavLiveSide / side;
@@ -1316,8 +2461,7 @@ static UIImage *MotoNavLiveCapture(UIWindow *window) {
                             -(bounds.origin.y + (bounds.size.height - side) / 2.0));
       BOOL drew = NO;
       @try {
-          // 地图是 GPU 图层，renderInContext 会漏内容，优先走视图快照。
-          drew = [window drawViewHierarchyInRect:bounds afterScreenUpdates:NO];
+          drew = [window drawViewHierarchyInRect:bounds afterScreenUpdates:YES];
       } @catch (NSException *exception) {
           drew = NO;
       }
@@ -1331,17 +2475,88 @@ static UIImage *MotoNavLiveCapture(UIWindow *window) {
     }];
 }
 
+// Metal 抓取（blit + 等 GPU 完成）与 JPEG 编码都重，放后台串行队列，
+// 主线程只投递一帧引用，避免拖慢高德 UI。忙时直接丢帧，只追最新画面，
+// 延迟不会累积。
+static void MotoNavScheduleMetalFrame(void) {
+    if (gMotoNavFrameQueue == nil) {
+        gMotoNavFrameQueue =
+            dispatch_queue_create("org.example.motogps.liveframe", NULL);
+        gMotoNavFrameBusyLock = [NSObject new];
+    }
+    @synchronized (gMotoNavFrameBusyLock) {
+        if (gMotoNavFrameEncoding) return;
+        gMotoNavFrameEncoding = YES;
+    }
+    dispatch_async(gMotoNavFrameQueue, ^{
+      @autoreleasepool {
+        UIImage *image = MotoNavTakeMetalImage();
+        if (image != nil) MotoNavSendFrameImage(image);
+        @synchronized (gMotoNavFrameBusyLock) {
+            gMotoNavFrameEncoding = NO;
+        }
+      }
+    });
+}
+
 static void MotoNavLiveTick(void) {
     @autoreleasepool {
-        if (!gMotoNavLastActive) return;  // 没在导航就别抓，省电也免得推错画面
-        if (!MotoNavLiveModeEnabled()) return;
+        // 导航代理通常在用户开始导航后才创建，启动时和 5 秒后的两次扫描
+        // 很容易全部错过。未挂到回调前持续低频补扫，保证导航信息能恢复。
+        gMotoNavHookRetryTick++;
+        if (gMotoNavHookRetryTick % 10 == 0) {
+            if (gMotoNavAMapHookCount == 0) {
+                gMotoNavAMapHookCount = MotoNavInstallAMapDelegates();
+                MotoNavInstallAMapStopHooks();
+            }
+            MotoNavTryInstallCarPlay();
+        }
+
+        // 实时画面不能依赖结构化导航回调：不同高德版本的私有回调可能
+        // 全部变更，但只要高德窗口在前台，画面镜像仍应独立工作。
+        if (!MotoNavLiveModeEnabled()) {
+            // 关掉模式就停采集，避免系统录制指示常驻。
+            MotoNavCaptureStop();
+            gMotoNavMapMissingTicks = 0;
+            return;
+        }
+        // 高德在前台即可采集；窗口只用于兜底快照。
         UIWindow *window = MotoNavLiveCaptureWindow();
         if (window == nil) return;
+        MotoNavDumpWindows();
+        MotoNavInstallMetalHook();
+        // 首选 Metal 纹理捕获：直接拿高德地图的 GPU 渲染结果，
+        // 不需要录屏授权，也不依赖地图视图类名。抓取与编码在后台队列。
+        if (gMotoNavMetalTexture != nil) {
+            MotoNavScheduleMetalFrame();
+            return;
+        }
+
+        // 其次高德地图自带的快照 API（部分版本可用）。
+        UIView *mapView = MotoNavFindMapView(window);
+        if (mapView != nil && gMotoNavMapSnapshotFailures <= 20) {
+            gMotoNavMapMissingTicks = 0;
+            MotoNavTryMapSnapshot(mapView);
+            return;
+        }
+
+        // 找不到地图视图（多半不在导航页）才启用 ReplayKit 兜底。
+        // 60 帧（约 30 秒）都找不到才启动，避免没必要时弹录屏授权。
+        if (++gMotoNavMapMissingTicks > 60) {
+            MotoNavCaptureStartIfNeeded();
+            if (gMotoNavCaptureFrames > 0) {
+                MotoNavSendCapturedFrame();
+                return;
+            }
+        }
+
+        // 最后兜底：同步视图快照（只能截到 UIKit 层）。
         UIImage *image = MotoNavLiveCapture(window);
         if (image == nil) return;
-        NSData *jpeg = UIImageJPEGRepresentation(image, 0.5);
+        // 与主路径统一走自适应质量，否则切到兜底路径时观感会突然变糊。
+        NSData *jpeg = MotoNavLiveEncodeJPEG(image);
         if (jpeg.length == 0 || jpeg.length > 96 * 1024) return;
-        MotoNavLiveSend(jpeg, (uint16_t)kMotoNavLiveSide, (uint16_t)kMotoNavLiveSide);
+        MotoNavLiveSendLatest(jpeg);
     }
 }
 
@@ -1364,8 +2579,13 @@ static void MotoNavLiveStart(void) {
 
 static void MotoNavStart(void) {
     @autoreleasepool {
+        // 启动回环 TCP：发心跳让 App 确认插件已注入，并接收 MCTL 控制帧。
+        MotoNavTCPStart();
         MotoNavProbe(@"start pid=%d", (int)getpid());
         NSUInteger hooked = MotoNavInstallAMapDelegates();
+        gMotoNavAMapHookCount = hooked;
+        MotoNavDiag([NSString stringWithFormat:@"start hooked=%lu home=%@",
+                     (unsigned long)hooked, NSHomeDirectory()]);
         MotoNavInstallAMapStopHooks();
         MotoNavTryInstallCarPlay();
         MotoNavLiveStart();
@@ -1373,8 +2593,9 @@ static void MotoNavStart(void) {
             // AMapNaviKit 可能在启动稍后才加载，5 秒后补扫一次（交换本身幂等）。
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                             if (MotoNavInstallAMapDelegates() == 0) {
-                                 MotoNavProbe(@"amap delegates still 0");
+                             gMotoNavAMapHookCount = MotoNavInstallAMapDelegates();
+                             if (gMotoNavAMapHookCount == 0) {
+                                 MotoNavProbe(@"amap delegates still 0; periodic retry enabled");
                              }
                              MotoNavInstallAMapStopHooks();
                              MotoNavTryInstallCarPlay();
@@ -1394,6 +2615,36 @@ static void MotoNavStart(void) {
         MotoNavEmit(NO, @"amap", @"unknown", @"", @"", @"", 0, 0, 0, 0, 0);
     }
 }
+
+// 实验：让高德在后台仍按"前台"状态驱动自己的地图渲染。
+// iOS 默认在 App 进入后台后停止 UI 合成与 display link 回调，
+// 投屏会因此冻结。这里让高德进程以为始终在前台，尽量让它继续
+// 渲染地图；能否真正继续出帧取决于高德内部的渲染驱动方式。
+%group MotoNavBackgroundHooks
+%hook UIApplication
+- (UIApplicationState)applicationState {
+    return UIApplicationStateActive;
+}
+- (BOOL)isProtectedDataAvailable {
+    return YES;
+}
+%end
+%hook UIScene
+- (UISceneActivationState)activationState {
+    return UISceneActivationStateForegroundActive;
+}
+%end
+%hook NSNotificationCenter
+- (void)postNotificationName:(NSNotificationName)aName object:(id)anObject {
+    if ([aName isEqualToString:UIApplicationDidEnterBackgroundNotification] ||
+        [aName isEqualToString:UISceneDidEnterBackgroundNotification] ||
+        [aName isEqualToString:UISceneWillDeactivateNotification]) {
+        return;
+    }
+    %orig;
+}
+%end
+%end
 
 %group MotoNotificationHooks
 
@@ -1527,10 +2778,17 @@ playLightsAndSirens:(BOOL)playLightsAndSirens
         // 这里刻意不调用 MotoNotifyLog（沙盒里写不了 /var/mobile/Documents），
         // 也不初始化 BB/SB 私有类钩子与来电观察。
         NSLog(@"[MotoNav] tweak loaded pid=%d bundle=%@", (int)getpid(), bundle);
+        MotoNavDiag([NSString stringWithFormat:@"ctor loaded pid=%d bundle=%@",
+                     (int)getpid(), bundle]);
         dispatch_async(dispatch_get_main_queue(), ^{
+          %init(MotoNavBackgroundHooks);
           MotoNavStart();
         });
         return;
     }
     NSLog(@"[MotoNotify] skip pid=%d bundle=%@", (int)getpid(), bundle);
+    if (![bundle isEqualToString:@"com.apple.springboard"]) {
+        MotoNavDiag([NSString stringWithFormat:@"ctor skip pid=%d bundle=%@",
+                     (int)getpid(), bundle]);
+    }
 }
