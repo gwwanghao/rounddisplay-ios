@@ -50,6 +50,8 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsCarousel = false
     var supportsThemeBackground = false
     var supportsNavFrameMirror = false
+    var supportsDeviceSettings = false
+    var supportsSettingsPage = false
 }
 
 enum BLECarouselError: LocalizedError {
@@ -317,7 +319,7 @@ final class ESP32BLECentral: NSObject {
     /// phone-side buffer, not how quickly the terminal application drains its
     /// RX queue. Pace application frames instead of bursting every fragment in
     /// one run-loop turn.
-    private static let writeWithoutResponsePacingMs: UInt64 = 15
+    private static let writeWithoutResponsePacingMs: UInt64 = 4
     private static let mapSceneCapability: UInt32 = 1 << 7
     private static let displayPageOrderCapability: UInt32 = 1 << 8
     var displayPageOrder: Int16 = 57
@@ -333,6 +335,11 @@ final class ESP32BLECentral: NSObject {
     /// Zero keeps the firmware's own default; only sent when the firmware
     /// advertises the hold-time capability.
     private var displayNoticeHoldMs: UInt16 = 0
+    private var displayAmapMirrorEnabled = false
+    private var displayPageSwipeMode: UInt8 = 0
+    /// 圆屏设置页是否可见，以及手机端算路方式（0 驾车 / 1 步行 / 2 骑行）。
+    private var displaySettingsPageEnabled = true
+    private var displayTravelMode: UInt8 = 0
     private var extendedPageOrder: UInt16 = 0
     private var displaySettingsPending = true
     private var displayRebootPending = false
@@ -351,7 +358,11 @@ final class ESP32BLECentral: NSObject {
         speedShowKph: UInt8,
         speedColorKph: UInt8,
         speedColor565: UInt16,
-        noticeHoldSeconds: Int = 5
+        noticeHoldSeconds: Int = 5,
+        amapMirrorEnabled: Bool = false,
+        pageSwipeMode: UInt8 = 0,
+        settingsPageEnabled: Bool = true,
+        travelMode: UInt8 = 0
     ) {
         displayBrightness = brightness
         extendedPageOrder = order
@@ -363,9 +374,13 @@ final class ESP32BLECentral: NSObject {
         displaySpeedShowKph = speedShowKph
         displaySpeedColorKph = speedColorKph
         displaySpeedColor565 = speedColor565
-        displayNoticeHoldMs = snapshot.supportsNoticeHold
-            ? UInt16(min(30, max(1, noticeHoldSeconds)) * 1000)
-            : 0
+        // 不能在这里按当前连接能力清零：App 通常在连接前就同步偏好，
+        // 否则连上支持 notice-hold 的固件后仍会携带 0，导致编码校验失败。
+        displayNoticeHoldMs = UInt16(min(30, max(1, noticeHoldSeconds)) * 1000)
+        displayAmapMirrorEnabled = amapMirrorEnabled
+        displayPageSwipeMode = min(1, pageSwipeMode)
+        displaySettingsPageEnabled = settingsPageEnabled
+        displayTravelMode = min(2, travelMode)
         displaySettingsPending = true
         flushDisplaySettings()
     }
@@ -612,6 +627,14 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsDisplayClock ? UInt32(Date().timeIntervalSince1970) : 0
     }
 
+    /// 旧固件不认识 notice-hold 时继续省略；新固件需要该前置块才能定位
+    /// 尾部设备设置，历史值为 0 时补一个合法默认值。
+    private var effectiveNoticeHoldMs: UInt16 {
+        guard snapshot.supportsNoticeHold else { return 0 }
+        if displayNoticeHoldMs == 0 { return 5_000 }
+        return min(30_000, max(1_000, displayNoticeHoldMs))
+    }
+
     private func flushDisplaySettings() {
         if displayRebootPending {
             guard protocolReady, snapshot.supportsDeviceReboot,
@@ -631,12 +654,22 @@ final class ESP32BLECentral: NSObject {
                     speedShowKph: displaySpeedShowKph,
                     speedColorKph: displaySpeedColorKph,
                     speedColor565: displaySpeedColor565,
-                    noticeHoldMs: displayNoticeHoldMs
+                    noticeHoldMs: effectiveNoticeHoldMs,
+                    amapMirrorEnabled: displayAmapMirrorEnabled,
+                    pageSwipeMode: displayPageSwipeMode,
+                    includeDeviceSettings: snapshot.supportsDeviceSettings,
+                    settingsPageEnabled: displaySettingsPageEnabled,
+                    travelMode: displayTravelMode,
+                    includeSettingsPage: snapshot.supportsSettingsPage
                 ))
                 displayRebootPending = false
                 displaySettingsPending = false
             } catch {
-                recoverFromTransportError(error.localizedDescription)
+                // 这是本地偏好编码失败，不是 GATT 链路故障。不能因此拆掉
+                // 正常连接；跳过本次同步，导航/媒体等功能继续工作。
+                trace("display settings encode skipped: \(error.localizedDescription)")
+                displayRebootPending = false
+                displaySettingsPending = false
             }
             return
         }
@@ -659,7 +692,13 @@ final class ESP32BLECentral: NSObject {
                     speedShowKph: displaySpeedShowKph,
                     speedColorKph: displaySpeedColorKph,
                     speedColor565: displaySpeedColor565,
-                    noticeHoldMs: displayNoticeHoldMs
+                    noticeHoldMs: effectiveNoticeHoldMs,
+                    amapMirrorEnabled: displayAmapMirrorEnabled,
+                    pageSwipeMode: displayPageSwipeMode,
+                    includeDeviceSettings: snapshot.supportsDeviceSettings,
+                    settingsPageEnabled: displaySettingsPageEnabled,
+                    travelMode: displayTravelMode,
+                    includeSettingsPage: snapshot.supportsSettingsPage
                 ))
             } else if snapshot.supportsDisplayCalibration {
                 try send(codec.encodeDisplaySettings(
@@ -692,7 +731,8 @@ final class ESP32BLECentral: NSObject {
             }
             displaySettingsPending = false
         } catch {
-            recoverFromTransportError(error.localizedDescription)
+            trace("display settings encode skipped: \(error.localizedDescription)")
+            displaySettingsPending = false
         }
     }
 
@@ -813,6 +853,7 @@ final class ESP32BLECentral: NSObject {
         reconnectTask = nil
         reconnectAttempt = 0
         reconnectDueAtMs = 0
+        trace("entered background; maintaining=\(shouldMaintainConnection) peripheral=\(peripheral?.state.rawValue ?? -1)")
         connectKnownPeripheralOrScan()
     }
 
@@ -942,12 +983,16 @@ final class ESP32BLECentral: NSObject {
                         interrupted = true
                         break
                     }
+                    // 必须把当前帧发到最后一个分块：固件按 offset 顺序重组，
+                    // 中途放弃会让这一帧永远收不齐（圆屏镜像超时退出）。
+                    // 实时性靠「只保留最新待发帧」保证：发送期间新帧覆盖
+                    // pendingNavFrame，本帧发完后循环自然取最新画面。
                     guard self.protocolReady, let codec = self.codec else {
                         interrupted = true
                         break
                     }
-                    if self.outboundFrames.count > 64 {
-                        try? await Task.sleep(for: .milliseconds(24))
+                    if self.outboundFrames.count > 16 {
+                        try? await Task.sleep(for: .milliseconds(8))
                         continue
                     }
                     let end = min(offset + 2_048, frame.jpeg.count)
@@ -1469,6 +1514,10 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.themeBackgroundCapability != 0
                 snapshot.supportsNavFrameMirror =
                     peerCapabilities & MotoBLEProtocolCodec.navFrameMirrorCapability != 0
+                snapshot.supportsDeviceSettings =
+                    peerCapabilities & MotoBLEProtocolCodec.deviceSettingsCapability != 0
+                snapshot.supportsSettingsPage =
+                    peerCapabilities & MotoBLEProtocolCodec.settingsPageCapability != 0
                 snapshot.connection = .connected(
                     name: peripheral?.name ?? "roundDisplay"
                 )
@@ -1610,6 +1659,7 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsCarousel = false
         snapshot.supportsThemeBackground = false
         snapshot.supportsNavFrameMirror = false
+        snapshot.supportsDeviceSettings = false
         navFrameTask?.cancel()
         navFrameTask = nil
         pendingNavFrame = nil
@@ -2429,9 +2479,11 @@ extension ESP32BLECentral: CBCentralManagerDelegate {
         cancelTransportTeardown()
         peripheral.delegate = nil
         self.peripheral = nil
+        trace("link disconnected; error=\(error?.localizedDescription ?? "none") background=\(UIApplication.shared.applicationState == .background) desired=\(shouldMaintainConnection)")
         snapshot.connection = shouldMaintainConnection
             ? .failed(message: error?.localizedDescription ?? "设备连接已断开，等待重连")
             : .idle
+        // 统一交给后台重连任务，避免这里裸 connect 与定时器重复发起连接。
         scheduleReconnect()
     }
 }

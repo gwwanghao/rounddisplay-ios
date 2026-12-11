@@ -91,6 +91,14 @@ struct DeviceDetailView: View {
             }
 
             Section {
+                Picker("圆屏翻页手势", selection: Binding(
+                    get: { model.pageSwipeMode },
+                    set: { model.setPageSwipeMode($0) }
+                )) {
+                    Text("左右滑动").tag(0)
+                    Text("上下滑动").tag(1)
+                }
+                .pickerStyle(.segmented)
                 NavigationLink {
                     DisplayPagesView(model: model)
                 } label: {
@@ -221,15 +229,6 @@ struct DisplayPagesView: View {
                     set: { model.setAmapMirrorEnabled($0) }
                 ))
                 if model.amapMirrorEnabled {
-                    Picker("投屏方式", selection: Binding(
-                        get: { model.amapMirrorMode },
-                        set: { model.setAmapMirrorMode($0) }
-                    )) {
-                        ForEach(AmapMirrorMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
                     Text(mirrorStatusText)
                         .font(.subheadline)
                         .foregroundStyle(Moto.inkSecondary)
@@ -237,7 +236,7 @@ struct DisplayPagesView: View {
             } header: {
                 Text("高德导航投屏")
             } footer: {
-                Text("「实时画面」把高德车道级导航画面截取后实时推到圆屏（约 2 帧/秒，画面会放大到圆屏分辨率）；「导航信息」把转向指引、剩余距离与车速送入圆屏导航页。均支持手机直连与 CarPlay 高德；需安装越狱插件 Moto Notify Bridge，安装或更新后请重新打开高德。")
+                Text("开启后把高德导航画面持续投到圆屏。需安装新版 Moto Notify Bridge 并允许本 App 使用定位，切换到高德时才能继续转发；安装或更新插件后请重新打开高德。")
             }
 
             Section {
@@ -336,10 +335,20 @@ struct DisplayPagesView: View {
                 .onMove { source, destination in
                     model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
                 }
+                Toggle(isOn: Binding(
+                    get: { model.displaySettingsPageEnabled },
+                    set: { model.setDisplaySettingsPageEnabled($0) }
+                )) {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "gearshape")
+                        Text("设置").foregroundStyle(Moto.ink)
+                    }
+                }
+                .disabled(model.deviceReady && !model.device.supportsSettingsPage)
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」后可上下拖动调整顺序，排序会同步到圆屏。")
+                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」后可上下拖动调整顺序，排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。")
             }
 
             Section {
@@ -382,13 +391,16 @@ struct DisplayPagesView: View {
 
     /// 插件侧是否还在送数据。没有事件时给排障提示，有事件时给相对时间。
     private var mirrorStatusText: String {
-        guard let last = model.mirrorLastEventAt else {
-            return "等待插件数据（请确认已安装越狱插件并重启高德）"
+        if let last = model.mirrorLastEventAt {
+            let seconds = max(0, Int(Date().timeIntervalSince(last)))
+            if seconds < 5 { return "刚刚收到高德导航数据" }
+            if seconds < 60 { return "\(seconds) 秒前收到高德导航数据" }
+            return "\(seconds / 60) 分钟前收到高德导航数据"
         }
-        let seconds = max(0, Int(Date().timeIntervalSince(last)))
-        if seconds < 5 { return "刚刚收到高德导航数据" }
-        if seconds < 60 { return "\(seconds) 秒前收到高德导航数据" }
-        return "\(seconds / 60) 分钟前收到高德导航数据"
+        if model.mirrorPluginConnected {
+            return "插件已连接，等待高德开始导航"
+        }
+        return "插件未连接（请确认已安装越狱插件、respring 并重启高德）"
     }
 
     private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {
@@ -481,8 +493,8 @@ struct ClassicFacePreview: View {
         ride.zoneAverageKPH = 58
         ride.zoneLimitKPH = 60
         ride.zoneProgressPermille = 620
-        // 墨黑 S2 / 雾白 S4 both draw the right elbow matching the turn icon.
-        ride.demoState = theme == .mist ? 3 : 1
+        // 墨黑 S2 / 暗金 S4 both draw the right elbow matching the turn icon.
+        ride.demoState = theme == .gold ? 3 : 1
         return RoundFace(content: .ride(ride), theme: theme)
     }
 

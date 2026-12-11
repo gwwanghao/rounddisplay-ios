@@ -322,6 +322,10 @@ enum Capability : std::uint32_t {
   CapabilityNoticeHold = 1U << 28U,
   // Real-time Amap picture frames (NavFrameChunk 0x1F).
   CapabilityNavFrameMirror = 1U << 29U,
+  // 设备设置同步能力位。
+  CapabilityDeviceSettings = 1U << 30U,
+  // 设置页同步：设备设置块末尾追加 settings_page_enabled + travel_mode 两字节。
+  CapabilitySettingsPage = 1U << 31U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -426,6 +430,8 @@ enum class DisplayPage : std::uint8_t {
   Compass = 2,
   Music = 3,
   Camera = 4,
+  // 固件设置页固定追加在页序末尾。
+  Settings = 7,
 };
 
 enum NavigationFlag : std::uint16_t {
@@ -654,6 +660,16 @@ struct DisplaySettings {
   // zero leaves the firmware default in place.
   std::uint16_t notice_hold_ms = 0;
   bool has_notice_hold = false;
+  // 设备设置块紧随 notice_hold：高德导航投屏总开关和翻页方式。
+  // 仅 has_device_settings=true 时追加 enabled u8 + page_swipe_mode u8。
+  bool amap_mirror_enabled = true;
+  std::uint8_t page_swipe_mode = 0;
+  bool has_device_settings = false;
+  // 设置页同步块紧随设备设置块，仅当固件声明 CapabilitySettingsPage 时追加：
+  // settings_page_enabled u8（0/1）+ travel_mode u8（0 驾车 / 1 步行 / 2 骑行）。
+  bool settings_page_enabled = true;
+  std::uint8_t travel_mode = 0;
+  bool has_settings_page = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
@@ -668,7 +684,13 @@ struct DisplaySettings {
            speed_color_rgb565 == rhs.speed_color_rgb565 &&
            has_speed_style == rhs.has_speed_style &&
            notice_hold_ms == rhs.notice_hold_ms &&
-           has_notice_hold == rhs.has_notice_hold;
+           has_notice_hold == rhs.has_notice_hold &&
+           amap_mirror_enabled == rhs.amap_mirror_enabled &&
+           page_swipe_mode == rhs.page_swipe_mode &&
+           has_device_settings == rhs.has_device_settings &&
+           settings_page_enabled == rhs.settings_page_enabled &&
+           travel_mode == rhs.travel_mode &&
+           has_settings_page == rhs.has_settings_page;
   }
 };
 
@@ -801,6 +823,8 @@ enum class DeviceCommandKind : std::uint8_t {
   MapFollow = 21,
   CameraStartRecording = 22,
   CameraStopRecording = 23,
+  // 设备设置项发生变化。
+  SettingChanged = 24,
 };
 
 constexpr std::uint16_t kUnknownTouchCoordinate = 0xFFFFU;
@@ -814,6 +838,10 @@ struct DeviceCommand {
   std::uint32_t event_time_ms = 0;
   GeoPointE6 browse_focus{};  // GCJ-02, appended only for MapBrowse.
   std::uint32_t camera_token = 0;  // Appended only for camera start/stop.
+  // 仅 SettingChanged 携带：0=高德导航投屏总开关(value 0/1)，
+  // 1=主题(value 0/16)，2=翻页方式(value 0=左右滑，1=上下滑)。
+  std::uint8_t setting_id = 0;
+  std::int32_t value = 0;
 
   bool operator==(const DeviceCommand& rhs) const noexcept;
 };
