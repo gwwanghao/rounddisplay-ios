@@ -212,6 +212,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly) int32_t browseLatitudeE6;
 @property(nonatomic, readonly) int32_t browseLongitudeE6;
 @property(nonatomic, readonly) uint32_t cameraToken;
+/// SettingChanged 的设置项 ID 和有符号设置值；其他命令固定为 0。
+@property(nonatomic, readonly) uint8_t settingID;
+@property(nonatomic, readonly) int32_t settingValue;
 @end
 
 @interface MotoBLEConnectionStatus : NSObject
@@ -268,6 +271,8 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t carouselCapability;
 @property(class, nonatomic, readonly) uint32_t themeBackgroundCapability;
 @property(class, nonatomic, readonly) uint32_t navFrameMirrorCapability;
+/// 固件支持设备设置同步及 SettingChanged 命令。
+@property(class, nonatomic, readonly) uint32_t deviceSettingsCapability;
 /// Firmware accepts the optional notification-banner hold time in DisplaySettings.
 @property(class, nonatomic, readonly) uint32_t noticeHoldCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
@@ -335,7 +340,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                      (MotoBLECarouselAssetInput *)asset
                                                  error:(NSError **)error;
 
-/// 圆屏主题背景：每个主题（0 墨黑 / 1 雾白 / 2 GTA）可单独设置默认、纯色或
+/// 圆屏主题背景：每个主题（0 墨黑 / 1 暗金 / 2 GTA）可单独设置默认、纯色或
 /// 照片。Photo 模式 data 为 466x466 小端 RGB565，需按 offset 顺序分块上传；
 /// Color/Default 模式 data 为空且只需一包。仅当固件声明
 /// `themeBackgroundCapability` 时发送。
@@ -418,6 +423,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                       speedColorKph:(uint8_t)speedColorKph
                                                       speedColor565:(uint16_t)speedColor565
                                                        noticeHoldMs:(uint16_t)noticeHoldMs
+                                                  amapMirrorEnabled:(BOOL)amapMirrorEnabled
+                                                     pageSwipeMode:(uint8_t)pageSwipeMode
+                                              includeDeviceSettings:(BOOL)includeDeviceSettings
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;

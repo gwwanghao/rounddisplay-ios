@@ -75,6 +75,7 @@ moto::ble::DisplayPage DisplayPageFromName(NSString *name) {
   if ([name isEqualToString:@"compass"]) return moto::ble::DisplayPage::Compass;
   if ([name isEqualToString:@"music"]) return moto::ble::DisplayPage::Music;
   if ([name isEqualToString:@"camera"]) return moto::ble::DisplayPage::Camera;
+  if ([name isEqualToString:@"settings"]) return moto::ble::DisplayPage::Settings;
   return moto::ble::DisplayPage::Navigation;
 }
 
@@ -141,8 +142,11 @@ moto::ble::NavigationSnapshot SnapshotFromInput(
   snapshot.accuracy_dm = input.accuracyDecimeters;
   snapshot.cross_track_dm = input.crossTrackDecimeters;
   snapshot.roundabout_exit = input.roundaboutExit;
-  snapshot.road_name = input.roadName.UTF8String ?: "";
-  snapshot.instruction = input.instructionText.UTF8String ?: "";
+  // 高德投屏的中文指令/路名经常超协议上限，超长会让 encode 报
+  // StringTooLong，触发 transport recovery 断连重连死循环。
+  // 上限与 ble_protocol.cpp 匿名 namespace 的 kMax* 常量对齐。
+  snapshot.road_name = TruncateUTF8(input.roadName, 63);
+  snapshot.instruction = TruncateUTF8(input.instructionText, 95);
   return snapshot;
 }
 
@@ -372,7 +376,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                         moto::ble::CapabilityMapBrowse |
                         moto::ble::CapabilityActionCamera |
                         moto::ble::CapabilityAheadGuidance |
-                        moto::ble::CapabilityNavFrameMirror;
+                        moto::ble::CapabilityNavFrameMirror |
+                        moto::ble::CapabilityDeviceSettings;
   status.session_id = session_id;
   status.max_frame_size =
       static_cast<std::uint16_t>(storage->maximum_frame_size);
@@ -499,6 +504,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @property(nonatomic, readwrite) int32_t browseLatitudeE6;
 @property(nonatomic, readwrite) int32_t browseLongitudeE6;
 @property(nonatomic, readwrite) uint32_t cameraToken;
+@property(nonatomic, readwrite) uint8_t settingID;
+@property(nonatomic, readwrite) int32_t settingValue;
 @end
 
 @implementation MotoBLEDeviceCommand
@@ -613,6 +620,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 
 + (uint32_t)navFrameMirrorCapability {
   return moto::ble::CapabilityNavFrameMirror;
+}
+
++ (uint32_t)deviceSettingsCapability {
+  return moto::ble::CapabilityDeviceSettings;
 }
 
 + (uint32_t)noticeHoldCapability {
@@ -932,6 +943,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                                               speedColorKph:(uint8_t)speedColorKph
                                               speedColor565:(uint16_t)speedColor565
                                                 noticeHoldMs:(uint16_t)noticeHoldMs
+                                           amapMirrorEnabled:(BOOL)amapMirrorEnabled
+                                              pageSwipeMode:(uint8_t)pageSwipeMode
+                                       includeDeviceSettings:(BOOL)includeDeviceSettings
                                                       error:(NSError **)error {
   moto::ble::DisplaySettings settings;
   settings.brightness_percent = brightness;
@@ -955,6 +969,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   // The hold time sits after the speed-style block, so it needs that block too.
   settings.notice_hold_ms = noticeHoldMs;
   settings.has_notice_hold = settings.has_speed_style && noticeHoldMs != 0U;
+  // 仅支持 CapabilityDeviceSettings 的固件接收尾部设置块。
+  settings.amap_mirror_enabled = amapMirrorEnabled;
+  settings.page_swipe_mode = pageSwipeMode;
+  settings.has_device_settings = includeDeviceSettings;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }
@@ -1100,6 +1118,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   value.browseLatitudeE6 = command->browse_focus.latitude_e6;
   value.browseLongitudeE6 = command->browse_focus.longitude_e6;
   value.cameraToken = command->camera_token;
+  value.settingID = command->setting_id;
+  value.settingValue = command->value;
   inbound.deviceCommand = value;
   return inbound;
 }
