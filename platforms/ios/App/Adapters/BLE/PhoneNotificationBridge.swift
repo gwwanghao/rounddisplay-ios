@@ -181,6 +181,63 @@ final class PhoneNotificationBridge {
     }
 }
 
+/// 把圆屏手势转发给 SpringBoard。直连端口失效时写入 App 自己的
+/// Documents，由插件以 10ms 周期读取，避免跨 bootstrap namespace 限制。
+final class RemoteTouchGestureForwarder {
+    static let portName = "org.example.motogps.touchgesture"
+    static let spoolFileName = "MotoTouchGesture.spool"
+    private var port: CFMessagePort?
+
+    func send(kind: UInt8, phase: UInt8, x: UInt16, y: UInt16, scale: UInt8) {
+        var payload = Data(capacity: 8)
+        payload.append(kind)
+        payload.append(phase)
+        payload.append(contentsOf: [UInt8(x & 0xff), UInt8((x >> 8) & 0xff)])
+        payload.append(contentsOf: [UInt8(y & 0xff), UInt8((y >> 8) & 0xff)])
+        payload.append(scale)
+        payload.append(0)
+
+        if port == nil {
+            port = CFMessagePortCreateRemote(
+                kCFAllocatorDefault, Self.portName as CFString, nil, nil
+            )
+        }
+        if let port {
+            let status = CFMessagePortSendRequest(
+                port, 0, payload as CFData, 0.05, 0.05, nil, nil
+            )
+            if status == kCFMessagePortSuccess { return }
+            CFMessagePortInvalidate(port)
+            self.port = nil
+        }
+        appendToSpool(payload)
+    }
+
+    private func appendToSpool(_ payload: Data) {
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask
+        ).first else { return }
+        let url = documents.appendingPathComponent(Self.spoolFileName)
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: url.path) {
+            do { try Data().write(to: url) } catch { return }
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        var length = UInt32(payload.count).littleEndian
+        let header = withUnsafeBytes(of: &length) { Data($0) }
+        do {
+            let size = try handle.seekToEnd()
+            if size == 0 || size > 256 * 1024 {
+                try handle.truncate(atOffset: 0)
+            }
+            try handle.write(contentsOf: header + payload)
+        } catch {
+            // 下一包仍可重新尝试，不因一次文件写入失败影响 BLE。
+        }
+    }
+}
+
 // MARK: - 高德导航投屏
 
 /// 高德在前台时，MotoGPS 必须继续运行才能读取插件数据并经蓝牙转发。

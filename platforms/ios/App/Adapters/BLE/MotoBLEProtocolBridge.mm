@@ -511,6 +511,17 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @implementation MotoBLEDeviceCommand
 @end
 
+@interface MotoBLETouchGesture ()
+@property(nonatomic, readwrite) uint8_t kind;
+@property(nonatomic, readwrite) uint8_t phase;
+@property(nonatomic, readwrite) uint16_t x;
+@property(nonatomic, readwrite) uint16_t y;
+@property(nonatomic, readwrite) uint8_t scale;
+@end
+
+@implementation MotoBLETouchGesture
+@end
+
 @interface MotoBLEConnectionStatus ()
 @property(nonatomic, readwrite) uint8_t role;
 @property(nonatomic, readwrite) uint8_t state;
@@ -549,6 +560,7 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @property(nonatomic, readwrite, nullable) MotoBLEHeartbeat *heartbeat;
 @property(nonatomic, readwrite, nullable) MotoBLEAcknowledgement *acknowledgement;
 @property(nonatomic, readwrite, nullable) MotoBLEDeviceCommand *deviceCommand;
+@property(nonatomic, readwrite, nullable) MotoBLETouchGesture *touchGesture;
 @end
 
 @implementation MotoBLEInboundMessage
@@ -624,6 +636,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 
 + (uint32_t)deviceSettingsCapability {
   return moto::ble::CapabilityDeviceSettings;
+}
+
++ (uint32_t)settingsPageCapability {
+  return moto::ble::CapabilitySettingsPage;
 }
 
 + (uint32_t)noticeHoldCapability {
@@ -946,6 +962,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                                            amapMirrorEnabled:(BOOL)amapMirrorEnabled
                                               pageSwipeMode:(uint8_t)pageSwipeMode
                                        includeDeviceSettings:(BOOL)includeDeviceSettings
+                                        settingsPageEnabled:(BOOL)settingsPageEnabled
+                                                 travelMode:(uint8_t)travelMode
+                                      includeSettingsPage:(BOOL)includeSettingsPage
                                                       error:(NSError **)error {
   moto::ble::DisplaySettings settings;
   settings.brightness_percent = brightness;
@@ -973,6 +992,10 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   settings.amap_mirror_enabled = amapMirrorEnabled;
   settings.page_swipe_mode = pageSwipeMode;
   settings.has_device_settings = includeDeviceSettings;
+  // 设置页同步块紧随设备设置块，仅新固件（CapabilitySettingsPage）解析。
+  settings.settings_page_enabled = settingsPageEnabled;
+  settings.travel_mode = travelMode;
+  settings.has_settings_page = includeSettingsPage;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }
@@ -1100,6 +1123,18 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
     value.acknowledgedSequence = ack->acknowledged_sequence;
     value.status = static_cast<uint8_t>(ack->status);
     inbound.acknowledgement = value;
+    return inbound;
+  }
+
+  if (const auto *gesture =
+          std::get_if<moto::ble::TouchGesture>(&decoded.value)) {
+    MotoBLETouchGesture *value = [[MotoBLETouchGesture alloc] init];
+    value.kind = static_cast<uint8_t>(gesture->kind);
+    value.phase = static_cast<uint8_t>(gesture->phase);
+    value.x = gesture->x;
+    value.y = gesture->y;
+    value.scale = gesture->scale;
+    inbound.touchGesture = value;
     return inbound;
   }
 

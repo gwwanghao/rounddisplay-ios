@@ -134,6 +134,8 @@ enum class MessageType : std::uint8_t {
   ThemeBackground = 0x1E,
   NavFrameChunk = 0x1F,
   DeviceCommand = 0x20,
+  // 圆屏→手机的触摸手势上报（8 字节固定载荷）。
+  TouchGesture = 0x21,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -324,6 +326,8 @@ enum Capability : std::uint32_t {
   CapabilityNavFrameMirror = 1U << 29U,
   // 设备设置同步能力位。
   CapabilityDeviceSettings = 1U << 30U,
+  // 设置页同步：设备设置块末尾追加 settings_page_enabled + travel_mode 两字节。
+  CapabilitySettingsPage = 1U << 31U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -663,6 +667,11 @@ struct DisplaySettings {
   bool amap_mirror_enabled = true;
   std::uint8_t page_swipe_mode = 0;
   bool has_device_settings = false;
+  // 设置页同步块紧随设备设置块，仅当固件声明 CapabilitySettingsPage 时追加：
+  // settings_page_enabled u8（0/1）+ travel_mode u8（0 驾车 / 1 步行 / 2 骑行）。
+  bool settings_page_enabled = true;
+  std::uint8_t travel_mode = 0;
+  bool has_settings_page = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
@@ -680,7 +689,10 @@ struct DisplaySettings {
            has_notice_hold == rhs.has_notice_hold &&
            amap_mirror_enabled == rhs.amap_mirror_enabled &&
            page_swipe_mode == rhs.page_swipe_mode &&
-           has_device_settings == rhs.has_device_settings;
+           has_device_settings == rhs.has_device_settings &&
+           settings_page_enabled == rhs.settings_page_enabled &&
+           travel_mode == rhs.travel_mode &&
+           has_settings_page == rhs.has_settings_page;
   }
 };
 
@@ -834,6 +846,36 @@ struct DeviceCommand {
   std::int32_t value = 0;
 
   bool operator==(const DeviceCommand& rhs) const noexcept;
+};
+
+// 圆屏→手机的触摸手势上报。固定 8 字节载荷（小端）：
+//   kind:u8  phase:u8  x:u16  y:u16  scale:u8  reserved:u8
+// 坐标取面板坐标原点 (0..466)，手机注入时按相对比例映射到自身屏幕。
+enum class TouchGestureKind : std::uint8_t {
+  Drag = 0,      // 单指拖动（Begin/Move/End 三阶段）
+  Tap = 1,       // 单击（只有 End 阶段）
+  DoubleTap = 2, // 双击（两次快速 Tap）
+  Pinch = 3,     // 双指捏合（Scale 字段有效）
+};
+
+enum class TouchGesturePhase : std::uint8_t {
+  Begin = 0,
+  Move = 1,
+  End = 2,
+};
+
+struct TouchGesture {
+  TouchGestureKind kind = TouchGestureKind::Drag;
+  TouchGesturePhase phase = TouchGesturePhase::Begin;
+  std::uint16_t x = 0;        // 面板坐标 0..466
+  std::uint16_t y = 0;
+  std::uint8_t scale = 0;     // 捏合时的相对比例（0 = 未使用）
+  std::uint8_t reserved = 0;
+
+  bool operator==(const TouchGesture& rhs) const noexcept {
+    return kind == rhs.kind && phase == rhs.phase && x == rhs.x &&
+           y == rhs.y && scale == rhs.scale && reserved == rhs.reserved;
+  }
 };
 
 // Banner notification captured by the phone-side hook. `token` identifies the
@@ -995,7 +1037,8 @@ using Message = std::variant<ConnectionStatus,
                              CarouselAssetChunk,
                              ThemeBackgroundChunk,
                              NavFrameChunk,
-                             DeviceCommand>;
+                             DeviceCommand,
+                             TouchGesture>;
 
 using MessageResult = Result<Message>;
 

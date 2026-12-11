@@ -667,6 +667,11 @@ Error validate(const DisplaySettings& value) {
     return Error::InvalidArgument;
   }
   if (value.page_swipe_mode > 1U) return Error::OutOfRange;
+  // 设置页同步块位于设备设置块之后：开关只允许 0/1，导航方式只允许 0..2。
+  if (value.has_settings_page && !value.has_device_settings) {
+    return Error::InvalidArgument;
+  }
+  if (value.has_settings_page && value.travel_mode > 2U) return Error::InvalidEnum;
   unsigned seen = 0;
   for (unsigned order = value.page_order; order; order >>= 3U) {
     const unsigned page = order & 7U;
@@ -713,6 +718,16 @@ Error validate(const ActionCameraState& value) {
       (value.state >= CameraRecordingState::Idle && value.camera_token == 0)) {
     return Error::OutOfRange;
   }
+  return Error::None;
+}
+
+Error validate(const TouchGesture& value) {
+  if (static_cast<std::uint8_t>(value.kind) > 3 ||
+      static_cast<std::uint8_t>(value.phase) > 2) {
+    return Error::InvalidEnum;
+  }
+  // 面板边界 466（值 0..466 合法）。
+  if (value.x > 466 || value.y > 466) return Error::OutOfRange;
   return Error::None;
 }
 
@@ -952,6 +967,10 @@ BytesResult encode_payload(const T& value) {
       writer.u8(value.amap_mirror_enabled ? 1U : 0U);
       writer.u8(value.page_swipe_mode);
     }
+    if (value.has_settings_page) {
+      writer.u8(value.settings_page_enabled ? 1U : 0U);
+      writer.u8(value.travel_mode);
+    }
   } else if constexpr (std::is_same_v<T, MediaArtwork>) {
     writer.u32(value.track_token);
     writer.u8(value.first_row);
@@ -967,6 +986,13 @@ BytesResult encode_payload(const T& value) {
     writer.u32(value.elapsed_s);
     writer.u32(value.camera_token);
     writer.string_u8(value.camera_name);
+  } else if constexpr (std::is_same_v<T, TouchGesture>) {
+    writer.u8(static_cast<std::uint8_t>(value.kind));
+    writer.u8(static_cast<std::uint8_t>(value.phase));
+    writer.u16(value.x);
+    writer.u16(value.y);
+    writer.u8(value.scale);
+    writer.u8(value.reserved);
   } else if constexpr (std::is_same_v<T, DeviceCommand>) {
     writer.u8(static_cast<std::uint8_t>(value.kind));
     writer.u16(value.command_id);
@@ -1424,6 +1450,11 @@ MessageResult decode_display_settings(ByteView payload) {
       value.page_swipe_mode = reader.u8();
       value.has_device_settings = true;
     }
+    if (reader.ok() && reader.remaining() >= 2) {
+      value.settings_page_enabled = reader.u8() != 0U;
+      value.travel_mode = reader.u8();
+      value.has_settings_page = true;
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1464,6 +1495,22 @@ MessageResult decode_action_camera_state(ByteView payload) {
     value.elapsed_s = reader.u32();
     value.camera_token = reader.u32();
     value.camera_name = reader.string_u8(kMaxCameraNameBytes);
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_touch_gesture(ByteView payload) {
+  Reader reader(payload);
+  TouchGesture value;
+  if (begin_payload(reader)) {
+    // 固定载荷：kind(1) phase(1) x(2) y(2) scale(1) reserved(1) = 8 字节
+    value.kind = static_cast<TouchGestureKind>(reader.u8());
+    value.phase = static_cast<TouchGesturePhase>(reader.u8());
+    value.x = reader.u16();
+    value.y = reader.u16();
+    value.scale = reader.u8();
+    value.reserved = reader.u8();
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2107,6 +2154,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::ThemeBackground;
         } else if constexpr (std::is_same_v<T, NavFrameChunk>) {
           return MessageType::NavFrameChunk;
+        } else if constexpr (std::is_same_v<T, TouchGesture>) {
+          return MessageType::TouchGesture;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -2149,6 +2198,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_theme_background(payload);
     case MessageType::NavFrameChunk:
       return decode_nav_frame_chunk(payload);
+    case MessageType::TouchGesture:
+      return decode_touch_gesture(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
   }

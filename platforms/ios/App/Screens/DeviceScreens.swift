@@ -335,10 +335,20 @@ struct DisplayPagesView: View {
                 .onMove { source, destination in
                     model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
                 }
+                Toggle(isOn: Binding(
+                    get: { model.displaySettingsPageEnabled },
+                    set: { model.setDisplaySettingsPageEnabled($0) }
+                )) {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "gearshape")
+                        Text("设置").foregroundStyle(Moto.ink)
+                    }
+                }
+                .disabled(model.deviceReady && !model.device.supportsSettingsPage)
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」后可上下拖动调整顺序，排序会同步到圆屏。")
+                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」后可上下拖动调整顺序，排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。")
             }
 
             Section {

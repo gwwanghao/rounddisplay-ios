@@ -118,6 +118,9 @@ final class AppModel: ObservableObject {
     /// 圆屏页面切换手势：0 左右滑，1 上下滑。
     @Published private(set) var pageSwipeMode: Int =
         AppModel.restoredPreference("PageSwipeMode", valid: 0...1, fallback: 0)
+    /// 圆屏设置页是否显示，由「首页展示项」里的「设置」开关控制，默认开启。
+    @Published private(set) var displaySettingsPageEnabled: Bool =
+        (UserDefaults.standard.object(forKey: "rounddisplay.SettingsPageEnabled") as? Bool) ?? true
     /// 高德导航投屏：越狱插件把高德状态写进共享偏好域，这里转成 BLE 帧。
     @Published private(set) var amapMirrorEnabled: Bool =
         UserDefaults.standard.bool(forKey: "rounddisplay.AmapNavMirror")
@@ -199,6 +202,7 @@ final class AppModel: ObservableObject {
 
     private let bluetooth = ESP32BLECentral()
     private let notificationBridge = PhoneNotificationBridge()
+    private let touchGestureForwarder = RemoteTouchGestureForwarder()
     private let liveLocation = CoreLocationNavigationSource()
     private let searchLocation = SearchLocationBiasSource()
     private let deviceHeading = DeviceHeadingSource()
@@ -266,6 +270,13 @@ final class AppModel: ObservableObject {
             self.handleCarouselConnection(snapshot)
             self.handleThemeBackgroundConnection(snapshot)
         }
+        bluetooth.onTouchGesture = { [weak self] gesture in
+            guard let self, self.amapMirrorEnabled else { return }
+            self.touchGestureForwarder.send(
+                kind: gesture.kind, phase: gesture.phase,
+                x: gesture.x, y: gesture.y, scale: gesture.scale
+            )
+        }
         bluetooth.onDeviceCommand = { [weak self] command in
             guard let self else { return .failed }
             switch command.kind {
@@ -285,6 +296,19 @@ final class AppModel: ObservableObject {
                     self.setDisplayTheme(Int(command.settingValue))
                 case 2:
                     self.setPageSwipeMode(Int(command.settingValue))
+                case 3:
+                    self.setDisplayBrightness(Int(command.settingValue))
+                case 4:
+                    self.setNoticeHoldSeconds(Int(command.settingValue / 1000))
+                case 5:
+                    self.setDisplayBootLogo(Int(command.settingValue))
+                case 6:
+                    // 固件已执行重启，这里只确认，不改本地状态。
+                    return .accepted
+                case 7:
+                    guard let mode = AppModel.travelMode(fromWire: Int(command.settingValue))
+                    else { return .unsupported }
+                    self.setTravelMode(mode)
                 default:
                     return .unsupported
                 }
@@ -458,6 +482,8 @@ final class AppModel: ObservableObject {
         NavigationTravelMode.stored = mode
         liveRouteProvider.updateTravelMode(mode)
         planRoutePreview()
+        // 圆屏设置页也能切换导航方式，本地改完同样需要下发同步。
+        synchronizeDisplaySettings()
     }
 
     var deviceReady: Bool {
@@ -1306,6 +1332,32 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
+    /// 首页展示项里的「设置」开关：控制圆屏设置页是否进入页序。
+    func setDisplaySettingsPageEnabled(_ enabled: Bool) {
+        guard enabled != displaySettingsPageEnabled else { return }
+        displaySettingsPageEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rounddisplay.SettingsPageEnabled")
+        synchronizeDisplaySettings()
+    }
+
+    /// 导航方式的线路值：0 驾车 / 1 步行 / 2 骑行，需与固件 setting_id=7 保持一致。
+    static func travelModeWireValue(_ mode: NavigationTravelMode) -> UInt8 {
+        switch mode {
+        case .driving: return 0
+        case .walking: return 1
+        case .bicycling: return 2
+        }
+    }
+
+    static func travelMode(fromWire value: Int) -> NavigationTravelMode? {
+        switch value {
+        case 0: return .driving
+        case 1: return .walking
+        case 2: return .bicycling
+        default: return nil
+        }
+    }
+
     private static func rgb565(from hex: Int) -> UInt16 {
         let r = UInt16((hex >> 16) & 0xFF) >> 3
         let g = UInt16((hex >> 8) & 0xFF) >> 2
@@ -1329,7 +1381,9 @@ final class AppModel: ObservableObject {
             speedColor565: AppModel.rgb565(from: speedColorHex),
             noticeHoldSeconds: noticeHoldSeconds,
             amapMirrorEnabled: amapMirrorEnabled,
-            pageSwipeMode: UInt8(pageSwipeMode)
+            pageSwipeMode: UInt8(pageSwipeMode),
+            settingsPageEnabled: displaySettingsPageEnabled,
+            travelMode: AppModel.travelModeWireValue(travelMode)
         )
     }
 

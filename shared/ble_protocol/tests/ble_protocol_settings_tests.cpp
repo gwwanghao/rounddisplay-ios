@@ -62,6 +62,9 @@ DisplaySettings full_settings() {
   settings.amap_mirror_enabled = false;
   settings.page_swipe_mode = 1;
   settings.has_device_settings = true;
+  settings.settings_page_enabled = false;
+  settings.travel_mode = 2;
+  settings.has_settings_page = true;
   return settings;
 }
 
@@ -168,10 +171,14 @@ void test_display_settings_round_trip_and_equality() {
   const auto encoded = moto::ble::encode_message(Message{settings});
   expect(encoded.ok(), "完整 DisplaySettings 应编码成功");
   if (!encoded.ok()) return;
-  expect(encoded.value.size() == 23, "设备设置块应在 notice_hold 后追加两个字节");
-  expect(encoded.value[encoded.value.size() - 2] == 0 &&
-             encoded.value.back() == 1,
+  expect(encoded.value.size() == 25,
+         "设备设置块（2 字节）与设置页同步块（2 字节）依次追加");
+  expect(encoded.value[encoded.value.size() - 4] == 0 &&
+             encoded.value[encoded.value.size() - 3] == 1,
          "设备设置块线序为 enabled u8 + page_swipe_mode u8");
+  expect(encoded.value[encoded.value.size() - 2] == 0 &&
+             encoded.value.back() == 2,
+         "设置页同步块线序为 settings_page_enabled u8 + travel_mode u8");
 
   const auto decoded = moto::ble::decode_message(
       MessageType::DisplaySettings, ByteView(encoded.value));
@@ -219,6 +226,7 @@ void test_display_settings_legacy_and_validation() {
   legacy_notice_hold.amap_mirror_enabled = true;
   legacy_notice_hold.page_swipe_mode = 0;
   legacy_notice_hold.has_device_settings = false;
+  legacy_notice_hold.has_settings_page = false;
   const auto old_encoded = moto::ble::encode_message(Message{legacy_notice_hold});
   expect(old_encoded.ok() && old_encoded.value.size() == 21,
          "includeDeviceSettings=false 时不追加设置块");
@@ -242,7 +250,8 @@ void test_display_settings_legacy_and_validation() {
 
   auto invalid_wire = moto::ble::encode_message(Message{full_settings()});
   if (invalid_wire.ok()) {
-    invalid_wire.value.back() = 2;
+    // page_swipe_mode 位于包尾第 3 字节（末尾两字节属于设置页同步块）。
+    invalid_wire.value[invalid_wire.value.size() - 3] = 2;
     const auto decoded = moto::ble::decode_message(
         MessageType::DisplaySettings, ByteView(invalid_wire.value));
     expect(!decoded.ok() && decoded.error == Error::OutOfRange,
@@ -258,11 +267,65 @@ void test_display_settings_legacy_and_validation() {
          "设备设置块不能脱离前置 notice_hold 块");
 }
 
+// 设置页同步块：追加 settings_page_enabled + travel_mode 两字节。
+void test_settings_page_block() {
+  const auto encoded = moto::ble::encode_message(Message{full_settings()});
+  expect(encoded.ok(), "带设置页同步块的 DisplaySettings 应编码成功");
+  if (!encoded.ok()) return;
+  expect(encoded.value.size() >= 2 && encoded.value.back() == 2,
+         "travel_mode 位于包尾");
+
+  const auto decoded = moto::ble::decode_message(
+      MessageType::DisplaySettings, ByteView(encoded.value));
+  expect(decoded.ok(), "带设置页同步块应解码成功");
+  if (decoded.ok()) {
+    const auto* actual = std::get_if<DisplaySettings>(&decoded.value);
+    expect(actual != nullptr, "解码结果应为 DisplaySettings");
+    if (actual != nullptr) {
+      expect(*actual == full_settings(), "设置页同步块往返必须保留所有字段");
+      expect(actual->has_settings_page && !actual->settings_page_enabled &&
+                 actual->travel_mode == 2,
+             "设置页开关与导航方式往返");
+    }
+  }
+
+  // 只带设备设置块、不带新块的旧包必须保持兼容。
+  auto legacy = full_settings();
+  legacy.has_settings_page = false;
+  const auto legacy_encoded = moto::ble::encode_message(Message{legacy});
+  expect(legacy_encoded.ok(), "旧设备设置块仍应编码成功");
+  if (legacy_encoded.ok()) {
+    const auto legacy_decoded = moto::ble::decode_message(
+        MessageType::DisplaySettings, ByteView(legacy_encoded.value));
+    expect(legacy_decoded.ok(), "旧设备设置块应解码成功");
+    if (legacy_decoded.ok()) {
+      const auto* actual = std::get_if<DisplaySettings>(&legacy_decoded.value);
+      expect(actual != nullptr && actual->has_device_settings &&
+                 !actual->has_settings_page,
+             "旧包不应误判出设置页同步块");
+    }
+  }
+
+  auto invalid = full_settings();
+  invalid.travel_mode = 3;
+  const auto invalid_encoded = moto::ble::encode_message(Message{invalid});
+  expect(!invalid_encoded.ok() && invalid_encoded.error == Error::InvalidEnum,
+         "travel_mode 必须限制为 0..2");
+
+  auto orphan = full_settings();
+  orphan.has_device_settings = false;
+  const auto orphan_encoded = moto::ble::encode_message(Message{orphan});
+  expect(!orphan_encoded.ok() && orphan_encoded.error == Error::InvalidArgument,
+         "设置页同步块不能脱离设备设置块");
+}
+
 }  // namespace
 
 int main() {
   static_assert(moto::ble::CapabilityDeviceSettings == (1U << 30U),
                 "CapabilityDeviceSettings 位值错误");
+  static_assert(moto::ble::CapabilitySettingsPage == (1U << 31U),
+                "CapabilitySettingsPage 位值错误");
   static_assert(static_cast<std::uint8_t>(DeviceCommandKind::SettingChanged) == 24,
                 "SettingChanged 命令号错误");
   static_assert(static_cast<std::uint8_t>(DisplayPage::Settings) == 7,
@@ -272,6 +335,7 @@ int main() {
   test_command_validation_and_legacy_payload();
   test_display_settings_round_trip_and_equality();
   test_display_settings_legacy_and_validation();
+  test_settings_page_block();
 
   if (failures != 0) {
     std::cerr << failures << " 项设置同步协议测试失败\n";

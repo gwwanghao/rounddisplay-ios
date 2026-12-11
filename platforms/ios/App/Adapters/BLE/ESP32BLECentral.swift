@@ -51,6 +51,7 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsThemeBackground = false
     var supportsNavFrameMirror = false
     var supportsDeviceSettings = false
+    var supportsSettingsPage = false
 }
 
 enum BLECarouselError: LocalizedError {
@@ -288,6 +289,7 @@ final class ESP32BLECentral: NSObject {
 
     var onSnapshotChange: ((BLEDeviceSnapshot) -> Void)?
     var onDeviceCommand: ((MotoBLEDeviceCommand) -> BLECommandDisposition)?
+    var onTouchGesture: ((MotoBLETouchGesture) -> Void)?
     private(set) var snapshot = BLEDeviceSnapshot() {
         didSet { onSnapshotChange?(snapshot) }
     }
@@ -318,7 +320,16 @@ final class ESP32BLECentral: NSObject {
     /// phone-side buffer, not how quickly the terminal application drains its
     /// RX queue. Pace application frames instead of bursting every fragment in
     /// one run-loop turn.
-    private static let writeWithoutResponsePacingMs: UInt64 = 4
+    ///
+    /// 圆屏实测（12-11，固件串口 spd_dbg_rx）：2M PHY + ATT MTU 517 + 30ms
+    /// 连接间隔，理论吞吐 150 KB/s 以上，实际只到 18~20 KB/s，折算约等于
+    /// 「每个连接事件只写出一个 512B 分块」。`peripheralIsReady` 每个连接
+    /// 事件才回调一次，所以一次只写一帧会把吞吐钉死在 17 KB/s，镜像只有
+    /// 3.3 fps。改为每个 pump 周期成批写出（每次写前重新判定 canSend），
+    /// 并把间隔压到 1ms，让每个连接事件的空中时间被吃满。
+    private static let writeWithoutResponsePacingMs: UInt64 = 1
+    /// 单个 pump 周期最多连续写出的帧数，防止一次占满主线程 run-loop。
+    private static let writeWithoutResponseBurstLimit = 6
     private static let mapSceneCapability: UInt32 = 1 << 7
     private static let displayPageOrderCapability: UInt32 = 1 << 8
     var displayPageOrder: Int16 = 57
@@ -336,6 +347,9 @@ final class ESP32BLECentral: NSObject {
     private var displayNoticeHoldMs: UInt16 = 0
     private var displayAmapMirrorEnabled = false
     private var displayPageSwipeMode: UInt8 = 0
+    /// 圆屏设置页是否可见，以及手机端算路方式（0 驾车 / 1 步行 / 2 骑行）。
+    private var displaySettingsPageEnabled = true
+    private var displayTravelMode: UInt8 = 0
     private var extendedPageOrder: UInt16 = 0
     private var displaySettingsPending = true
     private var displayRebootPending = false
@@ -356,7 +370,9 @@ final class ESP32BLECentral: NSObject {
         speedColor565: UInt16,
         noticeHoldSeconds: Int = 5,
         amapMirrorEnabled: Bool = false,
-        pageSwipeMode: UInt8 = 0
+        pageSwipeMode: UInt8 = 0,
+        settingsPageEnabled: Bool = true,
+        travelMode: UInt8 = 0
     ) {
         displayBrightness = brightness
         extendedPageOrder = order
@@ -373,6 +389,8 @@ final class ESP32BLECentral: NSObject {
         displayNoticeHoldMs = UInt16(min(30, max(1, noticeHoldSeconds)) * 1000)
         displayAmapMirrorEnabled = amapMirrorEnabled
         displayPageSwipeMode = min(1, pageSwipeMode)
+        displaySettingsPageEnabled = settingsPageEnabled
+        displayTravelMode = min(2, travelMode)
         displaySettingsPending = true
         flushDisplaySettings()
     }
@@ -649,7 +667,10 @@ final class ESP32BLECentral: NSObject {
                     noticeHoldMs: effectiveNoticeHoldMs,
                     amapMirrorEnabled: displayAmapMirrorEnabled,
                     pageSwipeMode: displayPageSwipeMode,
-                    includeDeviceSettings: snapshot.supportsDeviceSettings
+                    includeDeviceSettings: snapshot.supportsDeviceSettings,
+                    settingsPageEnabled: displaySettingsPageEnabled,
+                    travelMode: displayTravelMode,
+                    includeSettingsPage: snapshot.supportsSettingsPage
                 ))
                 displayRebootPending = false
                 displaySettingsPending = false
@@ -684,7 +705,10 @@ final class ESP32BLECentral: NSObject {
                     noticeHoldMs: effectiveNoticeHoldMs,
                     amapMirrorEnabled: displayAmapMirrorEnabled,
                     pageSwipeMode: displayPageSwipeMode,
-                    includeDeviceSettings: snapshot.supportsDeviceSettings
+                    includeDeviceSettings: snapshot.supportsDeviceSettings,
+                    settingsPageEnabled: displaySettingsPageEnabled,
+                    travelMode: displayTravelMode,
+                    includeSettingsPage: snapshot.supportsSettingsPage
                 ))
             } else if snapshot.supportsDisplayCalibration {
                 try send(codec.encodeDisplaySettings(
@@ -1502,6 +1526,8 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.navFrameMirrorCapability != 0
                 snapshot.supportsDeviceSettings =
                     peerCapabilities & MotoBLEProtocolCodec.deviceSettingsCapability != 0
+                snapshot.supportsSettingsPage =
+                    peerCapabilities & MotoBLEProtocolCodec.settingsPageCapability != 0
                 snapshot.connection = .connected(
                     name: peripheral?.name ?? "roundDisplay"
                 )
@@ -2051,16 +2077,21 @@ final class ESP32BLECentral: NSObject {
                 scheduleWritePump(afterMs: milliseconds)
                 return
             case .sendOne:
-                // Exactly one frame per pump tick. `canSend...` does not expose
-                // how quickly the terminal drains its application RX queue, so
-                // a while loop can still overrun it when iOS reports space.
-                let frame = outboundFrames.removeFirst()
-                peripheral.writeValue(
-                    frame,
-                    for: characteristic,
-                    type: .withoutResponse
-                )
-                markMapFragmentWritten(frame)
+                // 见 writeWithoutResponseBurstLimit 注释：一次只写一帧会被
+                // 连接事件节流到 ~17 KB/s，这里成批写出并每次重新判定空间。
+                var sent = 0
+                while sent < Self.writeWithoutResponseBurstLimit,
+                      !outboundFrames.isEmpty,
+                      peripheral.canSendWriteWithoutResponse {
+                    let frame = outboundFrames.removeFirst()
+                    peripheral.writeValue(
+                        frame,
+                        for: characteristic,
+                        type: .withoutResponse
+                    )
+                    markMapFragmentWritten(frame)
+                    sent += 1
+                }
                 lastWriteWithoutResponseAtMs = now
                 if !outboundFrames.isEmpty {
                     scheduleWritePump(afterMs: Self.writeWithoutResponsePacingMs)
@@ -2613,6 +2644,10 @@ extension ESP32BLECentral: CBPeripheralDelegate {
                     }
                     flushPendingMapScene()
                 }
+                return
+            }
+            if let gesture = inbound.touchGesture {
+                onTouchGesture?(gesture)
                 return
             }
             guard let command = inbound.deviceCommand else { return }

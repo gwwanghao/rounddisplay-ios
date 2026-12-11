@@ -217,6 +217,15 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly) int32_t settingValue;
 @end
 
+/// 圆屏上报的触摸手势（TouchGesture / 0x21）。
+@interface MotoBLETouchGesture : NSObject
+@property(nonatomic, readonly) uint8_t kind;
+@property(nonatomic, readonly) uint8_t phase;
+@property(nonatomic, readonly) uint16_t x;
+@property(nonatomic, readonly) uint16_t y;
+@property(nonatomic, readonly) uint8_t scale;
+@end
+
 @interface MotoBLEConnectionStatus : NSObject
 @property(nonatomic, readonly) uint8_t role;
 @property(nonatomic, readonly) uint8_t state;
@@ -248,6 +257,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly, nullable) MotoBLEHeartbeat *heartbeat;
 @property(nonatomic, readonly, nullable) MotoBLEAcknowledgement *acknowledgement;
 @property(nonatomic, readonly, nullable) MotoBLEDeviceCommand *deviceCommand;
+@property(nonatomic, readonly, nullable) MotoBLETouchGesture *touchGesture;
 @end
 
 /// Thin Objective-C++ bridge over shared/ble_protocol. No wire constants or
@@ -273,6 +283,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t navFrameMirrorCapability;
 /// 固件支持设备设置同步及 SettingChanged 命令。
 @property(class, nonatomic, readonly) uint32_t deviceSettingsCapability;
+@property(class, nonatomic, readonly) uint32_t settingsPageCapability;
 /// Firmware accepts the optional notification-banner hold time in DisplaySettings.
 @property(class, nonatomic, readonly) uint32_t noticeHoldCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
@@ -426,6 +437,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                   amapMirrorEnabled:(BOOL)amapMirrorEnabled
                                                      pageSwipeMode:(uint8_t)pageSwipeMode
                                               includeDeviceSettings:(BOOL)includeDeviceSettings
+                                               settingsPageEnabled:(BOOL)settingsPageEnabled
+                                                        travelMode:(uint8_t)travelMode
+                                             includeSettingsPage:(BOOL)includeSettingsPage
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;
