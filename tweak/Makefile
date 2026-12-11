@@ -8,6 +8,6 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = MotoNotifyBridge
 MotoNotifyBridge_FILES = Tweak.xm
 MotoNotifyBridge_CFLAGS = -fobjc-arc
-MotoNotifyBridge_FRAMEWORKS = Foundation CoreFoundation CallKit UIKit CoreLocation
+MotoNotifyBridge_FRAMEWORKS = Foundation CoreFoundation CallKit UIKit CoreLocation CoreImage CoreVideo CoreMedia Metal QuartzCore
 
 include $(THEOS_MAKE_PATH)/tweak.mk
