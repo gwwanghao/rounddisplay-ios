@@ -63,10 +63,16 @@ struct MiniRoundDisplayWidgetView: View {
     private var medium: some View {
         VStack(spacing: 12) {
             header
-            HStack(spacing: 10) {
-                controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 70)
-                controlTile(icon: "play.fill", title: "演示", url: demoURL, height: 70)
-                controlTile(icon: "circle.circle", title: "圆屏", url: deviceURL, height: 70)
+            HStack(spacing: 8) {
+                controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 64)
+                controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 64)
+                // 画面通道：小组件本身没有交互按钮（iOS 16），点了唤起 App 执行。
+                controlTile(
+                    icon: channelIsWiFi ? "wifi" : "antenna.radiowaves.left.and.right",
+                    title: channelIsWiFi ? "Wi-Fi" : "蓝牙",
+                    url: transportURL,
+                    height: 64
+                )
             }
             recentLine
         }
@@ -74,12 +80,18 @@ struct MiniRoundDisplayWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// 当前画面通道：App 每次切换会写进 App Group，这里只读。
+    private var channelIsWiFi: Bool {
+        UserDefaults(suiteName: appGroupIdentifier)?
+            .bool(forKey: "rounddisplay.channelWiFi") ?? false
+    }
+
     private var small: some View {
         VStack(spacing: 9) {
             header
             HStack(spacing: 8) {
                 controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 56)
-                controlTile(icon: "play.fill", title: "演示", url: demoURL, height: 56)
+                controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 56)
             }
             recentLine
         }
@@ -143,8 +155,8 @@ struct MiniRoundDisplayWidgetView: View {
     }
 
     private var searchURL: URL { URL(string: "motogps://search")! }
-    private var demoURL: URL { URL(string: "motogps://demo")! }
-    private var deviceURL: URL { URL(string: "motogps://device")! }
+    private var transportURL: URL { URL(string: "motogps://transport/toggle")! }
+    private var displayURL: URL { URL(string: "motogps://display")! }
 }
 
 @main

@@ -6,6 +6,10 @@ import UIKit
 /// every screen so the same state always reads the same way.
 extension AppModel {
     var deviceStatusText: String {
+        // Wi-Fi 直传模式没有 BLE 会话，状态以热点链路为准。
+        if wifiMirrorEnabled {
+            return wifiMirrorStatus.hasPrefix("已连接") ? "已连接" : "等待热点"
+        }
         switch device.connection {
         case .connected: return deviceReady ? "已连接" : "正在准备"
         case .scanning: return "正在搜索圆屏"
@@ -51,6 +55,9 @@ extension AppModel {
     }
 
     var deviceDetailText: String {
+        // Wi-Fi 直传固件不开 BLE，蓝牙扫描状态永远停在“搜索圆屏”，
+        // 这里直接展示 Wi-Fi 链路状态，避免误以为设备丢了。
+        if wifiMirrorEnabled { return wifiMirrorStatus }
         switch device.connection {
         case .connected:
             if !deviceReady { return "正在准备同步导航。" }

@@ -35,7 +35,11 @@ struct HomeScreen: View {
                 searchRow
                     .padding(.top, isSearching ? 10 : 22)
                     .onChange(of: model.searchFocusRequest) { _ in
-                        searchFocused = true
+                        // 174：onChange 在 SwiftUI 更新事务里同步执行，这里直接写
+                        // 状态会让整棵视图树在同一次事务里自我失效重算。越狱机上
+                        // 实测会陷入 AttributeGraph 无限递归、主线程 100%。
+                        // 所有状态写入一律推迟到下一个 runloop。
+                        DispatchQueue.main.async { searchFocused = true }
                     }
                 if isSearching {
                     searchContent
@@ -57,7 +61,10 @@ struct HomeScreen: View {
                 Button("完成") { searchFocused = false }
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: isSearching)
+        // 174：body 里不再读文件系统（原来 DiagFlags.isOff 每次重算都 stat 一次）。
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4),
+                   value: isSearching)
+        .onAppear { MainWatchdog.mark("page home") }
         .alert("重启圆屏？", isPresented: $showRebootConfirmation) {
             if model.canRebootDisplay {
                 Button("取消", role: .cancel) {}
@@ -71,10 +78,12 @@ struct HomeScreen: View {
                 : "圆屏未连接或固件不支持重启。")
         }
         .onChange(of: model.selectedPlace) { place in
-            if place != nil { searchFocused = false }
+            guard place != nil else { return }
+            DispatchQueue.main.async { searchFocused = false }
         }
         .onChange(of: model.isNavigationActive) { active in
-            if active { searchFocused = false }
+            guard active else { return }
+            DispatchQueue.main.async { searchFocused = false }
         }
     }
 
@@ -110,7 +119,7 @@ struct HomeScreen: View {
 
     private var hero: some View {
         VStack(spacing: 4) {
-            LiveDeviceStage(model: model)
+            LiveDeviceStage(model: model, use3D: true)
                 .frame(height: heroHeight)
             deviceStatusPill
         }

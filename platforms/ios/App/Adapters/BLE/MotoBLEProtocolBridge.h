@@ -212,6 +212,18 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly) int32_t browseLatitudeE6;
 @property(nonatomic, readonly) int32_t browseLongitudeE6;
 @property(nonatomic, readonly) uint32_t cameraToken;
+/// SettingChanged 的设置项 ID 和有符号设置值；其他命令固定为 0。
+@property(nonatomic, readonly) uint8_t settingID;
+@property(nonatomic, readonly) int32_t settingValue;
+@end
+
+/// 圆屏上报的触摸手势（TouchGesture / 0x21）。
+@interface MotoBLETouchGesture : NSObject
+@property(nonatomic, readonly) uint8_t kind;
+@property(nonatomic, readonly) uint8_t phase;
+@property(nonatomic, readonly) uint16_t x;
+@property(nonatomic, readonly) uint16_t y;
+@property(nonatomic, readonly) uint8_t scale;
 @end
 
 @interface MotoBLEConnectionStatus : NSObject
@@ -245,6 +257,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly, nullable) MotoBLEHeartbeat *heartbeat;
 @property(nonatomic, readonly, nullable) MotoBLEAcknowledgement *acknowledgement;
 @property(nonatomic, readonly, nullable) MotoBLEDeviceCommand *deviceCommand;
+@property(nonatomic, readonly, nullable) MotoBLETouchGesture *touchGesture;
 @end
 
 /// Thin Objective-C++ bridge over shared/ble_protocol. No wire constants or
@@ -268,6 +281,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t carouselCapability;
 @property(class, nonatomic, readonly) uint32_t themeBackgroundCapability;
 @property(class, nonatomic, readonly) uint32_t navFrameMirrorCapability;
+/// 固件支持设备设置同步及 SettingChanged 命令。
+@property(class, nonatomic, readonly) uint32_t deviceSettingsCapability;
+@property(class, nonatomic, readonly) uint32_t settingsPageCapability;
 /// Firmware accepts the optional notification-banner hold time in DisplaySettings.
 @property(class, nonatomic, readonly) uint32_t noticeHoldCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
@@ -335,7 +351,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                      (MotoBLECarouselAssetInput *)asset
                                                  error:(NSError **)error;
 
-/// 圆屏主题背景：每个主题（0 墨黑 / 1 雾白 / 2 GTA）可单独设置默认、纯色或
+/// 圆屏主题背景：每个主题（0 墨黑 / 1 暗金 / 2 GTA）可单独设置默认、纯色或
 /// 照片。Photo 模式 data 为 466x466 小端 RGB565，需按 offset 顺序分块上传；
 /// Color/Default 模式 data 为空且只需一包。仅当固件声明
 /// `themeBackgroundCapability` 时发送。
@@ -348,7 +364,8 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                                data:(NSData *)data
                                                               error:(NSError **)error;
 
-/// 高德车道级实时画面的一段 JPEG（format=1）。flags bit0 = 最后一块，
+/// 高德车道级实时画面分块。format=1 为完整 JPEG；format=2 为 MTR1 区域图块
+/// （基准 frameID + tile 数 + 各 tile 的 x/y/w/h/JPEG）。flags bit0 = 最后一块，
 /// bit1 = 停止镜像（此时 totalBytes/data 传 0/空）。仅当固件声明
 /// `navFrameMirrorCapability` 时发送，且各块必须按 offset 顺序到达。
 - (nullable NSArray<NSData *> *)encodeNavFrameChunkWithFrameID:(uint32_t)frameID
@@ -418,6 +435,12 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                       speedColorKph:(uint8_t)speedColorKph
                                                       speedColor565:(uint16_t)speedColor565
                                                        noticeHoldMs:(uint16_t)noticeHoldMs
+                                                  amapMirrorEnabled:(BOOL)amapMirrorEnabled
+                                                     pageSwipeMode:(uint8_t)pageSwipeMode
+                                              includeDeviceSettings:(BOOL)includeDeviceSettings
+                                               settingsPageEnabled:(BOOL)settingsPageEnabled
+                                                        travelMode:(uint8_t)travelMode
+                                             includeSettingsPage:(BOOL)includeSettingsPage
                                                               error:(NSError **)error;
 - (nullable NSArray<NSData *> *)encodeActionCameraState:(MotoBLEActionCameraStateInput *)state
                                                   error:(NSError **)error;
@@ -441,6 +464,19 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 /// binary layout in Swift.
 - (nullable NSData *)encodeMapScenePayloadForTesting:(MotoBLEMapSceneInput *)scene
                                                 error:(NSError **)error;
+
+/// 请求圆屏切换画面通道（0 = 蓝牙，1 = Wi-Fi）。切到 Wi-Fi 时顺带把手机
+/// 个人热点凭据发给圆屏：它会存进 NVS、改写启动分区并重启，随后以 Wi-Fi
+/// 固件启动并加入这个热点。
+- (nullable NSArray<NSData *> *)encodeTransportModeChannel:(uint8_t)channel
+                                                     ssid:(NSString *)ssid
+                                                 password:(NSString *)password
+                                                    error:(NSError **)error;
+
+/// 表情页轮播勾选：bit0..8 依次对应 9 种 NOMI 表情，1 = 参与轮播。
+/// 仅当固件已支持 0x23 时才会生效，旧固件会丢弃该消息。
+- (nullable NSArray<NSData *> *)encodeFaceSettingsMask:(uint16_t)mask
+                                                 error:(NSError **)error;
 
 /// Exposes the shared payload encoder only for the bundled golden-vector check.
 - (nullable NSData *)encodeNavigationPayloadForGoldenCheck:(MotoBLENavigationSnapshotInput *)snapshot

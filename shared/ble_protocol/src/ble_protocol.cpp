@@ -238,7 +238,11 @@ bool valid_coordinate_system(CoordinateSystem system) {
 }
 
 bool valid_display_page(DisplayPage page) {
-  return enum_at_most(page, DisplayPage::Camera);
+  // Settings 使用保留页号 7、表情页使用 8，不能顺带放开中间未定义页号。
+  return page == DisplayPage::Navigation || page == DisplayPage::Speed ||
+         page == DisplayPage::Compass || page == DisplayPage::Music ||
+         page == DisplayPage::Camera || page == DisplayPage::Settings ||
+         page == DisplayPage::Face;
 }
 
 bool valid_map_road_class(MapRoadClass road_class) {
@@ -274,6 +278,7 @@ bool valid_command_kind(DeviceCommandKind kind) {
     case DeviceCommandKind::MapFollow:
     case DeviceCommandKind::CameraStartRecording:
     case DeviceCommandKind::CameraStopRecording:
+    case DeviceCommandKind::SettingChanged:
       return true;
   }
   return false;
@@ -405,7 +410,8 @@ Error validate(const ThemeBackgroundChunk& value) {
 }
 
 Error validate(const NavFrameChunk& value) {
-  if ((value.flags & ~0x03U) != 0U || value.format != 1U) {
+  if ((value.flags & ~0x03U) != 0U ||
+      (value.format != 0U && value.format != 1U && value.format != 2U)) {
     return Error::OutOfRange;
   }
   if (value.total_bytes == 0U) {
@@ -631,9 +637,9 @@ Error validate(const MapScene& value) {
 }
 
 Error validate(const DisplaySettings& value) {
-  if (value.brightness_percent < 1 || value.brightness_percent > 100 ||
-      value.page_order > 0x7fffU) return Error::OutOfRange;
-  // 0 = 经典墨黑，16 = 暗金。
+  if (value.brightness_percent < 1 || value.brightness_percent > 100)
+    return Error::OutOfRange;
+  // 0 = 经典墨黑，16 = 街景。
   if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U)
     return Error::InvalidEnum;
   if (value.has_boot_logo && value.boot_logo > 4U) return Error::InvalidEnum;
@@ -658,13 +664,37 @@ Error validate(const DisplaySettings& value) {
        value.notice_hold_ms > 30000U)) {
     return Error::InvalidArgument;
   }
-  unsigned seen = 0;
-  for (unsigned order = value.page_order; order; order >>= 3U) {
-    const unsigned page = order & 7U;
-    // Page id 6 is the photo/video carousel; only carousel-capable firmware
-    // builds the page, so the phone gates it on CapabilityCarousel instead.
-    if (page < 1 || page > 6 || (seen & (1U << page))) return Error::OutOfRange;
-    seen |= 1U << page;
+  // 设备设置块位置固定在 notice_hold 后，旧固件可继续省略该块。
+  if (value.has_device_settings && !value.has_notice_hold) {
+    return Error::InvalidArgument;
+  }
+  if (value.page_swipe_mode > 1U) return Error::OutOfRange;
+  // 设置页同步块位于设备设置块之后：开关只允许 0/1，导航方式只允许 0..2。
+  if (value.has_settings_page && !value.has_device_settings) {
+    return Error::InvalidArgument;
+  }
+  if (value.has_settings_page && value.travel_mode > 2U) return Error::InvalidEnum;
+  // 新页序格式：bit15=1，bit12..14 为条目数（<=4），bit0..11 为 4 个 3bit
+  // 槽位（0=导航 … 7=表情）；设置页(8)由固件固定追加，不占槽位。旧格式
+  // bit15=0 仍按 3bit 槽、页号 1..7 校验（页号 0 是旧格式的空槽终止符）。
+  if ((value.page_order & 0x8000U) != 0U) {
+    const unsigned count = (value.page_order >> 12) & 0x7U;
+    if (count > 4U) return Error::OutOfRange;
+    unsigned seen = 0;
+    for (unsigned i = 0; i < count; ++i) {
+      const unsigned page = (value.page_order >> (3U * i)) & 0x7U;
+      if ((seen & (1U << page)) != 0U) return Error::OutOfRange;
+      seen |= 1U << page;
+    }
+  } else {
+    unsigned seen = 0;
+    for (unsigned order = value.page_order; order; order >>= 3U) {
+      const unsigned page = order & 7U;
+      // Page id 6 is the photo/video carousel; only carousel-capable firmware
+      // builds the page, so the phone gates it on CapabilityCarousel instead.
+      if (page < 1 || page > 7 || (seen & (1U << page))) return Error::OutOfRange;
+      seen |= 1U << page;
+    }
   }
   return Error::None;
 }
@@ -706,6 +736,16 @@ Error validate(const ActionCameraState& value) {
   return Error::None;
 }
 
+Error validate(const TouchGesture& value) {
+  if (static_cast<std::uint8_t>(value.kind) > 3 ||
+      static_cast<std::uint8_t>(value.phase) > 2) {
+    return Error::InvalidEnum;
+  }
+  // 面板边界 466（值 0..466 合法）。
+  if (value.x > 466 || value.y > 466) return Error::OutOfRange;
+  return Error::None;
+}
+
 Error validate(const DeviceCommand& value) {
   if (!valid_command_kind(value.kind) || !valid_display_page(value.page)) {
     return Error::InvalidEnum;
@@ -719,7 +759,43 @@ Error validate(const DeviceCommand& value) {
   } else if (value.camera_token != 0) {
     return Error::OutOfRange;
   }
+  if (value.kind == DeviceCommandKind::SettingChanged) {
+    switch (value.setting_id) {
+      case 0:  // 高德导航投屏总开关。
+      case 2:  // 翻页方式。
+        if (value.value != 0 && value.value != 1) return Error::OutOfRange;
+        break;
+      case 1:  // 主题。
+        if (value.value != 0 && value.value != 16) return Error::OutOfRange;
+        break;
+      default:
+        return Error::OutOfRange;
+    }
+  } else if (value.setting_id != 0 || value.value != 0) {
+    return Error::OutOfRange;
+  }
   return value.command_id == 0 ? Error::OutOfRange : Error::None;
+}
+
+Error validate(const TransportModeCommand& value) {
+  if (value.channel != TransportChannel::Ble &&
+      value.channel != TransportChannel::Wifi) {
+    return Error::InvalidEnum;
+  }
+  if (value.ssid.size() > kMaxHotspotSsidBytes ||
+      value.password.size() > kMaxHotspotPasswordBytes) {
+    return Error::StringTooLong;
+  }
+  // 切到 Wi-Fi 必须有热点名；切回蓝牙时两个字段都是空的。
+  if (value.channel == TransportChannel::Wifi && value.ssid.empty()) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
+Error validate(const FaceSettings& value) {
+  // 9 种表情占低 9 位；全 0 由固件按「全部」处理，不视为错误。
+  return (value.mask & ~0x1FFU) != 0U ? Error::OutOfRange : Error::None;
 }
 
 template <typename T>
@@ -923,6 +999,14 @@ BytesResult encode_payload(const T& value) {
       writer.u16(value.speed_color_rgb565);
     }
     if (value.has_notice_hold) writer.u16(value.notice_hold_ms);
+    if (value.has_device_settings) {
+      writer.u8(value.amap_mirror_enabled ? 1U : 0U);
+      writer.u8(value.page_swipe_mode);
+    }
+    if (value.has_settings_page) {
+      writer.u8(value.settings_page_enabled ? 1U : 0U);
+      writer.u8(value.travel_mode);
+    }
   } else if constexpr (std::is_same_v<T, MediaArtwork>) {
     writer.u32(value.track_token);
     writer.u8(value.first_row);
@@ -938,6 +1022,13 @@ BytesResult encode_payload(const T& value) {
     writer.u32(value.elapsed_s);
     writer.u32(value.camera_token);
     writer.string_u8(value.camera_name);
+  } else if constexpr (std::is_same_v<T, TouchGesture>) {
+    writer.u8(static_cast<std::uint8_t>(value.kind));
+    writer.u8(static_cast<std::uint8_t>(value.phase));
+    writer.u16(value.x);
+    writer.u16(value.y);
+    writer.u8(value.scale);
+    writer.u8(value.reserved);
   } else if constexpr (std::is_same_v<T, DeviceCommand>) {
     writer.u8(static_cast<std::uint8_t>(value.kind));
     writer.u16(value.command_id);
@@ -950,7 +1041,16 @@ BytesResult encode_payload(const T& value) {
       writer.s32(value.browse_focus.longitude_e6);
     } else if (is_camera_command(value.kind)) {
       writer.u32(value.camera_token);
+    } else if (value.kind == DeviceCommandKind::SettingChanged) {
+      writer.u8(value.setting_id);
+      writer.s32(value.value);
     }
+  } else if constexpr (std::is_same_v<T, TransportModeCommand>) {
+    writer.u8(static_cast<std::uint8_t>(value.channel));
+    writer.string_u8(value.ssid);
+    writer.string_u8(value.password);
+  } else if constexpr (std::is_same_v<T, FaceSettings>) {
+    writer.u16(value.mask);
   }
   return {writer.take(), Error::None, 0};
 }
@@ -1387,6 +1487,16 @@ MessageResult decode_display_settings(ByteView payload) {
       value.notice_hold_ms = reader.u16();
       value.has_notice_hold = true;
     }
+    if (reader.ok() && reader.remaining() >= 2) {
+      value.amap_mirror_enabled = reader.u8() != 0U;
+      value.page_swipe_mode = reader.u8();
+      value.has_device_settings = true;
+    }
+    if (reader.ok() && reader.remaining() >= 2) {
+      value.settings_page_enabled = reader.u8() != 0U;
+      value.travel_mode = reader.u8();
+      value.has_settings_page = true;
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1432,6 +1542,44 @@ MessageResult decode_action_camera_state(ByteView payload) {
   return decoded_result(std::move(value), reader);
 }
 
+MessageResult decode_touch_gesture(ByteView payload) {
+  Reader reader(payload);
+  TouchGesture value;
+  if (begin_payload(reader)) {
+    // 固定载荷：kind(1) phase(1) x(2) y(2) scale(1) reserved(1) = 8 字节
+    value.kind = static_cast<TouchGestureKind>(reader.u8());
+    value.phase = static_cast<TouchGesturePhase>(reader.u8());
+    value.x = reader.u16();
+    value.y = reader.u16();
+    value.scale = reader.u8();
+    value.reserved = reader.u8();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_transport_mode(ByteView payload) {
+  Reader reader(payload);
+  TransportModeCommand value;
+  if (begin_payload(reader)) {
+    value.channel = static_cast<TransportChannel>(reader.u8());
+    value.ssid = reader.string_u8(kMaxHotspotSsidBytes);
+    value.password = reader.string_u8(kMaxHotspotPasswordBytes);
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_face_settings(ByteView payload) {
+  Reader reader(payload);
+  FaceSettings value;
+  if (begin_payload(reader)) {
+    value.mask = reader.u16();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
 MessageResult decode_device_command(ByteView payload) {
   Reader reader(payload);
   DeviceCommand value;
@@ -1446,6 +1594,9 @@ MessageResult decode_device_command(ByteView payload) {
       value.browse_focus = {reader.s32(), reader.s32()};
     } else if (is_camera_command(value.kind)) {
       value.camera_token = reader.u32();
+    } else if (value.kind == DeviceCommandKind::SettingChanged) {
+      value.setting_id = reader.u8();
+      value.value = reader.s32();
     }
     reader.require_end();
   }
@@ -2019,9 +2170,16 @@ bool MapScene::operator==(const MapScene& rhs) const noexcept {
 
 bool DeviceCommand::operator==(const DeviceCommand& rhs) const noexcept {
   return std::tie(kind, command_id, page, x, y, event_time_ms, browse_focus,
-                  camera_token) ==
+                  camera_token, setting_id, value) ==
          std::tie(rhs.kind, rhs.command_id, rhs.page, rhs.x, rhs.y,
-                  rhs.event_time_ms, rhs.browse_focus, rhs.camera_token);
+                  rhs.event_time_ms, rhs.browse_focus, rhs.camera_token,
+                  rhs.setting_id, rhs.value);
+}
+
+bool TransportModeCommand::operator==(
+    const TransportModeCommand& rhs) const noexcept {
+  return std::tie(channel, ssid, password) ==
+         std::tie(rhs.channel, rhs.ssid, rhs.password);
 }
 
 MessageType message_type(const Message& message) noexcept {
@@ -2066,6 +2224,12 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::ThemeBackground;
         } else if constexpr (std::is_same_v<T, NavFrameChunk>) {
           return MessageType::NavFrameChunk;
+        } else if constexpr (std::is_same_v<T, TouchGesture>) {
+          return MessageType::TouchGesture;
+        } else if constexpr (std::is_same_v<T, TransportModeCommand>) {
+          return MessageType::TransportMode;
+        } else if constexpr (std::is_same_v<T, FaceSettings>) {
+          return MessageType::FaceSettings;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -2108,8 +2272,14 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_theme_background(payload);
     case MessageType::NavFrameChunk:
       return decode_nav_frame_chunk(payload);
+    case MessageType::TouchGesture:
+      return decode_touch_gesture(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
+    case MessageType::TransportMode:
+      return decode_transport_mode(payload);
+    case MessageType::FaceSettings:
+      return decode_face_settings(payload);
   }
   return {{}, Error::UnknownMessageType, 0};
 }

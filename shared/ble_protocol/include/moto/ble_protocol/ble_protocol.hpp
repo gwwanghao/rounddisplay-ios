@@ -60,6 +60,9 @@ constexpr std::size_t kMaxAheadLanes = 5;
 constexpr std::uint8_t kMaxSignalCountdownS = 60;
 constexpr std::uint16_t kMaxSignalDistanceM = 5'000;
 constexpr std::size_t kMaxNavFrameBytes = 96 * 1024;
+// 手机个人热点凭据上限：SSID 32 字节、密码 64 字节（WPA2 上限）。
+constexpr std::size_t kMaxHotspotSsidBytes = 32;
+constexpr std::size_t kMaxHotspotPasswordBytes = 64;
 
 struct ByteView {
   const std::uint8_t* data = nullptr;
@@ -134,6 +137,12 @@ enum class MessageType : std::uint8_t {
   ThemeBackground = 0x1E,
   NavFrameChunk = 0x1F,
   DeviceCommand = 0x20,
+  // 圆屏→手机的触摸手势上报（8 字节固定载荷）。
+  TouchGesture = 0x21,
+  // 手机→圆屏的画面通道切换请求，携带手机个人热点凭据。
+  TransportMode = 0x22,
+  // 手机→圆屏：表情页轮播勾选（u16 掩码，bit0..8 对应 9 种表情）。
+  FaceSettings = 0x23,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -322,6 +331,10 @@ enum Capability : std::uint32_t {
   CapabilityNoticeHold = 1U << 28U,
   // Real-time Amap picture frames (NavFrameChunk 0x1F).
   CapabilityNavFrameMirror = 1U << 29U,
+  // 设备设置同步能力位。
+  CapabilityDeviceSettings = 1U << 30U,
+  // 设置页同步：设备设置块末尾追加 settings_page_enabled + travel_mode 两字节。
+  CapabilitySettingsPage = 1U << 31U,
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
@@ -426,6 +439,10 @@ enum class DisplayPage : std::uint8_t {
   Compass = 2,
   Music = 3,
   Camera = 4,
+  // 固件设置页固定追加在页序末尾。
+  Settings = 7,
+  // 表情页：纯固件本地页面，手机只确认选择、不改导航页状态。
+  Face = 8,
 };
 
 enum NavigationFlag : std::uint16_t {
@@ -654,6 +671,16 @@ struct DisplaySettings {
   // zero leaves the firmware default in place.
   std::uint16_t notice_hold_ms = 0;
   bool has_notice_hold = false;
+  // 设备设置块紧随 notice_hold：高德导航投屏总开关和翻页方式。
+  // 仅 has_device_settings=true 时追加 enabled u8 + page_swipe_mode u8。
+  bool amap_mirror_enabled = true;
+  std::uint8_t page_swipe_mode = 0;
+  bool has_device_settings = false;
+  // 设置页同步块紧随设备设置块，仅当固件声明 CapabilitySettingsPage 时追加：
+  // settings_page_enabled u8（0/1）+ travel_mode u8（0 驾车 / 1 步行 / 2 骑行）。
+  bool settings_page_enabled = true;
+  std::uint8_t travel_mode = 0;
+  bool has_settings_page = false;
   bool operator==(const DisplaySettings &rhs) const noexcept {
     return brightness_percent == rhs.brightness_percent && page_order == rhs.page_order &&
            nav_style == rhs.nav_style && has_nav_style == rhs.has_nav_style &&
@@ -668,7 +695,13 @@ struct DisplaySettings {
            speed_color_rgb565 == rhs.speed_color_rgb565 &&
            has_speed_style == rhs.has_speed_style &&
            notice_hold_ms == rhs.notice_hold_ms &&
-           has_notice_hold == rhs.has_notice_hold;
+           has_notice_hold == rhs.has_notice_hold &&
+           amap_mirror_enabled == rhs.amap_mirror_enabled &&
+           page_swipe_mode == rhs.page_swipe_mode &&
+           has_device_settings == rhs.has_device_settings &&
+           settings_page_enabled == rhs.settings_page_enabled &&
+           travel_mode == rhs.travel_mode &&
+           has_settings_page == rhs.has_settings_page;
   }
 };
 
@@ -801,6 +834,8 @@ enum class DeviceCommandKind : std::uint8_t {
   MapFollow = 21,
   CameraStartRecording = 22,
   CameraStopRecording = 23,
+  // 设备设置项发生变化。
+  SettingChanged = 24,
 };
 
 constexpr std::uint16_t kUnknownTouchCoordinate = 0xFFFFU;
@@ -814,8 +849,69 @@ struct DeviceCommand {
   std::uint32_t event_time_ms = 0;
   GeoPointE6 browse_focus{};  // GCJ-02, appended only for MapBrowse.
   std::uint32_t camera_token = 0;  // Appended only for camera start/stop.
+  // 仅 SettingChanged 携带：0=高德导航投屏总开关(value 0/1)，
+  // 1=主题(value 0/16)，2=翻页方式(value 0=左右滑，1=上下滑)。
+  std::uint8_t setting_id = 0;
+  std::int32_t value = 0;
 
   bool operator==(const DeviceCommand& rhs) const noexcept;
+};
+
+// 圆屏→手机的触摸手势上报。固定 8 字节载荷（小端）：
+//   kind:u8  phase:u8  x:u16  y:u16  scale:u8  reserved:u8
+// 坐标取面板坐标原点 (0..466)，手机注入时按相对比例映射到自身屏幕。
+enum class TouchGestureKind : std::uint8_t {
+  Drag = 0,      // 单指拖动（Begin/Move/End 三阶段）
+  Tap = 1,       // 单击（只有 End 阶段）
+  DoubleTap = 2, // 双击（两次快速 Tap）
+  Pinch = 3,     // 双指捏合（Scale 字段有效）
+};
+
+enum class TouchGesturePhase : std::uint8_t {
+  Begin = 0,
+  Move = 1,
+  End = 2,
+};
+
+struct TouchGesture {
+  TouchGestureKind kind = TouchGestureKind::Drag;
+  TouchGesturePhase phase = TouchGesturePhase::Begin;
+  std::uint16_t x = 0;        // 面板坐标 0..466
+  std::uint16_t y = 0;
+  std::uint8_t scale = 0;     // 捏合时的相对比例（0 = 未使用）
+  std::uint8_t reserved = 0;
+
+  bool operator==(const TouchGesture& rhs) const noexcept {
+    return kind == rhs.kind && phase == rhs.phase && x == rhs.x &&
+           y == rhs.y && scale == rhs.scale && reserved == rhs.reserved;
+  }
+};
+
+// 画面通道：蓝牙固件槽 / Wi-Fi 固件槽。圆屏同一时刻只能跑一套协议栈。
+enum class TransportChannel : std::uint8_t {
+  Ble = 0,
+  Wifi = 1,
+};
+
+// 手机→圆屏：请求切换画面通道。切到 Wi-Fi 时顺带下发手机个人热点凭据，
+// 圆屏存进 NVS 后改写 otadata 并重启，从另一个固件槽启动。
+struct TransportModeCommand {
+  TransportChannel channel = TransportChannel::Ble;
+  std::string ssid;
+  std::string password;
+
+  bool operator==(const TransportModeCommand& rhs) const noexcept;
+};
+
+// 手机→圆屏：表情页参与轮播的 9 种表情。mask 的 bit0..8 依次对应
+// 墨镜 / 牛仔帽 / 吉他 / 吃面 / 烟斗 / 糖葫芦 / 蛋糕 / 猫须 / 爱心，
+// 1 = 参与轮播，0 = 跳过。mask 为 0 时固件按「全部 9 种」处理。
+struct FaceSettings {
+  std::uint16_t mask = 0x1FFU;
+
+  bool operator==(const FaceSettings& rhs) const noexcept {
+    return mask == rhs.mask;
+  }
 };
 
 // Banner notification captured by the phone-side hook. `token` identifies the
@@ -947,7 +1043,7 @@ struct NavFrameChunk {
   std::uint32_t total_bytes = 0;
   std::uint16_t width = 0;
   std::uint16_t height = 0;
-  std::uint8_t format = 1;  // 1 = JPEG
+  std::uint8_t format = 1;  // 1 = 完整 JPEG；2 = MTR1 区域图块
   std::uint8_t flags = 0;   // bit0 final, bit1 stop
   Bytes data;
   bool operator==(const NavFrameChunk& rhs) const noexcept {
@@ -977,7 +1073,10 @@ using Message = std::variant<ConnectionStatus,
                              CarouselAssetChunk,
                              ThemeBackgroundChunk,
                              NavFrameChunk,
-                             DeviceCommand>;
+                             DeviceCommand,
+                             TouchGesture,
+                             TransportModeCommand,
+                             FaceSettings>;
 
 using MessageResult = Result<Message>;
 

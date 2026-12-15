@@ -128,47 +128,19 @@ final class BLEWritePumpPolicyTests: XCTestCase {
         XCTAssertTrue(delivery.shouldSend(revision: 9, queuedFrames: 0))
     }
 
-    func testPumpNeverRequestsBurstAndHonoursBackpressure() {
-        XCTAssertEqual(
-            BLEWritePumpPolicy.action(
-                pendingFrameCount: 20,
-                canSend: true,
-                nowMs: 1_000,
-                lastSendMs: 0,
-                pacingMs: 15
-            ),
-            .sendOne
-        )
-        XCTAssertEqual(
-            BLEWritePumpPolicy.action(
-                pendingFrameCount: 19,
-                canSend: true,
-                nowMs: 1_010,
-                lastSendMs: 1_000,
-                pacingMs: 15
-            ),
-            .wait(milliseconds: 5)
-        )
-        XCTAssertEqual(
-            BLEWritePumpPolicy.action(
-                pendingFrameCount: 19,
-                canSend: false,
-                nowMs: 1_015,
-                lastSendMs: 1_000,
-                pacingMs: 15
-            ),
-            .idle
-        )
-        XCTAssertEqual(
-            BLEWritePumpPolicy.action(
-                pendingFrameCount: 19,
-                canSend: true,
-                nowMs: 1_015,
-                lastSendMs: 1_000,
-                pacingMs: 15
-            ),
-            .sendOne
-        )
+    func testPumpHonoursBackpressureWithoutPacing() {
+        XCTAssertTrue(BLEWritePumpPolicy.canWrite(
+            pendingFrameCount: 20,
+            canSend: true
+        ))
+        XCTAssertFalse(BLEWritePumpPolicy.canWrite(
+            pendingFrameCount: 19,
+            canSend: false
+        ))
+        XCTAssertFalse(BLEWritePumpPolicy.canWrite(
+            pendingFrameCount: 0,
+            canSend: true
+        ))
     }
 
     func testNavigationBatchEncodesGeometryBeforeSnapshotWithIncreasingSequence() throws {

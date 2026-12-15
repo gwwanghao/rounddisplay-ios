@@ -53,7 +53,9 @@ targets:
         NSLocationWhenInUseUsageDescription: roundDisplay 需要定位来规划路线并更新行车位置。
         NSLocationAlwaysAndWhenInUseUsageDescription: 导航开始后，roundDisplay 需要在锁屏或切换应用时继续更新行车位置。
         NSBluetoothAlwaysUsageDescription: roundDisplay 使用蓝牙连接车把圆屏和 DJI 运动相机。
-        NSLocalNetworkUsageDescription: roundDisplay 使用相机的 Wi-Fi 热点控制 Insta360 运动相机并读取录像状态。
+        NSLocalNetworkUsageDescription: roundDisplay 使用相机的 Wi-Fi 热点控制 Insta360 运动相机，并在开启画面直传时连接圆屏热点发送导航画面。
+        NSBonjourServices:
+          - _motonav._tcp
         NSAppTransportSecurity:
           NSExceptionDomains:
             "192.168.42.1":

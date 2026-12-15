@@ -8,7 +8,7 @@ enum MotoScreen: Hashable {
 }
 
 enum MotoSheet: String, Identifiable {
-    case device, maps, gateway
+    case device, maps, gateway, display
     var id: String { rawValue }
 }
 
@@ -42,9 +42,15 @@ struct ContentView: View {
                 }
         }
         .tint(Moto.ink)
-        .onChange(of: model.destinationQuery) { _ in model.destinationQueryDidChange() }
+        // 174：onChange 在 SwiftUI 更新事务里同步执行。destinationQueryDidChange
+        // 会连写 navigationFailure / selectedPlace / placeResults 等多个
+        // @Published，等于在同一次事务里让视图树自我失效重算——这正是卡死栈里
+        // AttributeGraph 无限递归的成因。全部推迟到下一个 runloop。
+        .onChange(of: model.destinationQuery) { _ in
+            DispatchQueue.main.async { model.destinationQueryDidChange() }
+        }
         .onChange(of: model.isNavigationActive) { _ in
-            navigationMinimized = false
+            DispatchQueue.main.async { navigationMinimized = false }
         }
         .onOpenURL { url in
             guard url.scheme == "motogps" else { return }
@@ -54,6 +60,12 @@ struct ContentView: View {
                 model.startDemoNavigation()
             case "device":
                 sheet = .device
+            case "display":
+                // 主屏小组件「首页展示项」：直接打开圆屏页面配置。
+                sheet = .display
+            case "transport":
+                // 主屏小组件点「蓝牙 / Wi-Fi」：由 App 执行真正的通道切换。
+                model.toggleTransportFromWidget()
             case "place":
                 let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?
@@ -64,10 +76,22 @@ struct ContentView: View {
                 prepareSearch(prefill: "")
             }
         }
-        .sheet(item: $sheet) { sheet in
-            switch sheet {
+        .sheet(item: $sheet) { current in
+            switch current {
             case .device:
                 DeviceSheet(model: model)
+            case .display:
+                NavigationStack {
+                    DisplayPagesView(model: model)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { sheet = nil }
+                                    .fontWeight(.semibold)
+                            }
+                        }
+                }
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
             case .maps:
                 MapDownloadsView(
                     store: model.surroundingMap,
@@ -231,7 +255,7 @@ private struct FloatingNavigationWindow: View {
         .padding(.vertical, 11)
         .padding(.horizontal, 12)
         .background(
-            .ultraThinMaterial,
+            Moto.surface.opacity(0.95),
             in: RoundedRectangle(cornerRadius: 22, style: .continuous)
         )
         .overlay {

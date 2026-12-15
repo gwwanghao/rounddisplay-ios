@@ -161,7 +161,9 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
             // Give the launch overlay and the first frame a clean run before
             // the geometry work starts.
             try? await Task.sleep(nanoseconds: 240_000_000)
+            MainWatchdog.mark("stage build begin")
             await self.buildScene()
+            MainWatchdog.mark("stage build done")
             self.didBuild = true
             self.applyPending()
             guard let view = self.sceneView else { return }
@@ -199,6 +201,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func buildScene() async {
+        MainWatchdog.mark("stage scene begin")
         scene.background.contents = UIColor.clear
         let camera = SCNCamera()
         camera.projectionDirection = .vertical
@@ -259,6 +262,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         let panel = SCNNode(geometry: face)
         panel.position.z = 7.50
         device.addChildNode(panel)
+        MainWatchdog.mark("stage scene panel done")
         await Task.yield()
 
         // Features are wrapped around the curved aluminium wall. Each patch
@@ -272,6 +276,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         for i in -2...2 {
             portHole(angle: Float(i) * 4.7, z: 1.55, diameter: 1.32)
         }
+        MainWatchdog.mark("stage scene ports done")
         await Task.yield()
         // Auxiliary openings visible on the opposite flank and by the USB cap.
         portHole(angle: 118, z: 2.2, diameter: 1.38)
@@ -283,6 +288,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         addDetail(angle: -90, z: -0.22, outline: plug,
                   layers: [(1.0,0.015,cutEdge), (0.976,0.10,seam),
                            (0.935,0.15,rubber), (0.86,0.20,rubber)])
+        MainWatchdog.mark("stage scene plug done")
         await Task.yield()
     }
 
@@ -430,15 +436,18 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
 
     func show(_ face: RoundFace) {
         guard face != renderedFace else { return }
+        MainWatchdog.mark("stage show begin")
         let renderer = ImageRenderer(content: RoundFaceCanvas(face: face))
         renderer.scale = 1
         renderer.isOpaque = true
         guard let image = renderer.uiImage else { return }
+        MainWatchdog.mark("stage show rendered")
         renderedFace = face
         SCNTransaction.begin()
         SCNTransaction.animationDuration = idleMotion == false ? 0 : 0.35
         screenMaterial.emission.contents = image
         SCNTransaction.commit()
+        MainWatchdog.mark("stage show committed")
     }
 
     // MARK: Interaction

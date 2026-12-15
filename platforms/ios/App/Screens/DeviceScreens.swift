@@ -27,16 +27,42 @@ struct DeviceSheet: View {
 /// The display's live 3D preview. The projected map is recomputed on a slow
 /// cadence instead of on every 25 Hz navigation tick; doing it at tick rate
 /// made the home hero and this sheet stutter while the demo was running.
+///
+/// 169 修复：去掉 GeometryReader + StageFacePreview.equatable 组合。越狱机
+/// 上这两个修饰器叠加会让 SwiftUI 在每次蓝牙快照 / 状态变更后多触发一轮
+/// UIKit layout，最终把主线程拖进 recursive layout 循环（栈满是
+/// UIKitCore + SwiftUI 的 layout 回调）。改成固定 size 的直接渲染。
 struct LiveDeviceStage: View {
     @ObservedObject var model: AppModel
     var interactive = true
 
+    /// 是否用 3D 建模（SceneKit + Metal）实时渲染：屏内是实时 RoundFace 贴图，
+    /// 带入场回正动画和横向拖动转体。首页开启；设备页的 List 行里保持 2D 画布，
+    /// 避免 SceneKit 视图参与 List 的自测量。
+    var use3D = false
+
     @State private var face: RoundFace?
+
+    /// 3D 总开关，默认开启。要临时退回 2D 画布，把 UserDefaults 的
+    /// rounddisplay.ThreeDStage 设为 false 后重开 App。
+    private static let threeDEnabled: Bool =
+        (UserDefaults.standard.object(forKey: "rounddisplay.ThreeDStage") as? Bool) ?? true
 
     var body: some View {
         ZStack {
             if let face {
-                DeviceStage(face: face, interactive: interactive)
+                if use3D && Self.threeDEnabled {
+                    DeviceStage(face: face, interactive: interactive)
+                } else if DiagFlags.isOff("preview") {
+                    Circle()
+                        .fill(Color.black)
+                        .frame(width: 180, height: 180)
+                } else {
+                    RoundFaceCanvas(face: face)
+                        .frame(width: 180, height: 180)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 2))
+                }
             }
             if face == nil {
                 ProgressView()
@@ -49,72 +75,105 @@ struct LiveDeviceStage: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 guard !Task.isCancelled else { break }
-                face = RoundFace.current(for: model)
+                let next = RoundFace.current(for: model)
+                MainWatchdog.count(4) // 圆屏预览刷新
+                if next != face { face = next }
             }
         }
     }
 }
 
+/// 旧的等值包装，保留给 DeviceDetailView List 内使用——那里是静态行，
+/// 父视图不会在 Bluetooth 状态变更时重排，所以 Equatable 没副作用。
+private struct StageFacePreview: View, Equatable {
+    let face: RoundFace
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.face == rhs.face }
+
+    var body: some View {
+        RoundFaceCanvas(face: face)
+    }
+}
+
 /// The display: live model, connection control, and its own settings.
+///
+/// body 一定不能写成一个大而全的 List：嵌套修饰器会让 SwiftUI 生成几百
+/// 字符长的巨型泛型类型，Swift 运行时第一次完成它的类型元数据时会递归
+/// 展开并直接 SIGSEGV（dSYM 符号化确认过崩溃帧）。这里把每一段拆成独立
+/// 的小 struct，让每个类型都足够小。
 struct DeviceDetailView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         List {
-            Section {
-                LiveDeviceStage(model: model)
-                    .frame(height: 210)
-            }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
-
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 8) {
-                        StatusLamp(color: model.deviceStatusColor, isLive: model.deviceIsBusy)
-                        Text(model.deviceStatusText)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
-                    Text(model.deviceName)
-                        .font(.largeTitle.weight(.bold))
-                        .foregroundStyle(Moto.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(model.deviceDetailText)
-                        .font(.body)
-                        .foregroundStyle(Moto.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 6)
-                    connectionButton
-                }
-                .padding(.vertical, 6)
-            }
-
-            Section {
-                NavigationLink {
-                    DisplayPagesView(model: model)
-                } label: {
-                    settingsLabel("首页展示项", systemImage: "square.stack", value: visiblePagesSummary)
-                }
-                .accessibilityIdentifier("display-page-settings")
-            } header: {
-                Text("圆屏设置")
-            }
-
+            DeviceStageSection(model: model)
+            DeviceStatusSection(model: model)
             if model.deviceReady {
-                Section("连接信息") {
-                    LabeledContent("蓝牙协议", value: model.device.negotiatedProtocol)
-                }
+                DeviceConnectionInfoSection(model: model)
             }
         }
         .listStyle(.insetGrouped)
         .motoCanvas()
         .navigationTitle("我的圆屏")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { MainWatchdog.mark("page device") }
         .accessibilityIdentifier("device-details-sheet")
     }
+}
 
-    private var connectionButton: some View {
+private struct DeviceStageSection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Section {
+            LiveDeviceStage(model: model, use3D: true)
+                .frame(height: 210)
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+    }
+}
+
+private struct DeviceStatusSection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                DeviceStatusHeader(model: model)
+                Text(model.deviceName)
+                    .font(.largeTitle.weight(.bold))
+                    .foregroundStyle(Moto.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(model.deviceDetailText)
+                    .font(.body)
+                    .foregroundStyle(Moto.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 6)
+                DeviceConnectionButton(model: model)
+            }
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+private struct DeviceStatusHeader: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            StatusLamp(color: model.deviceStatusColor, isLive: model.deviceIsBusy)
+            Text(model.deviceStatusText)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Moto.inkSecondary)
+        }
+    }
+}
+
+private struct DeviceConnectionButton: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
         Group {
             switch model.device.connection {
             case .idle, .failed, .bluetoothUnavailable:
@@ -133,11 +192,231 @@ struct DeviceDetailView: View {
         }
         .accessibilityIdentifier("device-connection-action")
     }
+}
 
-    private var visiblePagesSummary: String {
-        let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
-        return "\(visible.count + 1) 页"
+private struct DeviceSettingsSection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Section {
+            DeviceSwipeModePicker(model: model)
+            DevicePagesLink(model: model)
+        } header: {
+            Text("圆屏设置")
+        }
     }
+}
+
+/// 高德导航投屏：原先放在「首页展示项」里，实际是圆屏行为开关，
+/// 统一收到「圆屏设置」，避免用户为了开投屏先进一个改页面顺序的列表。
+private struct AmapMirrorSection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Section {
+            Toggle("高德导航投屏", isOn: deferred(Binding(
+                get: { model.amapMirrorEnabled },
+                set: { model.setAmapMirrorEnabled($0) }
+            )))
+            .disabled(!model.wifiMirrorEnabled)
+            if model.amapMirrorEnabled {
+                Text(mirrorStatusText)
+                    .font(.subheadline)
+                    .foregroundStyle(Moto.inkSecondary)
+                TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                    Text(touchDiagText)
+                        .font(.caption)
+                        .foregroundStyle(Moto.inkSecondary)
+                }
+                NavSamplingView(sampling: model.navSampling)
+            }
+        } header: {
+            Text("高德导航投屏")
+        } footer: {
+            Text("仅在 Wi-Fi 通道可用；切回蓝牙会自动关闭，否则画面帧会把蓝牙带宽挤爆。开启后把高德导航画面持续投到圆屏，需安装新版 Moto Notify Bridge 并允许本 App 使用定位，切换到高德时才能继续转发。")
+        }
+    }
+
+    /// 插件在 SpringBoard 侧的注入回报，用于判断触摸是否真的注入了。
+    private var touchDiagText: String {
+        var candidates: [URL] = []
+        if let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask
+        ).first {
+            candidates.append(documents.appendingPathComponent("MotoSBTouchDiag.txt"))
+        }
+        candidates.append(URL(fileURLWithPath: "/var/mobile/Documents/MotoSBTouchDiag.txt"))
+        for url in candidates {
+            if let text = try? String(contentsOf: url, encoding: .utf8),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return "注入诊断：" + text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return "注入诊断：SpringBoard 侧还没有回报"
+    }
+
+    /// 插件侧是否还在送数据。没有事件时给排障提示，有事件时给相对时间。
+    private var mirrorStatusText: String {
+        let touchSuffix = " · 圆屏手势 \(model.mirrorTouchCount) 次"
+        if let last = model.mirrorLastEventAt {
+            let seconds = max(0, Int(Date().timeIntervalSince(last)))
+            if seconds < 5 { return "刚刚收到高德导航数据" + touchSuffix }
+            if seconds < 60 { return "\(seconds) 秒前收到高德导航数据" + touchSuffix }
+            return "\(seconds / 60) 分钟前收到高德导航数据" + touchSuffix
+        }
+        if model.mirrorPluginConnected {
+            return "插件已连接，等待高德开始导航" + touchSuffix
+        }
+        // 把「App 侧监听是否正常」带出来，否则用户只能看到一句「插件未连接」，
+        // 没法区分是插件没注入高德还是 App 没监听上。
+        let listener = model.mirrorListenerReady ? "App 监听正常" : "App 监听未启动"
+        return "插件未连接（\(listener)；请确认已安装越狱插件、respring 并重启高德）"
+    }
+}
+
+/// 画面通道：蓝牙 / Wi-Fi 切换与手机热点凭据。
+private struct TransportChannelSection: View {
+    @ObservedObject var model: AppModel
+    @State private var hotspotSSID =
+        UserDefaults.standard.string(forKey: "rounddisplay.HotspotSSID")
+        ?? UIDevice.current.name
+    @State private var hotspotPassword =
+        UserDefaults.standard.string(forKey: "rounddisplay.HotspotPassword") ?? ""
+
+    var body: some View {
+        Section {
+            // 切换必须先有热点凭据，所以这里只显示当前通道，切换交给下面
+            // 的按钮：否则第一次点 Wi-Fi 会因为密码为空静默失败。
+            LabeledContent("画面通道", value: model.wifiMirrorEnabled ? "Wi-Fi" : "蓝牙")
+            LabeledContent("链路状态", value: model.wifiMirrorStatus)
+                .font(.subheadline)
+            TextField("手机个人热点名称", text: $hotspotSSID)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField("热点密码（至少 8 位）", text: $hotspotPassword)
+            Button(model.wifiMirrorEnabled ? "切回蓝牙通道" : "切到 Wi-Fi 通道") {
+                if model.wifiMirrorEnabled {
+                    model.switchTransportToBluetooth()
+                } else {
+                    model.switchTransportToWiFi(
+                        ssid: hotspotSSID, password: hotspotPassword
+                    )
+                }
+            }
+            .disabled(!model.wifiMirrorEnabled &&
+                      (hotspotSSID.isEmpty || hotspotPassword.count < 8))
+            Button("打开个人热点设置") {
+                // iPhone 只有停在这个页面才广播热点名，直接带用户跳过去。
+                if let url = URL(string: "App-Prefs:root=PersonalHotspot") {
+                    UIApplication.shared.open(url)
+                }
+            }
+        } header: {
+            Text("画面通道")
+        } footer: {
+            Text(footer)
+        }
+    }
+
+    private var footer: String {
+        guard model.wifiMirrorEnabled else {
+            return "蓝牙通道：码率约 50 KB/s，圆屏不用连任何网络。切到 Wi-Fi 会通过蓝牙把手机热点信息发给圆屏，圆屏重启后自己连上热点，手机不用改网络设置，仍可正常用蜂窝流量导航。"
+        }
+        return "Wi-Fi 通道：热点要开「最大兼容性」（2.4GHz）。关键一步：点了切换之后，立刻切到「设置 → 个人热点」页面停留约 1 分钟、屏幕别锁——iPhone 只有停在这个页面才广播热点名，否则圆屏扫不到它（报 201）。连上后画面走 TCP，手机继续用蜂窝上网；切回蓝牙点上面的按钮即可。"
+    }
+}
+
+private struct DeviceSwipeModePicker: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Picker("圆屏翻页手势", selection: deferred(Binding(
+            get: { model.pageSwipeMode },
+            set: { model.setPageSwipeMode($0) }
+        ))) {
+            Text("左右滑动").tag(0)
+            Text("上下滑动").tag(1)
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+private struct DevicePagesLink: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        NavigationLink {
+            DisplayPagesView(model: model)
+        } label: {
+            HStack {
+                Label("首页展示项", systemImage: "square.stack")
+                Spacer()
+                Text("\(visibleCount) 页")
+                    .foregroundStyle(Moto.inkSecondary)
+            }
+        }
+        .accessibilityIdentifier("display-page-settings")
+    }
+
+    private var visibleCount: Int {
+        model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }.count + 1
+    }
+}
+
+private struct DeviceConnectionInfoSection: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Section("连接信息") {
+            LabeledContent("蓝牙协议", value: model.device.negotiatedProtocol)
+        }
+    }
+}
+
+/// 每秒更新的投屏链路采样。独立观察对象避免整个设置页跟着刷新。
+struct NavSamplingView: View {
+    @ObservedObject var sampling: NavSamplingModel
+    @State private var copied = false
+
+    var body: some View {
+        DisclosureGroup("投屏实时采样") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("BLE 发送")
+                    .font(.caption.weight(.semibold))
+                Text(sampling.bleLatest)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(Moto.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("高德采集与回环发送")
+                    .font(.caption.weight(.semibold))
+                Text(sampling.producerLatest)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(Moto.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(copied ? "已复制最近采样" : "复制最近采样") {
+                    UIPasteboard.general.string = sampling.exportText
+                    copied = true
+                }
+                .disabled(!sampling.hasSamples)
+                Text("每路保留最近30条。可从高德切回本页面展开查看并复制，无需连接电脑。")
+                    .font(.caption2)
+                    .foregroundStyle(Moto.inkSecondary)
+            }
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+/// 174：绑定 setter 是在 SwiftUI 更新事务里同步执行的。List 行里的 Toggle /
+/// Picker / Slider / DatePicker 一旦在 setter 里改 `@Published`，SwiftUI 会在
+/// 同一次事务里把整棵视图树重新失效重算——真机卡死栈里 AttributeGraph 的递归
+/// 就是这个样子（主线程 100%，栈里是重复的 SwiftUI 帧 + CollectionViewCore）。
+/// 统一把 setter 推迟到下一个 runloop：控件晚一帧跟上，循环彻底消失。
+private func deferred<T>(_ binding: Binding<T>) -> Binding<T> {
+    Binding(
+        get: { binding.wrappedValue },
+        set: { value in DispatchQueue.main.async { binding.wrappedValue = value } }
+    )
 }
 
 /// Order and visibility of the roundDisplay's pages.
@@ -151,10 +430,10 @@ struct DisplayPagesView: View {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     LabeledContent("圆屏亮度", value: "\(model.displayBrightness)%")
-                    Slider(value: Binding(
+                    Slider(value: deferred(Binding(
                         get: { Double(model.displayBrightness) },
                         set: { model.setDisplayBrightness(Int($0.rounded())) }
-                    ), in: 1...100, step: 1)
+                    )), in: 1...100, step: 1)
                     .tint(Moto.ink)
                     .accessibilityLabel("圆屏亮度")
                     .accessibilityValue("\(model.displayBrightness)%")
@@ -171,27 +450,27 @@ struct DisplayPagesView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     LabeledContent("显示车速门槛",
                                    value: "\(model.speedShowThreshold) km/h")
-                    Slider(value: Binding(
+                    Slider(value: deferred(Binding(
                         get: { Double(model.speedShowThreshold) },
                         set: { model.setSpeedShowThreshold(Int($0.rounded())) }
-                    ), in: 5...60, step: 5)
+                    )), in: 5...60, step: 5)
                     .tint(Moto.ink)
                     .accessibilityLabel("显示车速门槛")
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     LabeledContent("变色门槛",
                                    value: "\(model.speedColorThreshold) km/h")
-                    Slider(value: Binding(
+                    Slider(value: deferred(Binding(
                         get: { Double(model.speedColorThreshold) },
                         set: { model.setSpeedColorThreshold(Int($0.rounded())) }
-                    ), in: 15...160, step: 5)
+                    )), in: 15...160, step: 5)
                     .tint(Moto.ink)
                     .accessibilityLabel("变色门槛")
                 }
-                ColorPicker("车速颜色", selection: Binding(
+                ColorPicker("车速颜色", selection: deferred(Binding(
                     get: { Color(hexRGB: model.speedColorHex) },
                     set: { model.setSpeedColorHex($0.rgbHex ?? 0xC2453C) }
-                ), supportsOpacity: false)
+                )), supportsOpacity: false)
             } header: {
                 Text("车速页显示")
             } footer: {
@@ -202,10 +481,10 @@ struct DisplayPagesView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     LabeledContent("消息弹窗停留",
                                    value: "\(model.noticeHoldSeconds) 秒")
-                    Slider(value: Binding(
+                    Slider(value: deferred(Binding(
                         get: { Double(model.noticeHoldSeconds) },
                         set: { model.setNoticeHoldSeconds(Int($0.rounded())) }
-                    ), in: 2...20, step: 1)
+                    )), in: 2...20, step: 1)
                     .tint(Moto.ink)
                     .accessibilityLabel("消息弹窗停留时长")
                 }
@@ -215,40 +494,18 @@ struct DisplayPagesView: View {
                 Text(noticeHoldFooter)
             }
 
-            Section {
-                Toggle("高德导航投屏", isOn: Binding(
-                    get: { model.amapMirrorEnabled },
-                    set: { model.setAmapMirrorEnabled($0) }
-                ))
-                if model.amapMirrorEnabled {
-                    Picker("投屏方式", selection: Binding(
-                        get: { model.amapMirrorMode },
-                        set: { model.setAmapMirrorMode($0) }
-                    )) {
-                        ForEach(AmapMirrorMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(mirrorStatusText)
-                        .font(.subheadline)
-                        .foregroundStyle(Moto.inkSecondary)
-                }
-            } header: {
-                Text("高德导航投屏")
-            } footer: {
-                Text("「实时画面」把高德车道级导航画面截取后实时推到圆屏（约 2 帧/秒，画面会放大到圆屏分辨率）；「导航信息」把转向指引、剩余距离与车速送入圆屏导航页。均支持手机直连与 CarPlay 高德；需安装越狱插件 Moto Notify Bridge，安装或更新后请重新打开高德。")
-            }
+            AmapMirrorSection(model: model)
+            TransportChannelSection(model: model)
 
             Section {
-                Toggle("按时段自动调暗", isOn: Binding(
+                Toggle("按时段自动调暗", isOn: deferred(Binding(
                     get: { model.nightDimEnabled },
                     set: { model.setNightDimEnabled($0) }
-                ))
+                )))
                 if model.nightDimEnabled {
                     DatePicker(
                         "开始时间",
-                        selection: Binding(
+                        selection: deferred(Binding(
                             get: {
                                 Calendar.current.date(
                                     bySettingHour: model.nightStartMinutes / 60,
@@ -264,12 +521,12 @@ struct DisplayPagesView: View {
                                     (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
                                 )
                             }
-                        ),
+                        )),
                         displayedComponents: .hourAndMinute
                     )
                     DatePicker(
                         "结束时间",
-                        selection: Binding(
+                        selection: deferred(Binding(
                             get: {
                                 Calendar.current.date(
                                     bySettingHour: model.nightEndMinutes / 60,
@@ -285,15 +542,15 @@ struct DisplayPagesView: View {
                                     (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
                                 )
                             }
-                        ),
+                        )),
                         displayedComponents: .hourAndMinute
                     )
                     VStack(alignment: .leading, spacing: 8) {
                         LabeledContent("夜间亮度", value: "\(model.nightBrightness)%")
-                        Slider(value: Binding(
+                        Slider(value: deferred(Binding(
                             get: { Double(model.nightBrightness) },
                             set: { model.setNightBrightness(Int($0.rounded())) }
-                        ), in: 1...100, step: 1)
+                        )), in: 1...100, step: 1)
                         .tint(Moto.ink)
                         .accessibilityLabel("夜间亮度")
                         .accessibilityValue("\(model.nightBrightness)%")
@@ -312,15 +569,6 @@ struct DisplayPagesView: View {
             }
 
             Section {
-                HStack(spacing: 14) {
-                    HomeRowIcon(asset: "HomeIconNav")
-                    Text("导航")
-                        .foregroundStyle(Moto.ink)
-                    Spacer(minLength: 8)
-                    Text("默认首页")
-                        .font(.subheadline)
-                        .foregroundStyle(Moto.inkSecondary)
-                }
                 ForEach(model.displayPages.order.filter { !RoundDisplayPages.retiredPages.contains($0) }) { page in
                     Toggle(isOn: visibleBinding(page)) {
                         HStack(spacing: 14) {
@@ -336,17 +584,41 @@ struct DisplayPagesView: View {
                 .onMove { source, destination in
                     model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
                 }
+                if !model.displayPages.hidden.contains(.face) {
+                    NavigationLink {
+                        FaceExpressionsView(model: model)
+                    } label: {
+                        HStack(spacing: 14) {
+                            MotoRowIcon(systemImage: "face.smiling")
+                            Text("表情内容").foregroundStyle(Moto.ink)
+                            Spacer(minLength: 8)
+                            Text("\(selectedFaceCount)/9")
+                                .font(.subheadline)
+                                .foregroundStyle(Moto.inkSecondary)
+                        }
+                    }
+                }
+                Toggle(isOn: deferred(Binding(
+                    get: { model.displaySettingsPageEnabled },
+                    set: { model.setDisplaySettingsPageEnabled($0) }
+                ))) {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "gearshape")
+                        Text("设置").foregroundStyle(Moto.ink)
+                    }
+                }
+                .disabled(model.deviceReady && !model.device.supportsSettingsPage)
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("导航固定在最前，是圆屏默认首页；开启的项目会按顺序出现在圆屏首页，连接圆屏后左右滑动切换。点右上角「编辑」后可上下拖动调整顺序，排序会同步到圆屏。")
+                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。")
             }
 
             Section {
-                Picker("开机画面", selection: Binding(
+                Picker("开机画面", selection: deferred(Binding(
                     get: { model.displayBootLogo },
                     set: { model.setDisplayBootLogo($0) }
-                )) {
+                ))) {
                     Text("roundDisplay 品牌").tag(0)
                     Text("Citroën 字标").tag(1)
                     Text("雪铁龙车标").tag(2)
@@ -380,22 +652,18 @@ struct DisplayPagesView: View {
         return "在圆屏上点一下横幅，或上下滑动，可以提前关闭。"
     }
 
-    /// 插件侧是否还在送数据。没有事件时给排障提示，有事件时给相对时间。
-    private var mirrorStatusText: String {
-        guard let last = model.mirrorLastEventAt else {
-            return "等待插件数据（请确认已安装越狱插件并重启高德）"
-        }
-        let seconds = max(0, Int(Date().timeIntervalSince(last)))
-        if seconds < 5 { return "刚刚收到高德导航数据" }
-        if seconds < 60 { return "\(seconds) 秒前收到高德导航数据" }
-        return "\(seconds / 60) 分钟前收到高德导航数据"
+    /// 已勾选参与轮播的表情数量，显示在「表情内容」行尾。
+    private var selectedFaceCount: Int {
+        (0 ..< AppModel.faceExpressionNames.count)
+            .filter { model.faceExpressionMask & (1 << $0) != 0 }
+            .count
     }
 
     private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {
-        Binding(
+        deferred(Binding(
             get: { !model.displayPages.hidden.contains(page) },
             set: { model.setDisplayPage(page, visible: $0) }
-        )
+        ))
     }
 
     /// "22:05" style rendering for the night-window footer.
@@ -404,22 +672,61 @@ struct DisplayPagesView: View {
     }
 }
 
+/// 9 种 NOMI 表情的轮播勾选。勾选顺序固定为固件设计顺序，取消勾选后
+/// 圆屏会从轮播里跳过该表情。
+private struct FaceExpressionsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(Array(AppModel.faceExpressionNames.enumerated()), id: \.offset) { index, name in
+                    Toggle(isOn: deferred(Binding(
+                        get: { model.faceExpressionMask & (1 << index) != 0 },
+                        set: { model.setFaceExpression(index, enabled: $0) }
+                    ))) {
+                        HStack(spacing: 12) {
+                            Text(String(format: "%02d", index + 1))
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(Moto.inkSecondary)
+                                .frame(width: 22, alignment: .leading)
+                            Text(name).foregroundStyle(Moto.ink)
+                        }
+                    }
+                }
+            } header: {
+                Text("参与轮播的表情")
+            } footer: {
+                Text("圆屏表情页按上面的顺序自动轮播，每种停留约 6 秒；取消勾选的表情会被跳过，至少保留一种。修改后立即同步到圆屏。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("表情内容")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 extension RoundDisplayPage {
     /// Leading mark asset for the 首页展示项 list (black template image).
     var assetName: String {
         switch self {
+        case .navigation: return "HomeIconNav"
         case .speed: return "HomeIconSpeed"
         case .music: return "HomeIconMusic"
         case .carousel: return ""
+        case .face: return ""
         }
     }
 
-    /// 没有对应位图资源时改用的 SF Symbol（照片轮播）。
+    /// 没有对应位图资源时改用的 SF Symbol（照片轮播 / 表情）。
     var systemImageName: String {
         switch self {
+        case .navigation: return "location.north.circle"
         case .speed: return "speedometer"
         case .music: return "music.note"
         case .carousel: return "photo.stack"
+        case .face: return "face.smiling"
         }
     }
 }
@@ -455,9 +762,7 @@ func settingsLabel(_ title: String, systemImage: String, value: String? = nil) -
 
 // MARK: - Round-display previews
 
-/// A miniature of the round-face theme: the real `RoundFaceCanvas` rendering
-/// of design screen S2 (right turn 300 m), scaled down, so the phone previews
-/// exactly what the round face draws. 首页主题选择卡也复用这张预览。
+/// 主题缩略预览：直接复用完整圆屏画布再缩放，和圆屏上看到的画面完全一致。
 struct ClassicFacePreview: View {
     let theme: FaceTheme
     /// 缩略边长；主题选择卡里用 76pt 小图，其他位置保持 100pt。
@@ -481,8 +786,8 @@ struct ClassicFacePreview: View {
         ride.zoneAverageKPH = 58
         ride.zoneLimitKPH = 60
         ride.zoneProgressPermille = 620
-        // 墨黑 S2 / 雾白 S4 both draw the right elbow matching the turn icon.
-        ride.demoState = theme == .mist ? 3 : 1
+        // 街景预览使用设计稿 S1 左转构图，墨黑保留右转预览。
+        ride.demoState = theme == .street ? 1 : 3
         return RoundFace(content: .ride(ride), theme: theme)
     }
 

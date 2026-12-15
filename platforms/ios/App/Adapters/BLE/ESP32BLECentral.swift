@@ -1,7 +1,393 @@
 @preconcurrency import CoreBluetooth
+import Darwin
 import Foundation
+import MachO
 import MotoNavigationCore
+import Network
 import UIKit
+
+/// 主线程卡死检测：连续 2.5 秒没有执行任何主线程投递，就把最后一次打点
+/// 位置和主线程调用栈地址写进 motogps_diag.log。
+/// 历史教训：栈采样本身曾把「卡死」变成 SIGSEGV 闪退——采样路径里任何
+/// Swift 运行时调用（数组/字符串分配）在主线程冻结时都可能出事。所以这里
+/// 全部用预分配缓冲 + 手工写十六进制，且采样失败只会终止看门狗线程，绝不
+/// 拉倒整个进程。
+enum MainWatchdog {
+    private final class Flag: @unchecked Sendable {
+        var value = false
+    }
+
+    private static let lock = NSLock()
+    private static var lastMarkValue = "launch"
+    /// 主线程的 mach port，start() 在主线程上记下来，卡死时用它取寄存器。
+    private static var mainThreadPort: mach_port_t = 0
+    /// 看门狗线程的 pthread 句柄：采样若再次出事，守卫信号处理函数据此只
+    /// 结束看门狗线程，保住整个 App。
+    private static var watchdogPthread: pthread_t?
+    private static var watchdogRegistered = false
+
+    /// 当前线程是否是看门狗线程（守卫信号处理函数用）。
+    static var isWatchdogThread: Bool {
+        watchdogRegistered && pthread_equal(pthread_self(), watchdogPthread) != 0
+    }
+    /// 采样专用预分配缓冲，start() 时一次性分配，采样路径零分配。
+    /// 栈深 72：166 只抓 16 帧，整条链全是 SwiftUI 内部，看不到 App 自己的
+    /// 函数；加深后才能把「哪个界面在刷」暴露出来。
+    private static var captureFrames = [UInt64](repeating: 0, count: 72)
+    private static var captureText = [CChar](repeating: 0, count: 16384)
+    /// 已加载镜像的加载基址表（升序）：把卡死 PC 就近匹配到镜像编号，
+    /// 直接对照日志里 "dyld [编号] 基址 路径" 行，定位是哪个系统框架。
+    private static var imageBases = [UInt64]()
+    private static var imageIndices = [UInt32]()
+    /// 各路高频事件计数器：卡死时把它们写进日志，谁在疯涨谁就是卡死源头。
+    /// 槽位：0 tick / 1 蓝牙快照 / 2 罗盘 / 3 导航快照 / 4 圆屏预览刷新
+    /// 5 生命周期 / 6 位置 / 7 其它
+    private static var counters = [UInt32](repeating: 0, count: 8)
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    private static var lastMark: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastMarkValue
+    }
+
+    static func mark(_ text: String) {
+        lock.lock()
+        lastMarkValue = text
+        lock.unlock()
+        Diag.log(text)
+    }
+
+    /// 只计数不落盘：高频事件（每次蓝牙快照、每次定位回调）走这里，避免日志
+    /// 被刷爆；卡死时再一次性把计数写出来。
+    static func count(_ slot: Int) {
+        guard slot >= 0, slot < counters.count else { return }
+        lock.lock()
+        counters[slot] &+= 1
+        lock.unlock()
+    }
+
+    static func start() {
+        mainThreadPort = pthread_mach_thread_np(pthread_self())
+        buildImageTable()
+        Thread.detachNewThread {
+            watchdogPthread = pthread_self()
+            watchdogRegistered = true
+            var reported = ""
+            var stallRounds = 0
+            while true {
+                let flag = Flag()
+                DispatchQueue.main.async { flag.value = true }
+                Thread.sleep(forTimeInterval: 2.5)
+                if flag.value {
+                    stallRounds = 0
+                    continue
+                }
+                // 一轮 2.5 秒没跑主线程投递就是卡死。持续卡死每隔 10 秒再记
+                // 一次，用来区分「一次性长任务」和「彻底死锁」。
+                stallRounds += 1
+                let current = lastMark
+                guard stallRounds == 1 || stallRounds % 4 == 0 || current != reported else {
+                    continue
+                }
+                reported = current
+                Diag.log("MAIN STALLED round=\(stallRounds) (last=\(current)) \(captureMainStack())")
+                // 卡死期间连采 5 次 PC：PC 一直在动 = 主线程在循环里跑（某处
+                // 反复失效重绘）；PC 固定 = 卡死在单个系统函数里。
+                for sample in 0 ..< 5 {
+                    Thread.sleep(forTimeInterval: 0.15)
+                    guard let pc = sampleMainPC() else { break }
+                    var cursor = writeLiteral("MAIN SPIN n=", into: 0)
+                    cursor = writeHex(UInt64(sample), at: cursor)
+                    cursor = writeLiteral(" pc=", into: cursor)
+                    cursor = writeHex(pc, at: cursor)
+                    cursor = writeLiteral(" img=", into: cursor)
+                    cursor = writeImageName(nearestImageIndex(pc), into: cursor)
+                    captureText[cursor] = 0
+                    Diag.log(String(cString: captureText))
+                }
+                let counts = counterSummary()
+                if !counts.isEmpty {
+                    Diag.log("MAIN COUNTS \(counts)")
+                }
+            }
+        }
+    }
+
+    /// 卡死时抓一次主线程调用栈：读主线程寄存器，再沿帧指针回溯。只记地址，
+    /// 符号化在 Mac 上用 dSYM + 加载基址完成。
+    /// 采样期间临时换成守卫 SIGSEGV 处理函数：万一采样路径再出段错误，守卫
+    /// 只结束看门狗线程并留下标记，App 和主线程都保住。
+    private static func captureMainStack() -> String {
+        #if arch(arm64)
+        guard mainThreadPort != 0 else { return "stack=no-port" }
+        let previousHandler = signal(SIGSEGV, mainWatchdogSEGVGuard)
+        defer { signal(SIGSEGV, previousHandler) }
+
+        var state = arm_thread_state64_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<UInt32>.size
+        )
+        let result = withUnsafeMutablePointer(to: &state) { pointer in
+            pointer.withMemoryRebound(to: natural_t.self, capacity: Int(count)) { rebound in
+                thread_get_state(mainThreadPort, thread_state_flavor_t(6),
+                                 rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return "stack=get_state=\(result)" }
+
+        captureFrames[0] = stripPointerAuthentication(state.__pc)
+        captureFrames[1] = stripPointerAuthentication(state.__lr)
+        var frameCount = 2
+        var frame = UInt64(state.__fp)
+        for _ in 0 ..< 70 {
+            var next: UInt64 = 0
+            var returnAddress: UInt64 = 0
+            var size: vm_size_t = 16
+            let read = withUnsafeMutableBytes(of: &next) { nextBuffer in
+                withUnsafeMutableBytes(of: &returnAddress) { retBuffer in
+                    // 两段 8 字节分别读，避免依赖连续布局。
+                    let first = vm_read_overwrite(
+                        mach_task_self_, vm_address_t(frame), 8,
+                        UInt(bitPattern: nextBuffer.baseAddress), &size
+                    )
+                    guard first == KERN_SUCCESS, size == 8 else { return first }
+                    size = 8
+                    return vm_read_overwrite(
+                        mach_task_self_, vm_address_t(frame &+ 8), 8,
+                        UInt(bitPattern: retBuffer.baseAddress), &size
+                    )
+                }
+            }
+            guard read == KERN_SUCCESS, size == 8 else { break }
+            let value = stripPointerAuthentication(returnAddress)
+            if value != 0, frameCount < captureFrames.count {
+                captureFrames[frameCount] = value
+                frameCount += 1
+            }
+            if next == 0 || next <= frame { break }
+            frame = next
+        }
+
+        // 手工写十六进制，不触碰 Swift 运行时。缓冲布局：
+        // stack base=<16hex> frames=<hex>,<hex>,...
+        var cursor = writeLiteral("stack base=", into: 0)
+        cursor = writeHex(UInt64(UInt(bitPattern: mainImageBase())), at: cursor)
+        cursor = writeLiteral(" frames=", into: cursor)
+        for index in 0 ..< frameCount {
+            if index > 0 {
+                captureText[cursor] = 0x2C // ','
+                cursor += 1
+            }
+            cursor = writeHex(captureFrames[index], at: cursor)
+        }
+        // 顶层 PC 就近落在哪个已加载镜像里：对照日志 "dyld [编号] base=..." 行
+        // 就能知道卡在哪个系统框架，共享缓存地址无法离线符号化，只能靠这个。
+        cursor = writeLiteral(" nearimg=", into: cursor)
+        cursor = writeHex(UInt64(nearestImageIndex(captureFrames[0])), at: cursor)
+        // 直接写镜像文件名：日志自己就能读懂，不必再靠编号反查基址表。
+        cursor = writeLiteral(" img=", into: cursor)
+        cursor = writeImageName(nearestImageIndex(captureFrames[0]), into: cursor)
+        // 主线程 CPU 占用（千分比）与运行状态：区分「空转烧 CPU」和「睡着等 IPC」。
+        var basicInfo = thread_basic_info()
+        var infoCount = mach_msg_type_number_t(
+            MemoryLayout<thread_basic_info>.size / MemoryLayout<integer_t>.size
+        )
+        let infoResult = withUnsafeMutablePointer(to: &basicInfo) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(infoCount)) { rebound in
+                thread_info(mainThreadPort, thread_flavor_t(3), rebound, &infoCount)
+            }
+        }
+        if infoResult == KERN_SUCCESS {
+            cursor = writeLiteral(" cpu=", into: cursor)
+            cursor = writeHex(UInt64(UInt32(bitPattern: basicInfo.cpu_usage)), at: cursor)
+            cursor = writeLiteral(" state=", into: cursor)
+            cursor = writeHex(UInt64(UInt32(bitPattern: basicInfo.run_state)), at: cursor)
+        }
+        // dladdr 解析每个栈帧的函数符号名：共享缓存帧也能拿到，
+        // 不用 dSYM 就能直接看到主线程在跑什么函数链。
+        cursor = writeLiteral(" sigs=", into: cursor)
+        for index in 0 ..< frameCount {
+            if index > 0 {
+                captureText[cursor] = 0x7C // '|'
+                cursor += 1
+            }
+            #if arch(arm64)
+            let pc = UnsafeRawPointer(bitPattern: UInt(captureFrames[index]))!
+            var info = Dl_info()
+            if dladdr(pc, &info) != 0, let sym = info.dli_sname {
+                let name = String(cString: sym)
+                // Swift 符号可能很长，截 64 字符。
+                let short = String(name.prefix(64))
+                for byte in short.utf8 {
+                    if cursor >= captureText.count - 1 { break }
+                    captureText[cursor] = CChar(byte)
+                    cursor += 1
+                }
+            } else {
+                // dladdr 失败就用镜像文件名兜底。
+                cursor = writeImageName(nearestImageIndex(captureFrames[index]), into: cursor)
+            }
+            #endif
+        }
+        captureText[cursor] = 0
+        return String(cString: captureText)
+        #else
+        return "stack=unsupported"
+        #endif
+    }
+
+    /// 只读一次主线程 PC，用于卡死期间的连续采样（不回溯栈，最省事、最不容易
+    /// 在采样路径上再出事）。
+    private static func sampleMainPC() -> UInt64? {
+        #if arch(arm64)
+        guard mainThreadPort != 0 else { return nil }
+        let previousHandler = signal(SIGSEGV, mainWatchdogSEGVGuard)
+        defer { signal(SIGSEGV, previousHandler) }
+        var state = arm_thread_state64_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<UInt32>.size
+        )
+        let result = withUnsafeMutablePointer(to: &state) { pointer in
+            pointer.withMemoryRebound(to: natural_t.self, capacity: Int(count)) { rebound in
+                thread_get_state(mainThreadPort, thread_state_flavor_t(6), rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return stripPointerAuthentication(state.__pc)
+        #else
+        return nil
+        #endif
+    }
+
+    /// 把各路计数器写成 "0:12 1:5 ..."，写完清零，这样 round=4 那行看到的是
+    /// 两次上报之间的增量。
+    private static func counterSummary() -> String {
+        lock.lock()
+        let snapshot = counters
+        for index in counters.indices { counters[index] = 0 }
+        lock.unlock()
+        var text = ""
+        for (index, value) in snapshot.enumerated() where value > 0 {
+            if !text.isEmpty { text += " " }
+            text += "\(index):\(value)"
+        }
+        return text
+    }
+
+    /// 本二进制的加载基址：Mac 上 atos -l <base> 用它还原符号。
+    private static func mainImageBase() -> UnsafeRawPointer {        var info = Dl_info()
+        if dladdr(#dsohandle, &info) != 0, let fbase = info.dli_fbase {
+            return UnsafeRawPointer(fbase)
+        }
+        return UnsafeRawPointer(bitPattern: 0)!
+    }
+
+    /// 一次性记录镜像基址表：卡死 PC 靠它就近定位到某个系统框架。
+    /// 不设上限：167 截断在 256 个镜像，而实际有 565 个，导致 nearimg 指错
+    /// 框架（SwiftUI 排在 256 之后）。
+    private static func buildImageTable() {
+        let count = _dyld_image_count()
+        var table: [(UInt64, UInt32)] = []
+        table.reserveCapacity(Int(count))
+        for index in 0 ..< count {
+            if let header = _dyld_get_image_header(index) {
+                table.append((UInt64(UInt(bitPattern: header)), index))
+            }
+        }
+        table.sort { $0.0 < $1.0 }
+        imageBases = table.map(\.0)
+        imageIndices = table.map(\.1)
+    }
+
+    /// 把镜像的可执行文件名（路径最后一段）直接写进缓冲，纯指针操作。
+    private static func writeImageName(_ imageIndex: UInt32, into index: Int) -> Int {
+        guard imageIndex != UInt32.max,
+              let name = _dyld_get_image_name(imageIndex) else { return index }
+        var start = name
+        var scan = name
+        while scan.pointee != 0 {
+            if scan.pointee == 0x2F { start = scan + 1 } // '/'
+            scan += 1
+        }
+        var cursor = index
+        var source = start
+        while source.pointee != 0,
+              cursor < captureText.count - 1,
+              cursor - index < 48 {
+            captureText[cursor] = source.pointee
+            cursor += 1
+            source += 1
+        }
+        return cursor
+    }
+
+    /// 手工二分：返回 PC 所在（或紧邻其下方）的镜像编号，找不到返回全 1。
+    private static func nearestImageIndex(_ pc: UInt64) -> UInt32 {
+        var low = 0
+        var high = imageBases.count - 1
+        var best = -1
+        while low <= high {
+            let mid = (low + high) / 2
+            if imageBases[mid] <= pc {
+                best = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return best >= 0 ? imageIndices[best] : UInt32.max
+    }
+
+    private static func writeLiteral(_ text: String, into index: Int) -> Int {
+        var cursor = index
+        for byte in text.utf8 {
+            guard cursor < captureText.count - 1 else { break }
+            captureText[cursor] = CChar(bitPattern: byte)
+            cursor += 1
+        }
+        return cursor
+    }
+
+    private static func writeHex(_ value: UInt64, at index: Int) -> Int {
+        let digits = hexDigits
+        var cursor = index
+        var started = false
+        for shift in stride(from: 60, through: 0, by: -4) {
+            let nibble = Int((value >> UInt64(shift)) & 0xF)
+            if nibble == 0, !started, shift != 0 { continue }
+            started = true
+            guard cursor < captureText.count - 1 else { break }
+            captureText[cursor] = CChar(bitPattern: digits[nibble])
+            cursor += 1
+        }
+        return cursor
+    }
+
+    /// arm64 的代码指针带 PAC 位，符号化前要抹掉高位。只保留 36 位用户态地址：
+    /// 44 位掩码会把 PAC 残留在第 36–43 位，166 的帧里就出现 c81ccbbe858 这种
+    /// 脏值，映射镜像时会指错框架。
+    private static func stripPointerAuthentication(_ value: UInt64) -> UInt64 {
+        value & 0x0000_000F_FFFF_FFFF
+    }
+}
+
+/// 栈采样的守卫信号处理函数（全局函数才能转 C 指针）。只在看门狗线程上
+/// 出事时 pthread_exit 结束该线程；其他线程出事按默认方式处理。
+private func mainWatchdogSEGVGuard(_ sig: Int32) {
+    let fd = diagOpen(diagLogCString, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+    if fd >= 0 {
+        let marker = "WATCHDOG STACK CAPTURE FAULTED; killing watchdog thread only\n"
+        _ = marker.withCString { write(fd, $0, Int(strlen($0))) }
+        Darwin.close(fd)
+    }
+    if MainWatchdog.isWatchdogThread {
+        signal(sig, SIG_DFL)
+        pthread_exit(nil)
+    }
+    signal(sig, SIG_DFL)
+    raise(sig)
+}
 
 enum BLEBootImageError: LocalizedError {
     static let expectedBytes = 466 * 466 * 2
@@ -50,6 +436,8 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsCarousel = false
     var supportsThemeBackground = false
     var supportsNavFrameMirror = false
+    var supportsDeviceSettings = false
+    var supportsSettingsPage = false
 }
 
 enum BLECarouselError: LocalizedError {
@@ -120,6 +508,193 @@ struct MirrorNavigationState {
     let exit: UInt32
 }
 
+/// App 侧的差分解码参考。只在完整帧成功交给 GATT 队列后替换，
+/// 因而 skipped/replaced 的采集帧永远不会成为后续图块的基准。
+private struct NavDiffDecodedFrame {
+    let image: UIImage
+    let pixels: [UInt8]
+    let width: Int
+    let height: Int
+}
+
+private struct NavDiffPreparedFrame {
+    let payload: Data
+    let format: UInt8
+    let decoded: NavDiffDecodedFrame?
+    let tileCount: Int
+}
+
+extension NavDiffDecodedFrame: @unchecked Sendable {}
+extension NavDiffPreparedFrame: @unchecked Sendable {}
+
+/// 差分编码（整帧解码 + 最多 16 个图块 JPEG 重编码）必须离开主线程：
+/// tweak 以 30fps 送帧时，主线程被逐帧编码占满，界面会完全点不动。
+/// 这里把纯函数搬到后台任务执行，主线程只负责把结果写进 Wi-Fi 链路。
+private func encodeNavDiffOffMain(
+    jpeg: Data,
+    width: UInt16,
+    height: UInt16,
+    reference: NavDiffDecodedFrame?,
+    referenceFrameID: UInt32,
+    forceKeyframe: Bool
+) async -> NavDiffPreparedFrame {
+    await Task.detached(priority: .userInitiated) {
+        prepareNavDiffFrame(
+            jpeg: jpeg,
+            width: width,
+            height: height,
+            reference: reference,
+            referenceFrameID: referenceFrameID,
+            forceKeyframe: forceKeyframe
+        )
+    }.value
+}
+
+private func appendNavDiffBE16(_ value: UInt16, to data: inout Data) {
+    var bigEndian = value.bigEndian
+    withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
+}
+
+private func appendNavDiffBE32(_ value: UInt32, to data: inout Data) {
+    var bigEndian = value.bigEndian
+    withUnsafeBytes(of: &bigEndian) { data.append(contentsOf: $0) }
+}
+
+private func decodeNavDiffFrame(
+    _ jpeg: Data,
+    width: Int,
+    height: Int
+) -> NavDiffDecodedFrame? {
+    guard let image = UIImage(data: jpeg), let source = image.cgImage,
+          source.width == width, source.height == height
+    else { return nil }
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue |
+        CGBitmapInfo.byteOrder32Big.rawValue
+    let decoded = pixels.withUnsafeMutableBytes { buffer -> Bool in
+        guard let context = CGContext(
+            data: buffer.baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo
+        ) else { return false }
+        // CGBitmapContext 的第 0 行就是图像顶行，与 UIKit 图块坐标一致。
+        context.setBlendMode(.copy)
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
+    }
+    return decoded ? NavDiffDecodedFrame(
+        image: image, pixels: pixels, width: width, height: height
+    ) : nil
+}
+
+private func navDiffTileChanged(
+    _ current: NavDiffDecodedFrame,
+    _ reference: NavDiffDecodedFrame,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int
+) -> Bool {
+    var strongDifferenceCount = 0
+    var differenceSum = 0
+    for row in y ..< y + height {
+        var index = (row * current.width + x) * 4
+        for _ in 0 ..< width {
+            let red = abs(Int(current.pixels[index]) - Int(reference.pixels[index]))
+            let green = abs(Int(current.pixels[index + 1]) - Int(reference.pixels[index + 1]))
+            let blue = abs(Int(current.pixels[index + 2]) - Int(reference.pixels[index + 2]))
+            differenceSum += red + green + blue
+            if max(red, max(green, blue)) >= 12 { strongDifferenceCount += 1 }
+            index += 4
+        }
+    }
+    let pixelCount = width * height
+    let meanDifference = Double(differenceSum) / Double(pixelCount * 3)
+    // 忽略重新压缩带来的零星低位噪声，但小字/细线变化也必须触发图块。
+    return strongDifferenceCount >= 8 || meanDifference >= 2.0
+}
+
+private func prepareNavDiffFrame(
+    jpeg: Data,
+    width: UInt16,
+    height: UInt16,
+    reference: NavDiffDecodedFrame?,
+    referenceFrameID: UInt32,
+    forceKeyframe: Bool
+) -> NavDiffPreparedFrame {
+    let w = Int(width)
+    let h = Int(height)
+    let decoded = decodeNavDiffFrame(jpeg, width: w, height: h)
+    let keyframe = NavDiffPreparedFrame(
+        payload: jpeg, format: 1, decoded: decoded, tileCount: 0
+    )
+    guard !forceKeyframe, let current = decoded, let reference,
+          reference.width == w, reference.height == h, referenceFrameID != 0
+    else { return keyframe }
+
+    // 4×4 网格的 JPEG 头开销较低，116px 左右的图块也足以隔离局部路况变化。
+    let grid = 4
+    var changedRects: [(x: Int, y: Int, width: Int, height: Int)] = []
+    for gridY in 0 ..< grid {
+        let y0 = gridY * h / grid
+        let y1 = (gridY + 1) * h / grid
+        for gridX in 0 ..< grid {
+            let x0 = gridX * w / grid
+            let x1 = (gridX + 1) * w / grid
+            if navDiffTileChanged(
+                current, reference, x: x0, y: y0, width: x1 - x0, height: y1 - y0
+            ) {
+                changedRects.append((x0, y0, x1 - x0, y1 - y0))
+            }
+        }
+    }
+
+    var body = Data()
+    // 行车时地图整幅都在动，16 格几乎全中。这时逐块重编码既省不了字节，
+    // 又要多做 10 次以上 JPEG 编码（每帧 30ms 级），直接把泵的帧率拖下去、
+    // 让在途帧排队变长。超过 3/4 的格子变了就立刻回退成关键帧。
+    if changedRects.count >= 12 { return keyframe }
+    for rect in changedRects {
+        let rendererFormat = UIGraphicsImageRendererFormat.default()
+        rendererFormat.scale = 1
+        rendererFormat.opaque = true
+        let tile = UIGraphicsImageRenderer(
+            size: CGSize(width: rect.width, height: rect.height),
+            format: rendererFormat
+        ).image { _ in
+            current.image.draw(at: CGPoint(x: -rect.x, y: -rect.y))
+        }
+        // 不低于 tweak 自适应质量上限；关键帧始终保留 tweak 原始 JPEG。
+        guard let tileJPEG = tile.jpegData(compressionQuality: 0.92) else {
+            return keyframe
+        }
+        appendNavDiffBE16(UInt16(rect.x), to: &body)
+        appendNavDiffBE16(UInt16(rect.y), to: &body)
+        appendNavDiffBE16(UInt16(rect.width), to: &body)
+        appendNavDiffBE16(UInt16(rect.height), to: &body)
+        appendNavDiffBE32(UInt32(tileJPEG.count), to: &body)
+        body.append(tileJPEG)
+    }
+
+    var payload = Data()
+    payload.append(contentsOf: [0x4D, 0x54, 0x52, 0x31]) // MTR1
+    appendNavDiffBE32(referenceFrameID, to: &payload)
+    appendNavDiffBE16(UInt16(changedRects.count), to: &payload)
+    payload.append(body)
+    // 大面积变化或独立 JPEG 头过多时没有差分收益，直接发原始关键帧。
+    if payload.count >= jpeg.count || payload.count > 96 * 1_024 {
+        return keyframe
+    }
+    return NavDiffPreparedFrame(
+        payload: payload, format: 2, decoded: decoded,
+        tileCount: changedRects.count
+    )
+}
+
 enum BLECommandDisposition: UInt8 {
     case accepted = 0
     case unsupported = 1
@@ -128,26 +703,9 @@ enum BLECommandDisposition: UInt8 {
     case duplicate = 4
 }
 
-enum BLEWritePumpAction: Equatable {
-    case idle
-    case wait(milliseconds: UInt64)
-    case sendOne
-}
-
 enum BLEWritePumpPolicy {
-    static func action(
-        pendingFrameCount: Int,
-        canSend: Bool,
-        nowMs: UInt64,
-        lastSendMs: UInt64,
-        pacingMs: UInt64
-    ) -> BLEWritePumpAction {
-        guard pendingFrameCount > 0 else { return .idle }
-        let nextAllowed = lastSendMs &+ pacingMs
-        if lastSendMs != 0, nowMs < nextAllowed {
-            return .wait(milliseconds: nextAllowed - nowMs)
-        }
-        return canSend ? .sendOne : .idle
+    static func canWrite(pendingFrameCount: Int, canSend: Bool) -> Bool {
+        pendingFrameCount > 0 && canSend
     }
 }
 
@@ -287,14 +845,20 @@ final class ESP32BLECentral: NSObject {
 
     var onSnapshotChange: ((BLEDeviceSnapshot) -> Void)?
     var onDeviceCommand: ((MotoBLEDeviceCommand) -> BLECommandDisposition)?
+    var onTouchGesture: ((MotoBLETouchGesture) -> Void)?
+    var onNavSample: ((String) -> Void)?
     private(set) var snapshot = BLEDeviceSnapshot() {
         didSet { onSnapshotChange?(snapshot) }
     }
 
     private func trace(_ message: @autoclosure () -> String) {
+        let text = message()
         #if DEBUG
-        print("[MotoBLE] \(message())")
+        print("[MotoBLE] \(text)")
         #endif
+        // Release 里也要落盘：BLE 状态机的先后顺序是定位「扫描不动/卡死」
+        // 的唯一线索，主线程卡住时最后一条就是卡点。
+        MainWatchdog.mark("ble \(text)")
     }
 
     private static let restorationID = "org.example.motogps.central"
@@ -313,11 +877,10 @@ final class ESP32BLECentral: NSObject {
     /// heading moves this far the merge window is abandoned.
     private static let headingBypassDeltaDeg: Double = 10
     private static let headingBypassFloorMs: UInt64 = 50
-    /// CoreBluetooth's `canSendWriteWithoutResponse` only reflects the
-    /// phone-side buffer, not how quickly the terminal application drains its
-    /// RX queue. Pace application frames instead of bursting every fragment in
-    /// one run-loop turn.
-    private static let writeWithoutResponsePacingMs: UInt64 = 15
+    /// Without Response 完全服从 CoreBluetooth 背压：系统可写时持续清空当前
+    /// 队列，不可写后等待 peripheralIsReady，不再用定时器猜测无线发送节奏。
+    /// 真机采样证明旧 1ms 定时器会挡掉 58.6% 的系统可写回调，而批量上限
+    /// 从未生效（每次写一包后 canSend 就变为 false）。
     private static let mapSceneCapability: UInt32 = 1 << 7
     private static let displayPageOrderCapability: UInt32 = 1 << 8
     var displayPageOrder: Int16 = 57
@@ -333,9 +896,17 @@ final class ESP32BLECentral: NSObject {
     /// Zero keeps the firmware's own default; only sent when the firmware
     /// advertises the hold-time capability.
     private var displayNoticeHoldMs: UInt16 = 0
+    private var displayAmapMirrorEnabled = false
+    private var displayPageSwipeMode: UInt8 = 0
+    /// 圆屏设置页是否可见，以及手机端算路方式（0 驾车 / 1 步行 / 2 骑行）。
+    private var displaySettingsPageEnabled = true
+    private var displayTravelMode: UInt8 = 0
     private var extendedPageOrder: UInt16 = 0
     private var displaySettingsPending = true
     private var displayRebootPending = false
+    /// 表情页轮播勾选（bit0..8）与待补发标记。
+    private var displayFaceMask: UInt16 = 0x1FF
+    private var faceSettingsPending = true
     private var bootUploadTask: Task<Void, Never>?
     private var carouselUploadTask: Task<Void, Never>?
     private var themeBackgroundUploadTask: Task<Void, Never>?
@@ -351,7 +922,11 @@ final class ESP32BLECentral: NSObject {
         speedShowKph: UInt8,
         speedColorKph: UInt8,
         speedColor565: UInt16,
-        noticeHoldSeconds: Int = 5
+        noticeHoldSeconds: Int = 5,
+        amapMirrorEnabled: Bool = false,
+        pageSwipeMode: UInt8 = 0,
+        settingsPageEnabled: Bool = true,
+        travelMode: UInt8 = 0
     ) {
         displayBrightness = brightness
         extendedPageOrder = order
@@ -363,11 +938,24 @@ final class ESP32BLECentral: NSObject {
         displaySpeedShowKph = speedShowKph
         displaySpeedColorKph = speedColorKph
         displaySpeedColor565 = speedColor565
-        displayNoticeHoldMs = snapshot.supportsNoticeHold
-            ? UInt16(min(30, max(1, noticeHoldSeconds)) * 1000)
-            : 0
+        // 不能在这里按当前连接能力清零：App 通常在连接前就同步偏好，
+        // 否则连上支持 notice-hold 的固件后仍会携带 0，导致编码校验失败。
+        displayNoticeHoldMs = UInt16(min(30, max(1, noticeHoldSeconds)) * 1000)
+        displayAmapMirrorEnabled = amapMirrorEnabled
+        displayPageSwipeMode = min(1, pageSwipeMode)
+        displaySettingsPageEnabled = settingsPageEnabled
+        displayTravelMode = min(2, travelMode)
         displaySettingsPending = true
         flushDisplaySettings()
+    }
+
+    /// 表情页轮播勾选（bit0..8 对应 9 种表情）。连接前调用会暂存，
+    /// 握手完成后补发；未勾选任何表情时按全部 9 种下发。
+    func updateFaceSettings(mask: UInt16) {
+        let masked = mask & 0x1FF
+        displayFaceMask = masked == 0 ? 0x1FF : masked
+        faceSettingsPending = true
+        flushFaceSettings()
     }
 
     /// Uploads a raw 466x466 RGB565 image. Chunks are queued only while the
@@ -612,6 +1200,14 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsDisplayClock ? UInt32(Date().timeIntervalSince1970) : 0
     }
 
+    /// 旧固件不认识 notice-hold 时继续省略；新固件需要该前置块才能定位
+    /// 尾部设备设置，历史值为 0 时补一个合法默认值。
+    private var effectiveNoticeHoldMs: UInt16 {
+        guard snapshot.supportsNoticeHold else { return 0 }
+        if displayNoticeHoldMs == 0 { return 5_000 }
+        return min(30_000, max(1_000, displayNoticeHoldMs))
+    }
+
     private func flushDisplaySettings() {
         if displayRebootPending {
             guard protocolReady, snapshot.supportsDeviceReboot,
@@ -631,12 +1227,22 @@ final class ESP32BLECentral: NSObject {
                     speedShowKph: displaySpeedShowKph,
                     speedColorKph: displaySpeedColorKph,
                     speedColor565: displaySpeedColor565,
-                    noticeHoldMs: displayNoticeHoldMs
+                    noticeHoldMs: effectiveNoticeHoldMs,
+                    amapMirrorEnabled: displayAmapMirrorEnabled,
+                    pageSwipeMode: displayPageSwipeMode,
+                    includeDeviceSettings: snapshot.supportsDeviceSettings,
+                    settingsPageEnabled: displaySettingsPageEnabled,
+                    travelMode: displayTravelMode,
+                    includeSettingsPage: snapshot.supportsSettingsPage
                 ))
                 displayRebootPending = false
                 displaySettingsPending = false
             } catch {
-                recoverFromTransportError(error.localizedDescription)
+                // 这是本地偏好编码失败，不是 GATT 链路故障。不能因此拆掉
+                // 正常连接；跳过本次同步，导航/媒体等功能继续工作。
+                trace("display settings encode skipped: \(error.localizedDescription)")
+                displayRebootPending = false
+                displaySettingsPending = false
             }
             return
         }
@@ -659,7 +1265,13 @@ final class ESP32BLECentral: NSObject {
                     speedShowKph: displaySpeedShowKph,
                     speedColorKph: displaySpeedColorKph,
                     speedColor565: displaySpeedColor565,
-                    noticeHoldMs: displayNoticeHoldMs
+                    noticeHoldMs: effectiveNoticeHoldMs,
+                    amapMirrorEnabled: displayAmapMirrorEnabled,
+                    pageSwipeMode: displayPageSwipeMode,
+                    includeDeviceSettings: snapshot.supportsDeviceSettings,
+                    settingsPageEnabled: displaySettingsPageEnabled,
+                    travelMode: displayTravelMode,
+                    includeSettingsPage: snapshot.supportsSettingsPage
                 ))
             } else if snapshot.supportsDisplayCalibration {
                 try send(codec.encodeDisplaySettings(
@@ -692,7 +1304,22 @@ final class ESP32BLECentral: NSObject {
             }
             displaySettingsPending = false
         } catch {
-            recoverFromTransportError(error.localizedDescription)
+            trace("display settings encode skipped: \(error.localizedDescription)")
+            displaySettingsPending = false
+        }
+    }
+
+    /// 表情页勾选只在握手完成后发送；旧固件不认识 0x23 会直接丢弃，
+    /// 不影响其它功能。
+    private func flushFaceSettings() {
+        guard protocolReady, faceSettingsPending,
+              outboundFrames.count < 12, let codec else { return }
+        do {
+            try send(codec.encodeFaceSettingsMask(displayFaceMask))
+            faceSettingsPending = false
+        } catch {
+            trace("face settings encode skipped: \(error.localizedDescription)")
+            faceSettingsPending = false
         }
     }
 
@@ -704,11 +1331,10 @@ final class ESP32BLECentral: NSObject {
         let pointCoordinatesE6: [Int64]
     }
 
-    private lazy var central = CBCentralManager(
-        delegate: self,
-        queue: .main,
-        options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restorationID]
-    )
+    // 暂时关闭 CoreBluetooth 状态恢复：三次崩溃日志里，凡是被系统带 BLE
+    // 恢复状态重启的会话全部 SIGSEGV（首次全新启动的会话从没崩过）。先
+    // 关掉恢复验证因果；确认后再评估后台保活方案。
+    private lazy var central = CBCentralManager(delegate: self, queue: .main)
     private var peripheral: CBPeripheral?
     private var phoneToDeviceCharacteristic: CBCharacteristic?
     private var deviceToPhoneCharacteristic: CBCharacteristic?
@@ -720,9 +1346,28 @@ final class ESP32BLECentral: NSObject {
     /// 投屏进行中：此时 App 自己的导航快照只暂存，避免把圆屏画面抢回去。
     private var mirrorGuidanceActive = false
     /// 车道级实时画面（JPEG）。只保留最新一帧，旧帧在泵任务里被跳过。
-    private var pendingNavFrame: (jpeg: Data, width: UInt16, height: UInt16)?
+    /// arrivedAtMs 记录帧从插件到达的时刻，用来量「等待发送」的真实延迟。
+    private var pendingNavFrame: (jpeg: Data, width: UInt16, height: UInt16,
+                                  arrivedAtMs: UInt64)?
     private var navFrameTask: Task<Void, Never>?
     private var navFrameID: UInt32 = 0
+    private var navReferenceFrame: NavDiffDecodedFrame?
+    private var navReferenceFrameID: UInt32 = 0
+    private var navLastKeyframeAtMs: UInt64 = 0
+    /// 关键帧兜底间隔。差分链一旦因为丢帧、断链或固件丢块失配，面板就会
+    /// 一直跳过区域帧直到下一个关键帧；2 秒意味着最坏情况画面冻两秒。
+    private static let navKeyframeIntervalMs: UInt64 = 800
+    /// 画面是否改走 Wi-Fi（圆屏 SoftAP）。BLE 仍负责控制面。
+    /// 每次启动都默认蓝牙：不读上次持久化的通道，Wi-Fi 只在本次会话手动切。
+    private(set) var wifiMirrorEnabled = false
+    private let wifiNavSender = WiFiNavSender()
+    var onWiFiMirrorStatus: ((String) -> Void)?
+    /// 蓝牙握手成功说明圆屏跑在蓝牙固件上：App 侧记录的画面通道被纠正回来
+    /// 时通知上层，避免界面一直停在 Wi-Fi。
+    var onTransportModeCorrection: (() -> Void)?
+    /// 在局域网里发现圆屏的 Wi-Fi 画面链路时通知上层（圆屏跑 Wi-Fi 固件时
+    /// 没有蓝牙，只能这样识别它）。
+    var onWiFiTransportDetected: (() -> Void)?
     /// 投屏用的固定 route token（"MOTO"），固件据此把它当成一条独立路线。
     private static let mirrorRouteToken: UInt32 = 0x4D4F_544F
     /// Nearest named street from the offline map, used only when the live
@@ -742,10 +1387,49 @@ final class ESP32BLECentral: NSObject {
     private var mapSceneFinalFrame: Data?
     private var shouldMaintainConnection = false
     private var protocolReady = false
+    /// Wi-Fi 握手连续失败次数：用于退避和熔断，避免失败后立刻重连的死循环。
+    private var wifiSetupFailures = 0
     private var peerCapabilities: UInt32 = 0
     private var transportTeardown = BLETransportTeardown()
     private var transportTeardownInProgress: Bool { transportTeardown.isWaiting }
     private var transportTeardownTask: Task<Void, Never>?
+    private enum WritePumpTrigger {
+        case enqueue
+        case ready
+    }
+
+    private struct NavSamplingCounters {
+        var incomingFrames = 0
+        var replacedFrames = 0
+        var enqueuedFrames = 0
+        var payloadBytes = 0
+        var keyframes = 0
+        var regionFrames = 0
+        var regionTiles = 0
+        var wifiDropped = 0
+        var writes = 0
+        var bursts = 0
+        var maxBurst = 0
+        var backpressureEvents = 0
+        var readyCallbacks = 0
+        var readyWrites = 0
+        var readyGapCount = 0
+        var readyGapMs: UInt64 = 0
+        var maxReadyGapMs: UInt64 = 0
+        var navWaitCount = 0
+        var navWaitMs: UInt64 = 0
+        /// 帧从插件到达，到真正交给 Wi-Fi 链路之间在 App 里滞留的时间。
+        /// 这是投屏延迟里唯一由我们自己造成的部分，必须接近 0。
+        var navHoldCount = 0
+        var navHoldMs: UInt64 = 0
+        var maxNavHoldMs: UInt64 = 0
+        var maxInflightFrames = 0
+    }
+
+    private var navSampleTask: Task<Void, Never>?
+    private var navSample = NavSamplingCounters()
+    private var navSampleWindowStartedAtMs: UInt64 = 0
+    private var navSampleLastReadyAtMs: UInt64 = 0
     private var requiresFreshDiscovery = false
     private var allowsStateRestoration = true
     private var reconnectAttempt = 0
@@ -758,10 +1442,8 @@ final class ESP32BLECentral: NSObject {
     private var heartbeatTask: Task<Void, Never>?
     private var heartbeatClock = BLESessionHeartbeatClock()
     private var navigationTransmitTask: Task<Void, Never>?
-    private var writePumpTask: Task<Void, Never>?
     private var lastNavigationTransmitAtMs: UInt64 = 0
     private var lastTransmittedHeadingDeg: Double?
-    private var lastWriteWithoutResponseAtMs: UInt64 = 0
     private var lastRouteGeometrySignature: RouteGeometrySignature?
     private var lastValidDeviceFrameAtMs: UInt64 = 0
     private var deviceHeartbeatTimeoutMs: UInt64 = 5_000
@@ -778,7 +1460,45 @@ final class ESP32BLECentral: NSObject {
     }()
 
     override init() {
+        MainWatchdog.mark("central.init begin")
+        // 不在 init 里启动 watchdog：buildImageTable 要遍历几百个 dyld
+        // 镜像，放在 App 启动的第一帧前会挤占 SwiftUI 首次 layout 的预算，
+        // 越狱机上再叠加 GeometryReader / LiveDeviceStage，容易把主线程
+        // 拖进 UIKit 内部的递归 layout 风暴。改由 AppModel 的 boot 延迟
+        // 任务在首页 commit 完之后再 start。
         super.init()
+        wifiNavSender.onState = { [weak self] text in
+            self?.onWiFiMirrorStatus?(text)
+        }
+        // 圆屏一旦跑在 Wi-Fi 固件上蓝牙就是关的，「先连蓝牙再切 Wi-Fi」在那
+        // 种状态下永远走不通。所以发现链路始终开着：只要在局域网里摸到圆屏
+        // 的 Wi-Fi 画面端口，就直接启用 Wi-Fi 通道。
+        wifiNavSender.onProtocolFrame = { [weak self] frame in
+            self?.handleDeviceFrame(frame, fromWiFi: true)
+        }
+        wifiNavSender.onLinkChange = { [weak self] up in
+            guard let self else { return }
+            if up {
+                self.wifiMirrorEnabled = true
+                UserDefaults.standard.set(true, forKey: "rounddisplay.WiFiMirror")
+                self.wifiSetupFailures = 0
+                // 圆屏已经在 Wi-Fi 固件上，之前排队的 BLE 连接超时必须取消，
+                // 否则 12 秒后会把刚建立的 Wi-Fi 协议会话当成故障清掉。
+                self.connectionTimeoutTask?.cancel()
+                self.connectionTimeoutTask = nil
+                self.navReferenceFrame = nil
+                self.navReferenceFrameID = 0
+                self.navLastKeyframeAtMs = 0
+                self.onWiFiTransportDetected?()
+                self.beginWiFiProtocolSetup()
+            } else if self.wifiMirrorEnabled {
+                self.clearProtocolState()
+            }
+        }
+        MainWatchdog.mark("central.init sender ready wifi=\(wifiMirrorEnabled)")
+        // 每次启动强制蓝牙：清掉上次的通道标记，也不自动启动 Wi-Fi 直传。
+        // 用户手动点「切到 Wi-Fi 通道」时再由 setWiFiMirrorEnabled 启动。
+        UserDefaults.standard.removeObject(forKey: "rounddisplay.WiFiMirror")
         // CoreBluetooth hands the restoration dictionary to the delegate when
         // the manager is created. A background relaunch never reaches a
         // user-initiated connect(), so the manager has to exist at launch;
@@ -813,6 +1533,7 @@ final class ESP32BLECentral: NSObject {
         reconnectTask = nil
         reconnectAttempt = 0
         reconnectDueAtMs = 0
+        trace("entered background; maintaining=\(shouldMaintainConnection) peripheral=\(peripheral?.state.rawValue ?? -1)")
         connectKnownPeripheralOrScan()
     }
 
@@ -894,18 +1615,82 @@ final class ESP32BLECentral: NSObject {
     /// 车道级实时画面：插件经回环 TCP 送来 JPEG，这里按 2 KiB 分块发往固件。
     /// 带宽有限时只保留最新一帧，旧帧直接丢，保证镜像延迟不累积。
     func sendLiveNavFrame(jpeg: Data, width: UInt16, height: UInt16) {
-        guard protocolReady, snapshot.supportsNavFrameMirror,
-              !jpeg.isEmpty, jpeg.count <= 96 * 1_024
-        else { return }
-        pendingNavFrame = (jpeg, width, height)
+        // 只有 Wi-Fi 真的连上才走 Wi-Fi。Wi-Fi 固件不开 BLE，protocolReady
+        // 永远为假；而切换通道的窗口期里两条链路可能短暂并存，这里回落到
+        // 仍然可用的那条，黑屏时间最短。
+        let useWiFi = wifiMirrorEnabled && wifiNavSender.isConnected
+        if !useWiFi {
+            guard protocolReady, snapshot.supportsNavFrameMirror else { return }
+        }
+        guard !jpeg.isEmpty, jpeg.count <= 96 * 1_024 else { return }
+        startNavSamplingIfNeeded()
+        navSample.incomingFrames += 1
+        if navSample.incomingFrames % 20 == 0 {
+            MainWatchdog.mark("frame in n=\(navSample.incomingFrames) conn=\(wifiNavSender.isConnected)")
+        }
+        if pendingNavFrame != nil { navSample.replacedFrames += 1 }
+        pendingNavFrame = (jpeg, width, height, Self.monotonicMs())
         startNavFramePumpIfNeeded()
     }
+
+    /// 切换画面通道：true 走 Wi-Fi 直传，false 回 BLE。圆屏固件也分两种：
+    /// Wi-Fi 直传固件不开 BLE，BLE 固件不链接 Wi-Fi（内部 RAM 放不下两套
+    /// 无线），所以这里只切 App 侧的发送通道，圆屏要刷对应固件。
+    func setWiFiMirrorEnabled(_ enabled: Bool) {
+        guard wifiMirrorEnabled != enabled else { return }
+        wifiMirrorEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rounddisplay.WiFiMirror")
+        if enabled {
+            wifiNavSender.start()
+        } else {
+            clearProtocolState()
+            wifiNavSender.stop()
+        }
+        // 换通道后固件侧的画面基准不再可信，下一帧强制发关键帧。
+        navReferenceFrame = nil
+        navReferenceFrameID = 0
+        navLastKeyframeAtMs = 0
+    }
+
+    /// 请求圆屏切换画面通道：true = Wi-Fi（同时下发手机热点凭据），
+    /// false = 蓝牙。圆屏收到后改写启动分区并重启，所以这里不等回复：
+    /// 蓝牙掉线、随后 Wi-Fi 链路连上就是切换成功的信号。
+    func requestTransportMode(wifi: Bool, ssid: String, password: String) -> Bool {
+        guard protocolReady, let codec else { return false }
+        do {
+            let frames = try codec.encodeTransportModeChannel(
+                wifi ? 1 : 0, ssid: ssid, password: password
+            )
+            _ = try send(frames)
+            return true
+        } catch {
+            trace("transport mode request failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// 圆屏已经跑在 Wi-Fi 固件上时，让它重启回蓝牙固件。
+    /// 返回 false 表示当前没有 Wi-Fi 链路可下发指令。
+    func requestBluetoothTransport() -> Bool {
+        wifiNavSender.switchBackToBLE()
+    }
+
+    /// 画面 Wi-Fi 链路（圆屏作为客户端连上了手机热点）是否就绪。
+    var isWiFiLinkConnected: Bool { wifiNavSender.isConnected }
+
+    /// 蓝牙会话是否已完成握手。为真说明圆屏此刻跑的是蓝牙固件。
+    var isBLEProtocolReady: Bool { protocolReady && !wifiMirrorEnabled }
 
     /// 退出实时画面模式：取消在途帧并通知固件立即交还合成器。
     func stopLiveNavFrameMirror() {
         pendingNavFrame = nil
+        navReferenceFrame = nil
+        navReferenceFrameID = 0
+        navLastKeyframeAtMs = 0
         navFrameTask?.cancel()
         navFrameTask = nil
+        navSampleTask?.cancel()
+        navSampleTask = nil
         guard protocolReady, snapshot.supportsNavFrameMirror, let codec else { return }
         do {
             let frames = try codec.encodeNavFrameChunk(
@@ -924,33 +1709,148 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    private func startNavSamplingIfNeeded() {
+        guard navSampleTask == nil else { return }
+        navSample = NavSamplingCounters()
+        navSampleWindowStartedAtMs = Self.monotonicMs()
+        navSampleLastReadyAtMs = 0
+        navSampleTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return }
+                let now = Self.monotonicMs()
+                let elapsed = now - self.navSampleWindowStartedAtMs
+                guard elapsed > 0 else { continue }
+                let sample = self.navSample
+                func rate(_ value: Int) -> String {
+                    String(format: "%.2f", Double(value) * 1_000 / Double(elapsed))
+                }
+                let readyAverage = sample.readyCallbacks > 0
+                    ? Double(sample.readyWrites) / Double(sample.readyCallbacks) : 0
+                let burstAverage = sample.bursts > 0
+                    ? Double(sample.writes) / Double(sample.bursts) : 0
+                let readyGapAverage = sample.readyGapCount > 0
+                    ? Double(sample.readyGapMs) / Double(sample.readyGapCount) : 0
+                let holdAverage = sample.navHoldCount > 0
+                    ? Double(sample.navHoldMs) / Double(sample.navHoldCount) : 0
+                let canSend = self.peripheral?.canSendWriteWithoutResponse ?? false
+                let maximumWrite = self.peripheral?.maximumWriteValueLength(for: .withoutResponse) ?? 0
+                let summary = "[MotoBLESample] dt=\(elapsed)ms in=\(rate(sample.incomingFrames))fps enq=\(rate(sample.enqueuedFrames))fps payload=\(rate(sample.payloadBytes))B/s key=\(sample.keyframes) region=\(sample.regionFrames) tiles=\(sample.regionTiles) wifi=\(self.wifiMirrorEnabled ? "on" : "off") wifi_drop=\(sample.wifiDropped) replaced=\(sample.replacedFrames) writes=\(rate(sample.writes))/s bursts=\(sample.bursts) burst_avg=\(String(format: "%.2f", burstAverage)) burst_max=\(sample.maxBurst) ready=\(sample.readyCallbacks) ready_writes=\(sample.readyWrites) ready_avg=\(String(format: "%.2f", readyAverage)) ready_gap_avg=\(String(format: "%.1f", readyGapAverage))ms ready_gap_max=\(sample.maxReadyGapMs)ms backpressure=\(sample.backpressureEvents) nav_wait=\(sample.navWaitMs)ms/\(sample.navWaitCount) hold_avg=\(String(format: "%.1f", holdAverage))ms hold_max=\(sample.maxNavHoldMs)ms inflight_max=\(sample.maxInflightFrames) queue=\(self.outboundFrames.count) pending=\(self.pendingNavFrame != nil) canSend=\(canSend) max_write=\(maximumWrite)"
+                NSLog("%@", summary)
+                self.onNavSample?(summary)
+                self.navSample = NavSamplingCounters()
+                self.navSampleWindowStartedAtMs = now
+            }
+        }
+    }
+
     private func startNavFramePumpIfNeeded() {
-        guard navFrameTask == nil, pendingNavFrame != nil,
-              protocolReady, snapshot.supportsNavFrameMirror, codec != nil
-        else { return }
+        guard navFrameTask == nil, pendingNavFrame != nil else { return }
+        // Wi-Fi 直传时没有 BLE 会话，能力协商和 codec 都不可用，只看热点连接。
+        if !wifiMirrorEnabled {
+            guard protocolReady, snapshot.supportsNavFrameMirror, codec != nil else { return }
+        }
         navFrameTask = Task { @MainActor [weak self] in
+            // 连接没就绪时不要立刻处理下一帧：主线程会被差分编码拖死。
+            var connectionUnavailable = false
+            MainWatchdog.mark("pump start")
             while true {
                 guard let self, let frame = self.pendingNavFrame else { break }
                 self.pendingNavFrame = nil
+                // 拥塞时先丢帧，连编码都不做：在途帧越多，圆屏最终显示的画面
+                // 越旧。直播画面宁可少画一帧，也不能把十几帧排进 TCP 里。
+                if self.wifiMirrorEnabled, self.wifiNavSender.isConnected,
+                   self.wifiNavSender.backlog >= WiFiNavSender.maxInFlightFrames {
+                    self.navSample.wifiDropped += 1
+                    continue
+                }
                 self.navFrameID &+= 1
                 let frameID = self.navFrameID
-                let total = UInt32(frame.jpeg.count)
+                let now = Self.monotonicMs()
+                let forceKeyframe = self.navReferenceFrame == nil ||
+                    self.navReferenceFrameID == 0 || self.navLastKeyframeAtMs == 0 ||
+                    now - self.navLastKeyframeAtMs >= Self.navKeyframeIntervalMs
+                // App 内滞留时间（插件送达 → 交给链路）是投屏延迟里唯一
+                // 自己能控制的一段，量出来才能判断卡在哪一侧。
+                let holdMs = now > frame.arrivedAtMs ? now - frame.arrivedAtMs : 0
+                self.navSample.navHoldCount += 1
+                self.navSample.navHoldMs += holdMs
+                self.navSample.maxNavHoldMs = max(self.navSample.maxNavHoldMs, holdMs)
+                // 编码放到后台线程：主线程只做发送，UI 才不会跟着卡住。
+                let prepared = await encodeNavDiffOffMain(
+                    jpeg: frame.jpeg,
+                    width: frame.width,
+                    height: frame.height,
+                    reference: self.navReferenceFrame,
+                    referenceFrameID: self.navReferenceFrameID,
+                    forceKeyframe: forceKeyframe
+                )
+                let payload = prepared.payload
+                if self.wifiMirrorEnabled && self.wifiNavSender.isConnected {
+                    // Wi-Fi 一次写入整帧。send 里还有一次在途检查，覆盖编码
+                    // 期间链路突然变慢的情况；这里不再 sleep 等空位，避免把
+                    // 整条泵挂在拥塞的链路上。
+                    self.navSample.maxInflightFrames = max(
+                        self.navSample.maxInflightFrames, self.wifiNavSender.backlog
+                    )
+                    let sent = self.wifiNavSender.send(
+                        payload: payload, frameID: frameID,
+                        format: prepared.format,
+                        width: frame.width, height: frame.height
+                    )
+                    guard sent else {
+                        self.navSample.wifiDropped += 1
+                        // 丢帧不会破坏差分基准：navReferenceFrame 只在发送成功
+                        // 后才推进，下一帧仍然基于圆屏确实收到的那一帧。
+                        // 链路仍然在线时按「这一帧太旧，扔掉」处理；只有掉线
+                        // 才退出泵，否则继续会立刻重算下一帧的差分（16 次 JPEG
+                        // 编码），主线程被占满、界面点不动甚至闪退。
+                        if self.wifiNavSender.isConnected { continue }
+                        connectionUnavailable = true
+                        break
+                    }
+                    self.navSample.enqueuedFrames += 1
+                    self.navSample.payloadBytes += payload.count
+                    if prepared.format == 1 {
+                        self.navSample.keyframes += 1
+                        self.navLastKeyframeAtMs = Self.monotonicMs()
+                    } else {
+                        self.navSample.regionFrames += 1
+                        self.navSample.regionTiles += prepared.tileCount
+                    }
+                    self.navReferenceFrame = prepared.decoded
+                    self.navReferenceFrameID = prepared.decoded == nil ? 0 : frameID
+                    // 编码已在后台线程完成，主线程只是发一包，不必再额外让出。
+                    // 打点按 20 帧节流，避免诊断日志本身成为负担。
+                    if self.navSample.enqueuedFrames % 20 == 0 {
+                        MainWatchdog.mark("pump sent fmt=\(prepared.format) tiles=\(prepared.tileCount)")
+                    }
+                    continue
+                }
+                let total = UInt32(payload.count)
                 var offset = 0
                 var interrupted = false
-                while offset < frame.jpeg.count {
+                while offset < payload.count {
                     if Task.isCancelled {
                         interrupted = true
                         break
                     }
+                    // 必须把当前帧发到最后一个分块：固件按 offset 顺序重组，
+                    // 中途放弃会让这一帧永远收不齐（圆屏镜像超时退出）。
+                    // 实时性靠「只保留最新待发帧」保证：发送期间新帧覆盖
+                    // pendingNavFrame，本帧发完后循环自然取最新画面。
                     guard self.protocolReady, let codec = self.codec else {
                         interrupted = true
                         break
                     }
-                    if self.outboundFrames.count > 64 {
-                        try? await Task.sleep(for: .milliseconds(24))
+                    if self.outboundFrames.count > 16 {
+                        let waitStartedAtMs = Self.monotonicMs()
+                        try? await Task.sleep(for: .milliseconds(8))
+                        self.navSample.navWaitCount += 1
+                        self.navSample.navWaitMs += Self.monotonicMs() - waitStartedAtMs
                         continue
                     }
-                    let end = min(offset + 2_048, frame.jpeg.count)
+                    let end = min(offset + 2_048, payload.count)
                     do {
                         let frames = try codec.encodeNavFrameChunk(
                             withFrameID: frameID,
@@ -958,9 +1858,9 @@ final class ESP32BLECentral: NSObject {
                             totalBytes: total,
                             width: frame.width,
                             height: frame.height,
-                            format: 1,
+                            format: prepared.format,
                             flags: 0,
-                            data: frame.jpeg.subdata(in: offset ..< end)
+                            data: payload.subdata(in: offset ..< end)
                         )
                         _ = try self.send(frames)
                     } catch {
@@ -970,11 +1870,26 @@ final class ESP32BLECentral: NSObject {
                     }
                     offset = end
                 }
+                if !interrupted {
+                    self.navSample.enqueuedFrames += 1
+                    self.navSample.payloadBytes += payload.count
+                    if prepared.format == 1 {
+                        self.navSample.keyframes += 1
+                        self.navLastKeyframeAtMs = Self.monotonicMs()
+                    } else {
+                        self.navSample.regionFrames += 1
+                        self.navSample.regionTiles += prepared.tileCount
+                    }
+                    self.navReferenceFrame = prepared.decoded
+                    self.navReferenceFrameID = prepared.decoded == nil ? 0 : frameID
+                }
                 if interrupted { break }
             }
             guard let self else { return }
             self.navFrameTask = nil
-            if self.pendingNavFrame != nil, self.protocolReady {
+            // 连接不可用时保留待发帧不再重跑，等 tweak 下一次送帧再触发。
+            if self.pendingNavFrame != nil, !connectionUnavailable,
+               self.wifiMirrorEnabled || self.protocolReady {
                 self.startNavFramePumpIfNeeded()
             }
         }
@@ -1198,12 +2113,18 @@ final class ESP32BLECentral: NSObject {
     }
 
     private func startScan() {
-        guard central.state == .poweredOn else { return }
+        guard central.state == .poweredOn else {
+            trace("scan skipped; central=\(central.state.rawValue)")
+            return
+        }
+        trace("scan start (ble)")
         snapshot.connection = .scanning
+        trace("scan state applied")
         central.scanForPeripherals(
             withServices: [Self.serviceUUID],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
+        trace("scan request returned")
     }
 
     private func connectKnownPeripheralOrScan() {
@@ -1269,6 +2190,9 @@ final class ESP32BLECentral: NSObject {
 
             // A stale retrievePeripherals result can otherwise remain pending
             // indefinitely and prevent discovery of a replacement device.
+            // 但 Wi-Fi 通道下这条 BLE 超时不算故障：圆屏此时根本没跑蓝牙固件，
+            // 误判会把刚完成的 Wi-Fi 握手清掉（日志里表现为切过去 3 秒就回退）。
+            if self.wifiMirrorEnabled && self.wifiNavSender.isConnected { return }
             UserDefaults.standard.removeObject(forKey: Self.knownPeripheralKey)
             self.recoverFromTransportError("连接设备超时，正在重新扫描")
         }
@@ -1360,6 +2284,28 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    /// Wi-Fi 与 BLE 共用同一套 v1 握手。差别只在最外层承载：这里固定使用
+    /// 512 字节协议帧，不需要 GATT MTU 协商，也不需要 CoreBluetooth 特征。
+    private func beginWiFiProtocolSetup() {
+        guard wifiMirrorEnabled, wifiNavSender.isConnected else { return }
+        clearProtocolState()
+        let maximumFrameSize = 512
+        let codec = MotoBLEProtocolCodec(maximumFrameSize: UInt(maximumFrameSize))
+        self.codec = codec
+        sessionID = Self.makeSessionID()
+        heartbeatClock.begin(sessionID: sessionID, nowMs: Self.monotonicMs())
+        trace("starting Wi-Fi v1 handshake; session=\(sessionID)")
+        do {
+            var handshake = BLEHandshakeGate(localMaximumFrameSize: maximumFrameSize)
+            try handshake.begin(sessionID: sessionID)
+            self.handshake = handshake
+            try sendHandshakeFrame(for: .awaitingInitialDeviceReady, codec: codec)
+            scheduleHandshakeTimeout(for: .awaitingInitialDeviceReady)
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
     private func finishProtocolSetup(for peripheral: CBPeripheral) {
         guard codec == nil,
               !protocolReady,
@@ -1400,7 +2346,7 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
-    private func acceptDeviceReady(_ value: MotoBLEConnectionStatus) {
+    private func acceptDeviceReady(_ value: MotoBLEConnectionStatus, fromWiFi: Bool) {
         guard var handshake, let codec else {
             recoverFromTransportError("设备在握手开始前发送了状态")
             return
@@ -1433,6 +2379,17 @@ final class ESP32BLECentral: NSObject {
                 handshakeTask?.cancel()
                 handshakeTask = nil
                 protocolReady = true
+                wifiSetupFailures = 0
+                // 蓝牙能完成握手就说明圆屏此刻跑的是蓝牙固件：把 App 侧的画面
+                // 通道纠正回来，圆屏切 Wi-Fi 失败自动回退时界面不会一直挂着
+                // Wi-Fi 状态。
+                if !fromWiFi, wifiMirrorEnabled {
+                    trace("BLE ready; correcting transport preference to Bluetooth")
+                    wifiMirrorEnabled = false
+                    UserDefaults.standard.set(false, forKey: "rounddisplay.WiFiMirror")
+                    wifiNavSender.stop()
+                    onTransportModeCorrection?()
+                }
                 peerCapabilities = value.capabilities
                 // Send at most a few fragments of artwork ahead of navigation.
                 artworkRowsPerChunk = max(1, min(8, (Int(maximumFrameSize) - 12) * 3 / (RoundDisplayArtwork.side * 2)))
@@ -1469,6 +2426,10 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.themeBackgroundCapability != 0
                 snapshot.supportsNavFrameMirror =
                     peerCapabilities & MotoBLEProtocolCodec.navFrameMirrorCapability != 0
+                snapshot.supportsDeviceSettings =
+                    peerCapabilities & MotoBLEProtocolCodec.deviceSettingsCapability != 0
+                snapshot.supportsSettingsPage =
+                    peerCapabilities & MotoBLEProtocolCodec.settingsPageCapability != 0
                 snapshot.connection = .connected(
                     name: peripheral?.name ?? "roundDisplay"
                 )
@@ -1478,6 +2439,8 @@ final class ESP32BLECentral: NSObject {
                 // a firmware update, which adds capabilities, picks them up.
                 displaySettingsPending = true
                 flushDisplaySettings()
+                faceSettingsPending = true
+                flushFaceSettings()
                 startHeartbeat()
                 // 投屏优先补发；核心快照此时会被 mirrorGuidanceActive 抑制，
                 // 只暂存，等插件发来 inactive 帧再恢复。
@@ -1548,6 +2511,10 @@ final class ESP32BLECentral: NSObject {
         // GATT write here: canSendWriteWithoutResponse can remain false during
         // CoreBluetooth restoration without issuing its readiness callback,
         // which previously left every handshake frame queued forever.
+        if wifiMirrorEnabled, wifiNavSender.isConnected {
+            try send(frames)
+            return
+        }
         if frames.count == 1,
            let peripheral,
            let characteristic = phoneToDeviceCharacteristic,
@@ -1572,11 +2539,8 @@ final class ESP32BLECentral: NSObject {
         heartbeatClock.reset()
         navigationTransmitTask?.cancel()
         navigationTransmitTask = nil
-        writePumpTask?.cancel()
-        writePumpTask = nil
         lastNavigationTransmitAtMs = 0
         lastTransmittedHeadingDeg = nil
-        lastWriteWithoutResponseAtMs = 0
         lastRouteGeometrySignature = nil
         artworkTask?.cancel()
         artworkTask = nil
@@ -1603,6 +2567,7 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsNoticeHold = false
         displaySettingsPending = true
         displayRebootPending = false
+        faceSettingsPending = true
         snapshot.supportsDisplayPageOrder = false
         snapshot.supportsActionCamera = false
         snapshot.supportsNotificationPage = false
@@ -1610,9 +2575,13 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsCarousel = false
         snapshot.supportsThemeBackground = false
         snapshot.supportsNavFrameMirror = false
+        snapshot.supportsDeviceSettings = false
         navFrameTask?.cancel()
         navFrameTask = nil
         pendingNavFrame = nil
+        navReferenceFrame = nil
+        navReferenceFrameID = 0
+        navLastKeyframeAtMs = 0
         sentCameraState = nil
         snapshot.lastCommandID = nil
     }
@@ -1622,6 +2591,29 @@ final class ESP32BLECentral: NSObject {
     /// confirms teardown, then didDisconnect/didFail enters the backoff path.
     /// A bounded fallback replaces the manager if that callback never arrives.
     private func recoverFromTransportError(_ message: String) {
+        if wifiMirrorEnabled, wifiNavSender.isConnected {
+            trace("Wi-Fi protocol recovery: \(message)")
+            clearProtocolState()
+            // 不能在这里 stop+start：停止会立刻触发 onLinkChange(false)，
+            // 重新启动又触发 onLinkChange(true) 再次握手，一旦握手持续失败
+            // 就是无限循环，主线程被拖死、App 被系统杀掉（闪退）。
+            // 改为带退避的延迟重试，并且限制次数，之后只等链路事件驱动。
+            wifiSetupFailures += 1
+            guard wifiSetupFailures <= 6 else {
+                trace("Wi-Fi handshake keeps failing; waiting for a link change")
+                return
+            }
+            let delay = min(8.0, Double(wifiSetupFailures) * 1.5)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.wifiMirrorEnabled,
+                      self.wifiNavSender.isConnected,
+                      !self.protocolReady
+                else { return }
+                self.beginWiFiProtocolSetup()
+            }
+            return
+        }
         guard !transportTeardownInProgress else { return }
         trace("transport recovery: \(message)")
         let failedPeripheral = peripheral
@@ -1680,17 +2672,17 @@ final class ESP32BLECentral: NSObject {
             self.central.delegate = nil
             self.requiresFreshDiscovery = true
             self.allowsStateRestoration = false
-            self.central = CBCentralManager(
-                delegate: self,
-                queue: .main,
-                options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restorationID]
-            )
+            self.central = CBCentralManager(delegate: self, queue: .main)
             self.scheduleReconnect()
         }
     }
 
     @discardableResult
     private func send(_ frames: [Data]) throws -> Bool {
+        if wifiMirrorEnabled, wifiNavSender.isConnected {
+            wifiNavSender.sendProtocolFrames(frames)
+            return false
+        }
         guard phoneToDeviceCharacteristic != nil else { return false }
         var resetQueuedFrames = false
         if outboundFrames.count + frames.count > 128 {
@@ -1707,6 +2699,7 @@ final class ESP32BLECentral: NSObject {
             mapSceneFinalFrame = nil
             sentCameraState = nil
             displaySettingsPending = true
+            faceSettingsPending = true
             resetQueuedFrames = true
         }
         outboundFrames.append(contentsOf: frames)
@@ -1995,31 +2988,23 @@ final class ESP32BLECentral: NSObject {
         return Int64((value * 1_000_000).rounded())
     }
 
-    private func flushWrites() {
+    private func flushWrites(trigger: WritePumpTrigger = .enqueue) {
         guard let peripheral,
               let characteristic = phoneToDeviceCharacteristic,
               !outboundFrames.isEmpty
         else { return }
 
         if characteristic.properties.contains(.writeWithoutResponse) {
-            guard writePumpTask == nil else { return }
-            let now = Self.monotonicMs()
-            switch BLEWritePumpPolicy.action(
+            guard BLEWritePumpPolicy.canWrite(
                 pendingFrameCount: outboundFrames.count,
-                canSend: peripheral.canSendWriteWithoutResponse,
-                nowMs: now,
-                lastSendMs: lastWriteWithoutResponseAtMs,
-                pacingMs: Self.writeWithoutResponsePacingMs
-            ) {
-            case .idle:
+                canSend: peripheral.canSendWriteWithoutResponse
+            ) else {
+                navSample.backpressureEvents += 1
                 return
-            case let .wait(milliseconds):
-                scheduleWritePump(afterMs: milliseconds)
-                return
-            case .sendOne:
-                // Exactly one frame per pump tick. `canSend...` does not expose
-                // how quickly the terminal drains its application RX queue, so
-                // a while loop can still overrun it when iOS reports space.
+            }
+            var sent = 0
+            while !outboundFrames.isEmpty,
+                  peripheral.canSendWriteWithoutResponse {
                 let frame = outboundFrames.removeFirst()
                 peripheral.writeValue(
                     frame,
@@ -2027,11 +3012,15 @@ final class ESP32BLECentral: NSObject {
                     type: .withoutResponse
                 )
                 markMapFragmentWritten(frame)
-                lastWriteWithoutResponseAtMs = now
-                if !outboundFrames.isEmpty {
-                    scheduleWritePump(afterMs: Self.writeWithoutResponsePacingMs)
-                }
+                sent += 1
             }
+            navSample.writes += sent
+            if sent > 0 {
+                navSample.bursts += 1
+                navSample.maxBurst = max(navSample.maxBurst, sent)
+                if trigger == .ready { navSample.readyWrites += sent }
+            }
+            // 队列未空表示系统缓冲已满；只由 peripheralIsReady 继续驱动。
             return
         }
 
@@ -2052,16 +3041,6 @@ final class ESP32BLECentral: NSObject {
         guard frame == mapSceneFinalFrame else { return }
         mapSceneFinalFrame = nil
         mapSceneDelivery.lastFragmentWritten(nowMs: Self.monotonicMs())
-    }
-
-    private func scheduleWritePump(afterMs delayMs: UInt64) {
-        guard writePumpTask == nil else { return }
-        writePumpTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            guard !Task.isCancelled, let self else { return }
-            self.writePumpTask = nil
-            self.flushWrites()
-        }
     }
 
     private func scheduleReconnect() {
@@ -2092,7 +3071,8 @@ final class ESP32BLECentral: NSObject {
                       let self,
                       self.protocolReady,
                       let codec = self.codec,
-                      self.peripheral != nil
+                      self.peripheral != nil ||
+                          (self.wifiMirrorEnabled && self.wifiNavSender.isConnected)
                 else { return }
 
                 let now = Self.monotonicMs()
@@ -2119,6 +3099,7 @@ final class ESP32BLECentral: NSObject {
                         )
                     )
                     self.flushDisplaySettings()
+                    self.flushFaceSettings()
                     self.flushPendingMapScene()
                     self.flushActionCameraState()
                 } catch {
@@ -2429,9 +3410,11 @@ extension ESP32BLECentral: CBCentralManagerDelegate {
         cancelTransportTeardown()
         peripheral.delegate = nil
         self.peripheral = nil
+        trace("link disconnected; error=\(error?.localizedDescription ?? "none") background=\(UIApplication.shared.applicationState == .background) desired=\(shouldMaintainConnection)")
         snapshot.connection = shouldMaintainConnection
             ? .failed(message: error?.localizedDescription ?? "设备连接已断开，等待重连")
             : .idle
+        // 统一交给后台重连任务，避免这里裸 connect 与定时器重复发起连接。
         scheduleReconnect()
     }
 }
@@ -2513,9 +3496,14 @@ extension ESP32BLECentral: CBPeripheralDelegate {
         // from the previous process before this connection has recreated its
         // codec. It is not a transport failure; the new handshake will start
         // as soon as notification subscription setup finishes.
-        guard let codec else { return }
         guard let frame = characteristic.value, !frame.isEmpty else { return }
+        handleDeviceFrame(frame, fromWiFi: false)
+    }
 
+    /// BLE 通知和 Wi-Fi MWP1 包都进入这里，确保两种传输的设备命令、ACK、
+    /// 触摸手势及心跳行为完全一致。
+    private func handleDeviceFrame(_ frame: Data, fromWiFi: Bool) {
+        guard let codec else { return }
         do {
             let inbound = try codec.pushDeviceFrame(
                 frame,
@@ -2540,17 +3528,13 @@ extension ESP32BLECentral: CBPeripheralDelegate {
             guard inbound.complete else { return }
             if let status = inbound.connectionStatus {
                 trace("Device status received; state=\(status.state) session=\(status.sessionID) frame=\(status.maximumFrameSize)")
-                // A restored link can deliver the previous process's final
-                // Ready before the ESP32 consumes our new Starting frame.
-                // It belongs to a dead session and must not poison the new
-                // reassembler's sequence baseline or tear down the radio.
                 guard status.sessionID == sessionID else {
                     trace("ignored stale Device status for session=\(status.sessionID)")
                     codec.resetInboundState()
                     return
                 }
                 guard !protocolReady else { return }
-                acceptDeviceReady(status)
+                acceptDeviceReady(status, fromWiFi: fromWiFi)
                 return
             }
             if let heartbeat = inbound.heartbeat {
@@ -2577,6 +3561,10 @@ extension ESP32BLECentral: CBPeripheralDelegate {
                     }
                     flushPendingMapScene()
                 }
+                return
+            }
+            if let gesture = inbound.touchGesture {
+                onTouchGesture?(gesture)
                 return
             }
             guard let command = inbound.deviceCommand else { return }
@@ -2610,7 +3598,16 @@ extension ESP32BLECentral: CBPeripheralDelegate {
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
         guard shouldMaintainConnection, !transportTeardownInProgress,
               peripheral === self.peripheral else { return }
-        flushWrites()
+        navSample.readyCallbacks += 1
+        let now = Self.monotonicMs()
+        if navSampleLastReadyAtMs != 0 {
+            let gap = now - navSampleLastReadyAtMs
+            navSample.readyGapCount += 1
+            navSample.readyGapMs += gap
+            navSample.maxReadyGapMs = max(navSample.maxReadyGapMs, gap)
+        }
+        navSampleLastReadyAtMs = now
+        flushWrites(trigger: .ready)
     }
 
     func peripheral(
@@ -2624,11 +3621,443 @@ extension ESP32BLECentral: CBPeripheralDelegate {
               characteristic.service?.uuid == Self.serviceUUID
         else { return }
         writeWithResponseInFlight = false
-        trace("reliable write completed; error=\(error?.localizedDescription ?? "none")")
+        // 这条每写一包都会来，不能进诊断日志（会瞬间把文件刷满）。
+        #if DEBUG
+        print("[MotoBLE] reliable write completed; error=\(error?.localizedDescription ?? "none")")
+        #endif
         if let error {
             recoverFromTransportError(error.localizedDescription)
             return
         }
         flushWrites()
+    }
+}
+
+/// Wi-Fi 画面直传通道：圆屏作为客户端连上手机个人热点，App 连它的 TCP
+/// 47823 推镜像帧。手机仍留在热点这一侧（蜂窝上网照常），因此圆屏不需要
+/// 抢占手机唯一的 Wi-Fi 连接。
+final class WiFiNavSender {
+    static let port = NWEndpoint.Port(rawValue: 47823)!
+    /// 允许同时在途的画面帧数。2 帧既能让编码与传输重叠，又把最坏延迟
+    /// 钉在两个帧周期以内（15fps 时约 130ms）。
+    static let maxInFlightFrames = 2
+    private static let headerBytes = 17
+    /// 与 Info.plist 的 NSBonjourServices 保持一致。iOS 15+ 连局域网 IP 必须
+    /// 先拿到「本地网络」授权，而单纯 connect 一个 IP 在这台设备上不会弹窗，
+    /// 连接会一直挂在 preparing，所以这里用一次 Bonjour 浏览主动把弹窗逼出来。
+    private static let probeServiceType = "_motonav._tcp"
+    /// 圆屏连上手机热点后每秒广播："MWD1 <ip> <port>"。
+    private static let discoveryPort: UInt16 = 47824
+
+    private let queue = DispatchQueue(label: "moto.wifi.nav")
+    private var connection: NWConnection?
+    private var probe: NWBrowser?
+    private var discoveryFD: Int32 = -1
+    private var targetHost = NWEndpoint.Host("172.20.10.2")
+    private var targetPort = WiFiNavSender.port
+    /// 广播收不到时的兜底候选：上次成功地址 → 手机热点首个客户端。
+    private var candidateHosts: [NWEndpoint.Host] = []
+    private var candidateIndex = 0
+    private var pendingWrites = 0
+    /// 连接状态与在途帧数都被主线程（发送泵）和网络队列同时访问，
+    /// 用锁保护而不是 queue.sync：主线程绝不能等网络队列。
+    private let stateLock = NSLock()
+    private var connectedFlag = false
+    private var wantsConnection = false
+    private var retryWork: DispatchWorkItem?
+    private var watchdogWork: DispatchWorkItem?
+    private var probeGaveUp = false
+    var isConnected: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return connectedFlag
+    }
+
+    private func setConnected(_ value: Bool) {
+        stateLock.lock()
+        let changed = connectedFlag != value
+        connectedFlag = value
+        stateLock.unlock()
+        if changed {
+            let callback = onLinkChange
+            DispatchQueue.main.async { callback?(value) }
+        }
+    }
+    /// 画面链路建立/断开时回调（主线程）。
+    var onLinkChange: ((Bool) -> Void)?
+
+    /// 由主线程读：发送泵据此节流，避免把帧堆在 TCP 发送缓冲里。
+    var backlog: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return pendingWrites
+    }
+    /// 连接状态文案回调，始终回到主线程。
+    var onState: ((String) -> Void)?
+    /// 圆屏经 Wi-Fi 透传的 BLE v1 协议帧；统一回原协议解码与命令处理。
+    var onProtocolFrame: ((Data) -> Void)?
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.wantsConnection = true
+            self.startLocalNetworkProbeLocked()
+            self.startDiscoveryLocked()
+            self.rebuildCandidatesLocked()
+            self.openLocked(announce: true)
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.wantsConnection = false
+            self.retryWork?.cancel()
+            self.retryWork = nil
+            self.watchdogWork?.cancel()
+            self.watchdogWork = nil
+            self.probe?.cancel()
+            self.probe = nil
+            // shutdown 让收广播的线程退出（它会自己 close），避免重复关闭 fd。
+            if self.discoveryFD >= 0 {
+                shutdown(self.discoveryFD, SHUT_RDWR)
+                self.discoveryFD = -1
+            }
+            self.connection?.cancel()
+            self.connection = nil
+            self.stateLock.lock()
+            self.pendingWrites = 0
+            self.connectedFlag = false
+            self.stateLock.unlock()
+            self.publish("已停止")
+        }
+    }
+
+    /// 让圆屏切回蓝牙通道：4 字节 "MWB1"，圆屏收到后改写启动分区并重启，
+    /// 之后 App 会重新扫到它的蓝牙广播。返回 false 表示当前没有 Wi-Fi 链路。
+    func switchBackToBLE() -> Bool {
+        stateLock.lock()
+        let connection = self.connection
+        let connected = connectedFlag
+        stateLock.unlock()
+        guard connected, let connection else { return false }
+        connection.send(
+            content: Data([0x4D, 0x57, 0x42, 0x31]),
+            completion: .contentProcessed { _ in }
+        )
+        publish("已请求圆屏切回蓝牙…")
+        return true
+    }
+
+    /// 整帧一次性写入；返回 false 表示当前没有可用连接，调用方应丢弃该帧。
+    /// 设置、导航快照、心跳与设备命令都复用既有 BLE v1 编码；Wi-Fi 只改变
+    /// 外层承载，不改变任何蓝牙帧内容或发送参数。
+    @discardableResult
+    func sendProtocolFrames(_ frames: [Data]) -> Bool {
+        stateLock.lock()
+        let connection = self.connection
+        let connected = connectedFlag
+        stateLock.unlock()
+        guard connected, let connection, !frames.isEmpty else { return false }
+        for frame in frames where !frame.isEmpty {
+            var packet = Data("MWP1".utf8)
+            appendNavDiffBE32(UInt32(frame.count), to: &packet)
+            packet.append(frame)
+            connection.send(
+                content: packet,
+                completion: .contentProcessed { _ in }
+            )
+        }
+        return true
+    }
+
+    func send(payload: Data, frameID: UInt32, format: UInt8,
+              width: UInt16, height: UInt16) -> Bool {
+        stateLock.lock()
+        // 只允许 maxInFlightFrames 帧在途。链路一慢，排队几十帧会让画面越拖
+        // 越久（每帧 100ms 节拍，32 帧就是 3 秒），而直播画面只需要最新一帧，
+        // 所以超上限直接丢帧，交给调用方计数，延迟因此被钉死在两帧以内。
+        guard connectedFlag, pendingWrites < Self.maxInFlightFrames,
+              let connection else {
+            stateLock.unlock()
+            return false
+        }
+        pendingWrites += 1
+        stateLock.unlock()
+        var packet = Data(capacity: Self.headerBytes + payload.count)
+        packet.append(contentsOf: [0x4D, 0x57, 0x46, 0x31]) // MWF1
+        appendNavDiffBE32(frameID, to: &packet)
+        packet.append(format)
+        appendNavDiffBE16(width, to: &packet)
+        appendNavDiffBE16(height, to: &packet)
+        appendNavDiffBE32(UInt32(payload.count), to: &packet)
+        packet.append(payload)
+        connection.send(content: packet, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.pendingWrites = max(0, self.pendingWrites - 1)
+            let lost = error != nil && self.connectedFlag
+            if lost { self.connectedFlag = false }
+            self.stateLock.unlock()
+            guard lost else { return }
+            self.publish("连接已断开，正在重连…")
+            self.queue.async { self.scheduleRetryLocked() }
+        })
+        return true
+    }
+
+    private func receiveProtocolFrames(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) {
+            [weak self] content, _, isComplete, error in
+            guard let self, self.connection === connection else { return }
+            var pending = buffer
+            if let content, !content.isEmpty {
+                pending.append(content)
+                pending = self.drainProtocolPackets(from: pending)
+            }
+            if isComplete || error != nil {
+                connection.cancel()
+                self.setConnected(false)
+                self.publish("圆屏 Wi-Fi 协议链路断开，正在重连")
+                self.queue.async { self.scheduleRetryLocked() }
+                return
+            }
+            // 连接异常时 completion 可能同步回调，直接尾递归会把调用栈压爆
+            // （表现为热点一连上就闪退），所以必须换一个队列批次再挂接收。
+            self.queue.async { [weak self] in
+                guard let self, self.connection === connection else { return }
+                self.receiveProtocolFrames(on: connection, buffer: pending)
+            }
+        }
+    }
+
+    private func drainProtocolPackets(from input: Data) -> Data {
+        // Data 的 suffix/dropFirst 返回的是继承原索引的切片，startIndex 不为 0；
+        // 若把它直接当作下一轮的输入并用 0 基下标继续 subdata，就会越界崩溃
+        // （日志里正是 Data.subdata(in:) → EXC_BREAKPOINT）。所以只返回
+        // subdata 生成的重新基址副本。
+        let magicBytes: [UInt8] = [0x4D, 0x57, 0x50, 0x31] // "MWP1"
+        var cursor = 0
+        while input.count - cursor >= 8 {
+            let magic = [UInt8](input.subdata(in: cursor ..< cursor + 4))
+            let lengthValue = input.subdata(in: cursor + 4 ..< cursor + 8)
+                .reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            let length = Int(lengthValue)
+            guard magic == magicBytes, length > 0, length <= 4096 else {
+                cursor += 1
+                continue
+            }
+            guard input.count - cursor >= 8 + length else { break }
+            let begin = cursor + 8
+            let frame = input.subdata(in: begin ..< begin + length)
+            cursor = begin + length
+            DispatchQueue.main.async { [weak self] in
+                self?.onProtocolFrame?(frame)
+            }
+        }
+        if cursor == 0 { return input }
+        return input.subdata(in: cursor ..< input.count)
+    }
+
+    private func openLocked(announce: Bool = false) {
+        guard wantsConnection else { return }
+        MainWatchdog.mark("open \(targetHost.debugDescription):\(targetPort.rawValue)")
+        connection?.cancel()
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        // 不能限制 requiredInterfaceType = .wifi：圆屏连的是**手机热点**，
+        // 到 172.20.10.x 的路由走的是热点 bridge 接口，而不是 Wi-Fi 客户端
+        // 接口，限定 .wifi 会让连接永远停在 waiting（等待圆屏加入热点）。
+        // 目标是私网地址，系统自己会走局域网，不会绕到蜂窝上。
+        let connection = NWConnection(
+            host: targetHost, port: targetPort, using: parameters
+        )
+        self.connection = connection
+        if announce {
+            publish("正在连接圆屏 \(targetHost.debugDescription):\(targetPort.rawValue)…")
+        }
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            self.queue.async {
+                switch state {
+                case .ready:
+                    self.setConnected(true)
+                    self.receiveProtocolFrames(on: connection, buffer: Data())
+                    self.watchdogWork?.cancel()
+                    self.watchdogWork = nil
+                    self.retryWork?.cancel()
+                    self.retryWork = nil
+                    self.publish("已连接，画面走 Wi-Fi 直传")
+                case let .failed(error):
+                    self.setConnected(false)
+                    self.publish("连接失败：\(error.localizedDescription)")
+                    self.scheduleRetryLocked()
+                case .cancelled:
+                    self.setConnected(false)
+                case .waiting:
+                    self.setConnected(false)
+                    self.publish("等待圆屏加入手机热点（\(self.targetHost.debugDescription)）…")
+                    self.scheduleRetryLocked()
+                default:
+                    break
+                }
+            }
+        }
+        connection.start(queue: queue)
+        armWatchdogLocked()
+    }
+
+    /// 本地网络授权没批下来之前，NWConnection 会一直停在 preparing：既不
+    /// ready 也不 waiting，状态回调一次都不来。这里到点重开连接，用户一点
+    /// 「允许」下一次尝试就能连上，不用杀 App。
+    private func armWatchdogLocked() {
+        watchdogWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.watchdogWork = nil
+            guard self.wantsConnection, !self.isConnected else { return }
+            self.publish("正在查找圆屏（当前 \(self.targetHost.debugDescription)）…")
+            self.advanceCandidateLocked()
+            self.openLocked()
+        }
+        watchdogWork = work
+        queue.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    /// 主动触发一次「本地网络」授权。授权弹窗只在 App 前台第一次访问局域网
+    /// 时出现，之前的纯 TCP connect 在越狱设备上不会触发，所以这里显式浏览
+    /// 一个自定义 Bonjour 服务类型。
+    private func startLocalNetworkProbeLocked() {
+        guard probe == nil, !probeGaveUp else { return }
+        let browser = NWBrowser(
+            for: .bonjour(type: Self.probeServiceType, domain: "local."),
+            using: .tcp
+        )
+        probe = browser
+        browser.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            self.queue.async {
+                switch state {
+                case .ready:
+                    // 拿到授权就撤掉探测，后续连接不再依赖它。
+                    self.probe?.cancel()
+                    self.probe = nil
+                case let .failed(error):
+                    self.probe?.cancel()
+                    self.probe = nil
+                    self.probeGaveUp = true
+                    self.publish("本地网络被系统拦截（\(error.localizedDescription)），请在系统设置里允许 roundDisplay")
+                default:
+                    break
+                }
+            }
+        }
+        browser.start(queue: queue)
+    }
+
+    /// 反向架构的发现：圆屏连上手机热点后每秒广播 "MWD1 <ip> <port>"，
+    /// 这里收包后把连接目标切到广播出来的地址（手机热点是 172.20.10.x）。
+    private func startDiscoveryLocked() {
+        guard discoveryFD < 0 else { return }
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return }
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = Self.discoveryPort.bigEndian
+        address.sin_addr.s_addr = INADDR_ANY
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                bind(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else {
+            close(fd)
+            return
+        }
+        discoveryFD = fd
+        let queue = self.queue
+        // 必须在独立线程收广播：一旦在 self.queue 上 recv，主线程每帧的
+        // send()/backlog 都会排队等它，整个 App 会卡死。
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var buffer = [UInt8](repeating: 0, count: 128)
+            while true {
+                let count = buffer.withUnsafeMutableBytes { raw -> Int in
+                    recv(fd, raw.baseAddress, raw.count, MSG_DONTWAIT)
+                }
+                if count <= 0 {
+                    let code = errno
+                    if code == EAGAIN || code == EWOULDBLOCK || code == EINTR {
+                        usleep(200_000)
+                        continue
+                    }
+                    break
+                }
+                let text = String(decoding: buffer[0 ..< count], as: UTF8.self)
+                let parts = text.split(separator: " ")
+                guard parts.count >= 3, parts[0] == "MWD1",
+                      let portValue = UInt16(parts[2]),
+                      let port = NWEndpoint.Port(rawValue: portValue)
+                else { continue }
+                let host = String(parts[1])
+                queue.async {
+                    self?.applyDiscoveredLocked(host: host, port: port)
+                }
+            }
+            close(fd)
+        }
+    }
+
+    private func applyDiscoveredLocked(host: String, port: NWEndpoint.Port) {
+        let endpoint = NWEndpoint.Host(host)
+        guard endpoint != targetHost || port != targetPort else { return }
+        UserDefaults.standard.set(host, forKey: "rounddisplay.LastDeviceHost")
+        targetHost = endpoint
+        targetPort = port
+        publish("发现圆屏 \(host):\(port.rawValue)，正在连接…")
+        openLocked()
+    }
+
+    private func rebuildCandidatesLocked() {
+        var hosts: [NWEndpoint.Host] = []
+        if let last = UserDefaults.standard.string(forKey: "rounddisplay.LastDeviceHost"),
+           !last.isEmpty {
+            hosts.append(NWEndpoint.Host(last))
+        }
+        // iOS 个人热点给第一个客户端的地址固定是 172.20.10.2，广播收不到时靠它兜底。
+        hosts.append(NWEndpoint.Host("172.20.10.2"))
+        candidateHosts = hosts
+        candidateIndex = 0
+        targetHost = hosts[0]
+        targetPort = Self.port
+    }
+
+    private func advanceCandidateLocked() {
+        if candidateHosts.isEmpty {
+            rebuildCandidatesLocked()
+            return
+        }
+        candidateIndex = (candidateIndex + 1) % candidateHosts.count
+        targetHost = candidateHosts[candidateIndex]
+        targetPort = Self.port
+    }
+
+    private func scheduleRetryLocked() {
+        guard wantsConnection, retryWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.retryWork = nil
+            self.openLocked()
+        }
+        retryWork = work
+        queue.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    private func publish(_ text: String) {
+        MainWatchdog.mark("publish \(text)")
+        DispatchQueue.main.async { [weak self] in
+            self?.onState?(text)
+        }
     }
 }

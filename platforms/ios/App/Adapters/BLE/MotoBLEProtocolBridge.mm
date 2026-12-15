@@ -75,6 +75,7 @@ moto::ble::DisplayPage DisplayPageFromName(NSString *name) {
   if ([name isEqualToString:@"compass"]) return moto::ble::DisplayPage::Compass;
   if ([name isEqualToString:@"music"]) return moto::ble::DisplayPage::Music;
   if ([name isEqualToString:@"camera"]) return moto::ble::DisplayPage::Camera;
+  if ([name isEqualToString:@"settings"]) return moto::ble::DisplayPage::Settings;
   return moto::ble::DisplayPage::Navigation;
 }
 
@@ -141,8 +142,11 @@ moto::ble::NavigationSnapshot SnapshotFromInput(
   snapshot.accuracy_dm = input.accuracyDecimeters;
   snapshot.cross_track_dm = input.crossTrackDecimeters;
   snapshot.roundabout_exit = input.roundaboutExit;
-  snapshot.road_name = input.roadName.UTF8String ?: "";
-  snapshot.instruction = input.instructionText.UTF8String ?: "";
+  // 高德投屏的中文指令/路名经常超协议上限，超长会让 encode 报
+  // StringTooLong，触发 transport recovery 断连重连死循环。
+  // 上限与 ble_protocol.cpp 匿名 namespace 的 kMax* 常量对齐。
+  snapshot.road_name = TruncateUTF8(input.roadName, 63);
+  snapshot.instruction = TruncateUTF8(input.instructionText, 95);
   return snapshot;
 }
 
@@ -372,7 +376,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                         moto::ble::CapabilityMapBrowse |
                         moto::ble::CapabilityActionCamera |
                         moto::ble::CapabilityAheadGuidance |
-                        moto::ble::CapabilityNavFrameMirror;
+                        moto::ble::CapabilityNavFrameMirror |
+                        moto::ble::CapabilityDeviceSettings;
   status.session_id = session_id;
   status.max_frame_size =
       static_cast<std::uint16_t>(storage->maximum_frame_size);
@@ -499,9 +504,22 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @property(nonatomic, readwrite) int32_t browseLatitudeE6;
 @property(nonatomic, readwrite) int32_t browseLongitudeE6;
 @property(nonatomic, readwrite) uint32_t cameraToken;
+@property(nonatomic, readwrite) uint8_t settingID;
+@property(nonatomic, readwrite) int32_t settingValue;
 @end
 
 @implementation MotoBLEDeviceCommand
+@end
+
+@interface MotoBLETouchGesture ()
+@property(nonatomic, readwrite) uint8_t kind;
+@property(nonatomic, readwrite) uint8_t phase;
+@property(nonatomic, readwrite) uint16_t x;
+@property(nonatomic, readwrite) uint16_t y;
+@property(nonatomic, readwrite) uint8_t scale;
+@end
+
+@implementation MotoBLETouchGesture
 @end
 
 @interface MotoBLEConnectionStatus ()
@@ -542,6 +560,7 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @property(nonatomic, readwrite, nullable) MotoBLEHeartbeat *heartbeat;
 @property(nonatomic, readwrite, nullable) MotoBLEAcknowledgement *acknowledgement;
 @property(nonatomic, readwrite, nullable) MotoBLEDeviceCommand *deviceCommand;
+@property(nonatomic, readwrite, nullable) MotoBLETouchGesture *touchGesture;
 @end
 
 @implementation MotoBLEInboundMessage
@@ -613,6 +632,14 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 
 + (uint32_t)navFrameMirrorCapability {
   return moto::ble::CapabilityNavFrameMirror;
+}
+
++ (uint32_t)deviceSettingsCapability {
+  return moto::ble::CapabilityDeviceSettings;
+}
+
++ (uint32_t)settingsPageCapability {
+  return moto::ble::CapabilitySettingsPage;
 }
 
 + (uint32_t)noticeHoldCapability {
@@ -932,6 +959,12 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                                               speedColorKph:(uint8_t)speedColorKph
                                               speedColor565:(uint16_t)speedColor565
                                                 noticeHoldMs:(uint16_t)noticeHoldMs
+                                           amapMirrorEnabled:(BOOL)amapMirrorEnabled
+                                              pageSwipeMode:(uint8_t)pageSwipeMode
+                                       includeDeviceSettings:(BOOL)includeDeviceSettings
+                                        settingsPageEnabled:(BOOL)settingsPageEnabled
+                                                 travelMode:(uint8_t)travelMode
+                                      includeSettingsPage:(BOOL)includeSettingsPage
                                                       error:(NSError **)error {
   moto::ble::DisplaySettings settings;
   settings.brightness_percent = brightness;
@@ -955,6 +988,14 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   // The hold time sits after the speed-style block, so it needs that block too.
   settings.notice_hold_ms = noticeHoldMs;
   settings.has_notice_hold = settings.has_speed_style && noticeHoldMs != 0U;
+  // 仅支持 CapabilityDeviceSettings 的固件接收尾部设置块。
+  settings.amap_mirror_enabled = amapMirrorEnabled;
+  settings.page_swipe_mode = pageSwipeMode;
+  settings.has_device_settings = includeDeviceSettings;
+  // 设置页同步块紧随设备设置块，仅新固件（CapabilitySettingsPage）解析。
+  settings.settings_page_enabled = settingsPageEnabled;
+  settings.travel_mode = travelMode;
+  settings.has_settings_page = includeSettingsPage;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{settings}, 0, error);
 }
@@ -977,6 +1018,31 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   chunk.data.assign(bytes, bytes + data.length);
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{std::move(chunk)}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeTransportModeChannel:(uint8_t)channel
+                                             ssid:(NSString *)ssid
+                                         password:(NSString *)password
+                                            error:(NSError **)error {
+  moto::ble::TransportModeCommand command;
+  command.channel = channel == 1 ? moto::ble::TransportChannel::Wifi
+                                 : moto::ble::TransportChannel::Ble;
+  const char *ssidBytes = ssid.UTF8String;
+  const char *passwordBytes = password.UTF8String;
+  command.ssid.assign(ssidBytes != nullptr ? ssidBytes : "");
+  command.password.assign(passwordBytes != nullptr ? passwordBytes : "");
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(command)},
+                       moto::ble::AckRequested, error);
+}
+
+- (NSArray<NSData *> *)encodeFaceSettingsMask:(uint16_t)mask
+                                        error:(NSError **)error {
+  moto::ble::FaceSettings settings;
+  settings.mask = mask & 0x1FF;
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{settings},
+                       moto::ble::AckRequested, error);
 }
 
 - (NSArray<NSData *> *)encodeMapScene:(MotoBLEMapSceneInput *)input
@@ -1085,6 +1151,18 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
     return inbound;
   }
 
+  if (const auto *gesture =
+          std::get_if<moto::ble::TouchGesture>(&decoded.value)) {
+    MotoBLETouchGesture *value = [[MotoBLETouchGesture alloc] init];
+    value.kind = static_cast<uint8_t>(gesture->kind);
+    value.phase = static_cast<uint8_t>(gesture->phase);
+    value.x = gesture->x;
+    value.y = gesture->y;
+    value.scale = gesture->scale;
+    inbound.touchGesture = value;
+    return inbound;
+  }
+
   const auto *command = std::get_if<moto::ble::DeviceCommand>(&decoded.value);
   if (command == nullptr) return inbound;
 
@@ -1100,6 +1178,8 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   value.browseLatitudeE6 = command->browse_focus.latitude_e6;
   value.browseLongitudeE6 = command->browse_focus.longitude_e6;
   value.cameraToken = command->camera_token;
+  value.settingID = command->setting_id;
+  value.settingValue = command->value;
   inbound.deviceCommand = value;
   return inbound;
 }

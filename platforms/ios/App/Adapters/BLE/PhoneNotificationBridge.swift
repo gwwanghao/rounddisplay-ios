@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Network
 
@@ -180,7 +181,115 @@ final class PhoneNotificationBridge {
     }
 }
 
+/// 把圆屏手势转发给 SpringBoard。直连端口失效时写入 App 自己的
+/// Documents，由插件以 10ms 周期读取，避免跨 bootstrap namespace 限制。
+/// 圆屏触摸手势转发：写进本 App 容器里的 spool 文件，由 SpringBoard 侧的
+/// 插件定时取走并注入。高德进程受沙盒限制无法派发 HID 事件，只有 SpringBoard
+/// 能真正把触摸打回系统。
+final class RemoteTouchGestureForwarder {
+    static let spoolFileName = "MotoTouchGesture.spool"
+    /// 与通知 spool 相同的共享目录：App 和 SpringBoard 都能读写，
+    /// 通知转发就是走这条路验证过的，手势接力复用同一机制。
+    static let sharedSpoolPath = "/var/mobile/Documents/MotoTouchGesture.spool"
+
+    func send(kind: UInt8, phase: UInt8, x: UInt16, y: UInt16, scale: UInt8) {
+        var payload = Data(capacity: 8)
+        payload.append(kind)
+        payload.append(phase)
+        payload.append(contentsOf: [UInt8(x & 0xff), UInt8((x >> 8) & 0xff)])
+        payload.append(contentsOf: [UInt8(y & 0xff), UInt8((y >> 8) & 0xff)])
+        payload.append(scale)
+        payload.append(0)
+
+        var header = Data(capacity: 4)
+        var length = UInt32(payload.count).littleEndian
+        header = withUnsafeBytes(of: &length) { Data($0) }
+        let frame = header + payload
+
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask
+        ).first else { return }
+        let url = documents.appendingPathComponent(Self.spoolFileName)
+        append(url, frame: frame)
+        append(URL(fileURLWithPath: Self.sharedSpoolPath), frame: frame)
+    }
+
+    private func append(_ url: URL, frame: Data) {
+        let manager = FileManager.default
+        if !manager.fileExists(atPath: url.path) {
+            guard manager.createFile(atPath: url.path, contents: nil) else { return }
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        do {
+            let size = try handle.seekToEnd()
+            if size > 256 * 1024 { try handle.truncate(atOffset: 0) }
+            try handle.write(contentsOf: frame)
+        } catch {
+            // 写失败不影响下一帧，SpringBoard 下次轮询会重新取。
+        }
+    }
+}
+
 // MARK: - 高德导航投屏
+
+/// 高德在前台时，MotoGPS 必须继续运行才能读取插件数据并经蓝牙转发。
+/// bluetooth-central 只允许 App 处理蓝牙事件，不能保证定时器和本地 TCP
+/// 持续执行；投屏期间用定位后台模式保持链路存活，关闭投屏即停止。
+@MainActor
+final class MirrorBackgroundLocation: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var wantsUpdates = false
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.activityType = .automotiveNavigation
+        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+        manager.showsBackgroundLocationIndicator = true
+    }
+
+    var authorizationStatus: CLAuthorizationStatus { manager.authorizationStatus }
+
+    func start() {
+        wantsUpdates = true
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestAlwaysAuthorization()
+        case .authorizedAlways:
+            manager.startUpdatingLocation()
+        case .authorizedWhenInUse:
+            manager.requestAlwaysAuthorization()
+            manager.startUpdatingLocation()
+        case .restricted, .denied:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    func stop() {
+        wantsUpdates = false
+        manager.stopUpdatingLocation()
+    }
+
+    func requestAlwaysAuthorization() {
+        manager.requestAlwaysAuthorization()
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard wantsUpdates else { return }
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.startUpdatingLocation()
+        default:
+            break
+        }
+    }
+}
 
 /// 插件写入共享偏好域的一条高德导航状态。App 只读，从不写回。
 struct NaviMirrorEvent {
@@ -305,7 +414,8 @@ final class NaviMirrorBridge {
     }
 
     /// 缺失的键给默认值：插件版本差异不能把整条事件丢掉。
-    private static func parse(_ dictionary: [String: Any]) -> NaviMirrorEvent {
+    /// 暴露给 AppModel：TCP 通道（MNAV）收到的字典也复用同一解析逻辑。
+    static func parse(_ dictionary: [String: Any]) -> NaviMirrorEvent {
         func number(_ key: String) -> UInt32 {
             (dictionary[key] as? NSNumber)?.uint32Value ?? 0
         }
@@ -329,24 +439,9 @@ final class NaviMirrorBridge {
     }
 }
 
-// MARK: - 车道级实时画面接收
+// MARK: - 高德导航投屏接收
 
-/// 高德投屏的两种模式，也会写进 CFPreferences 给越狱插件读取。
-enum AmapMirrorMode: String, CaseIterable, Identifiable {
-    case live
-    case info
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .live: return "实时画面"
-        case .info: return "导航信息"
-        }
-    }
-}
-
-/// 接收越狱插件经回环 TCP 送来的车道级画面 JPEG。
+/// 接收越狱插件经回环 TCP 送来的导航投屏 JPEG。
 ///
 /// 帧格式：16 字节头 "MFR1" + frameID(u32 BE) + width(u16 BE)
 /// + height(u16 BE) + jpegLen(u32 BE)，后接 JPEG 数据。
@@ -355,10 +450,23 @@ final class NavFrameReceiver {
     static let port: UInt16 = 47_823
 
     var onFrame: ((Data, UInt16, UInt16) -> Void)?
+    /// 插件采集与回环发送采样（MSTS UTF-8 文本帧）。
+    var onSample: ((String) -> Void)?
+    /// 收到插件的结构化导航数据（MNAV 帧）。
+    var onNavEvent: (([String: Any]) -> Void)?
+    /// 收到插件的注入心跳（MHEL 帧），可确认插件已加载进高德进程。
+    var onPluginHello: (([String: Any]) -> Void)?
+    /// 本地回环监听状态（true = 已经在 127.0.0.1:47823 上监听）。排障用。
+    var onListenerState: ((Bool) -> Void)?
+    private(set) var isListening = false
+    private(set) var acceptedConnections = 0
+    /// 当前控制状态（MCTL 帧），新连接建立时立即下发。
+    private var pendingControl: Data?
 
     private let queue = DispatchQueue(label: "motogps.navframe.receiver")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var retryWork: DispatchWorkItem?
 
     func start() {
         guard listener == nil else { return }
@@ -373,39 +481,99 @@ final class NavFrameReceiver {
             listener.newConnectionHandler = { [weak self] connection in
                 self?.accept(connection)
             }
-            listener.stateUpdateHandler = { state in
-                if case let .failed(error) = state {
+            listener.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    self?.isListening = true
+                    Diag.log("navframe listener ready on 127.0.0.1:\(Self.port)")
+                    DispatchQueue.main.async { self?.onListenerState?(true) }
+                case let .failed(error):
                     NSLog("navframe listener failed: %@", "\(error)")
+                    Diag.log("navframe listener failed: \(error)")
+                    self?.isListening = false
+                    self?.listener = nil
+                    DispatchQueue.main.async { self?.onListenerState?(false) }
+                    self?.scheduleRestart()
+                case .cancelled:
+                    self?.isListening = false
+                    DispatchQueue.main.async { self?.onListenerState?(false) }
+                default:
+                    break
                 }
             }
             listener.start(queue: queue)
             self.listener = listener
         } catch {
             NSLog("navframe listener start failed: %@", "\(error)")
+            Diag.log("navframe listener start failed: \(error)")
+            DispatchQueue.main.async { [weak self] in self?.onListenerState?(false) }
+            scheduleRestart()
         }
     }
 
+    /// 端口被占用/系统临时拒绝时每 2 秒重试一次，不能只试一次就永久放弃——
+    /// 高德插件每 0.5 秒连一次，App 这边一次绑定失败就会一直显示「插件未连接」。
+    private func scheduleRestart() {
+        retryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.start() }
+        retryWork = work
+        queue.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
     func stop() {
+        retryWork?.cancel()
+        retryWork = nil
         listener?.cancel()
         listener = nil
+        isListening = false
         for connection in connections.values {
             connection.cancel()
         }
         connections.removeAll()
     }
 
+    /// 把总开关广播给所有已连接的插件。协议保留 mode=live 兼容旧插件，
+    /// App 不再向用户提供模式选择。
+    func broadcastControl(enabled: Bool, wifiHighQuality: Bool = false) {
+        let payload: [String: Any] = [
+            "enabled": enabled,
+            "mode": "live",
+            "wifiQuality": wifiHighQuality,
+            // Wi-Fi 取图窗口向下移动 64 个圆屏像素；蓝牙保持原构图。
+            "verticalOffset": wifiHighQuality ? 64 : 0,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var frame = Data([0x4D, 0x43, 0x54, 0x4C]) // "MCTL"
+        let length = UInt32(data.count).bigEndian
+        withUnsafeBytes(of: length) { frame.append(contentsOf: $0) }
+        frame.append(data)
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.pendingControl = frame
+            for connection in self.connections.values {
+                connection.send(content: frame, completion: .contentProcessed { _ in })
+            }
+        }
+    }
+
     private func accept(_ connection: NWConnection) {
         let key = ObjectIdentifier(connection)
         connections[key] = connection
+        acceptedConnections += 1
+        Diag.log("navframe accepted connection #\(acceptedConnections)")
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed, .cancelled:
+                Diag.log("navframe connection closed")
                 self?.connections.removeValue(forKey: key)
             default:
                 break
             }
         }
         connection.start(queue: queue)
+        if let control = pendingControl {
+            connection.send(content: control, completion: .contentProcessed { _ in })
+        }
         receive(on: connection, buffer: Data())
     }
 
@@ -423,6 +591,10 @@ final class NavFrameReceiver {
                 pending.append(data)
             }
             pending = self.drain(pending)
+            // 长时间失步时防止残余字节无限增长（也会拖慢 drain）。
+            if pending.count > 4 * 1024 * 1024 {
+                pending = Data()
+            }
             if isComplete {
                 connection.cancel()
                 return
@@ -431,34 +603,70 @@ final class NavFrameReceiver {
         }
     }
 
-    /// 返回尚未凑成完整帧的剩余字节。头部失步时逐字节丢弃重新找 "MFR1"。
+    /// 解析缓冲区里的完整帧，返回剩余未凑齐的字节。
+    /// 支持 MFR1（实时画面，16 字节头）、MNAV（结构化导航 JSON）、
+    /// MHEL（注入心跳 JSON）、MSTS（采集采样 UTF-8 文本）。头部失步时逐字节丢弃重找 magic。
     private func drain(_ input: Data) -> Data {
-        var buffer = input
-        while buffer.count >= 16 {
-            let header = [UInt8](buffer.prefix(16))
-            guard header[0] == 0x4D, header[1] == 0x46,
-                  header[2] == 0x52, header[3] == 0x31
-            else {
-                buffer.removeFirst()
-                continue
-            }
-            let width = UInt16(header[8]) << 8 | UInt16(header[9])
-            let height = UInt16(header[10]) << 8 | UInt16(header[11])
-            let length = Int(header[12]) << 24 | Int(header[13]) << 16
-                | Int(header[14]) << 8 | Int(header[15])
-            guard length > 0, length <= 512 * 1_024 else {
-                buffer.removeFirst()
-                continue
-            }
-            guard buffer.count >= 16 + length else { break }
-            let jpeg = buffer.subdata(in: 16 ..< (16 + length))
-            buffer.removeFirst(16 + length)
-            if let onFrame {
-                DispatchQueue.main.async {
-                    onFrame(jpeg, width, height)
+        // 用数组 + 游标取代 Data.removeFirst：后者在大缓冲区上既慢，又会触发
+        // Swift 运行时边界检查陷阱（SIGTRAP，drain 内崩溃导致 App 被重启）。
+        let bytes = [UInt8](input)
+        var cursor = 0
+        let total = bytes.count
+        while total - cursor >= 4 {
+            let b0 = bytes[cursor]
+            let b1 = bytes[cursor + 1]
+            let b2 = bytes[cursor + 2]
+            let b3 = bytes[cursor + 3]
+            let isFrame = b0 == 0x4D && b1 == 0x46 && b2 == 0x52 && b3 == 0x31 // MFR1
+            let isNav = b0 == 0x4D && b1 == 0x4E && b2 == 0x41 && b3 == 0x56 // MNAV
+            let isHello = b0 == 0x4D && b1 == 0x48 && b2 == 0x45 && b3 == 0x4C // MHEL
+            let isSample = b0 == 0x4D && b1 == 0x53 && b2 == 0x54 && b3 == 0x53 // MSTS
+
+            if isFrame {
+                guard total - cursor >= 16 else { break }
+                let width = UInt16(bytes[cursor + 8]) << 8 | UInt16(bytes[cursor + 9])
+                let height = UInt16(bytes[cursor + 10]) << 8 | UInt16(bytes[cursor + 11])
+                let length = Int(bytes[cursor + 12]) << 24 | Int(bytes[cursor + 13]) << 16
+                    | Int(bytes[cursor + 14]) << 8 | Int(bytes[cursor + 15])
+                guard length > 0, length <= 512 * 1_024 else {
+                    cursor += 1
+                    continue
                 }
+                guard total - cursor >= 16 + length else { break }
+                if let onFrame {
+                    let jpeg = Data(bytes[(cursor + 16) ..< (cursor + 16 + length)])
+                    DispatchQueue.main.async { onFrame(jpeg, width, height) }
+                }
+                cursor += 16 + length
+            } else if isNav || isHello || isSample {
+                guard total - cursor >= 8 else { break }
+                let length = Int(bytes[cursor + 4]) << 24 | Int(bytes[cursor + 5]) << 16
+                    | Int(bytes[cursor + 6]) << 8 | Int(bytes[cursor + 7])
+                guard length > 0, length <= 256 * 1_024 else {
+                    cursor += 1
+                    continue
+                }
+                guard total - cursor >= 8 + length else { break }
+                let payload = Data(bytes[(cursor + 8) ..< (cursor + 8 + length)])
+                cursor += 8 + length
+                if isSample {
+                    if let text = String(data: payload, encoding: .utf8), let cb = onSample {
+                        DispatchQueue.main.async { cb(text) }
+                    }
+                } else if let dict = (try? JSONSerialization.jsonObject(with: payload))
+                    as? [String: Any] {
+                    if isHello, let cb = onPluginHello {
+                        DispatchQueue.main.async { cb(dict) }
+                    } else if !isHello, let cb = onNavEvent {
+                        DispatchQueue.main.async { cb(dict) }
+                    }
+                }
+            } else {
+                cursor += 1
             }
         }
-        return buffer
+        if cursor == 0 { return input }
+        if cursor >= total { return Data() }
+        return Data(bytes[cursor...])
     }
 }

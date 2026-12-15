@@ -47,15 +47,15 @@ struct HomeSettingsCards: View {
                         .onTapGesture { model.setDisplayTheme(0) }
                         .accessibilityIdentifier("home-theme-ink")
                         ThemeOptionCard(
-                            title: "羊皮-冰蓝",
+                            title: "街景",
                             isSelected: model.displayTheme == 16
                         ) {
-                            ClassicFacePreview(theme: .mist, side: 76)
+                            ClassicFacePreview(theme: .street, side: 76)
                         }
                         .onTapGesture { model.setDisplayTheme(16) }
                         .accessibilityIdentifier("home-theme-mist")
                     }
-                    Text("墨黑：纯黑底 + 白色路线；羊皮：羊皮纸插画地图 + 冰蓝路线。")
+                    Text("墨黑：纯黑底 + 白色路线；街景：浅色地图 + 品红路线 + 橙色贴边进度环。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -154,23 +154,6 @@ struct HomeSettingsCards: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)
                     .padding(.top, 2)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("通知测试")
-                entryButton("发送测试消息", systemImage: "bell.badge") {
-                    model.sendTestNotification()
-                }
-                .accessibilityIdentifier("notify-test-message-button")
-                entryButton("模拟来电流程", systemImage: "phone.arrow.down.left") {
-                    model.sendTestIncomingCall()
-                }
-                .accessibilityIdentifier("notify-test-call-button")
-                Text("直接通过蓝牙发一条测试通知到圆屏；「模拟来电」会依次发送来电、通话中、通话结束。用于确认圆屏通知链路，不依赖越狱插件。")
-                    .font(.footnote)
-                    .foregroundStyle(Moto.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 6)
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -372,15 +355,15 @@ struct ThemeBackgroundOption: Equatable {
 enum ThemeBackgroundStore {
     static let side = 466
     static let photoBytes = side * side * 2
-    /// 固件主题索引：0 墨黑，1 雾白（2 为已下线的 GTA）。
+    /// 固件主题索引：0 墨黑，1 街景（2 为已下线的 GTA）。
     static let themes = [0, 1]
 
     static func title(for theme: Int) -> String {
-        theme == 1 ? "羊皮-冰蓝" : "经典-墨黑"
+        theme == 1 ? "街景" : "经典-墨黑"
     }
 
     static func defaultColor(for theme: Int) -> Int {
-        theme == 1 ? 0xF2F4F3 : 0x050607
+        theme == 1 ? 0x0E1012 : 0x050607
     }
 
     private static var root: URL? {
