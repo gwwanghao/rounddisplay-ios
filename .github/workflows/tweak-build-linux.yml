@@ -40,7 +40,7 @@ jobs:
           git clone --depth=1 https://github.com/ProcursusTeam/ldid /tmp/ldid
           make -C /tmp/ldid
           sudo make -C /tmp/ldid install
-          ldid -v
+          ldid -v || true   # ldid -v 只打印 usage 也会返回非零，别把它当失败
 
       - name: Setup theos + SDK
         run: |
@@ -50,7 +50,15 @@ jobs:
           mkdir -p "$HOME/theos/sdks"
           ls /tmp/theos-sdks | head -30
           for f in /tmp/theos-sdks/*.sdk.tar.xz; do tar -xf "$f" -C "$HOME/theos/sdks/"; done
+          for f in /tmp/theos-sdks/*.sdk.zip; do unzip -q "$f" -d "$HOME/theos/sdks/"; done
           ls "$HOME/theos/sdks" | sed -n '1,30p'
+          chmod +x "$HOME/theos/bin/update-theos" 2>/dev/null || true
+          THEOS="$HOME/theos" "$HOME/theos/bin/update-theos" || echo "update-theos 不适用，继续"
+          echo "--- toolchain 现状 ---"
+          ls -la "$HOME/theos/toolchain" 2>/dev/null || echo "no $HOME/theos/toolchain"
+          cat "$HOME/theos/tool-versions" 2>/dev/null || echo "no tool-versions"
+          clang-18 -print-targets 2>/dev/null | grep -iE "arm64|apple" | head -6
+          which ld64 ld-classic lipo 2>/dev/null || echo "no apple ld/lipo in PATH"
 
       - name: Show toolchain resolution
         run: |
