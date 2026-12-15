@@ -30,9 +30,16 @@ jobs:
       - name: Install ldid
         run: |
           set -e
+          sudo apt-get install -y libplist-dev libssl-dev pkg-config || sudo apt-get install -y libplist-2.0-dev
+          if ! pkg-config --exists libplist-2.0; then
+            pc=$(ls /usr/lib/*/pkgconfig/libplist-*.pc /usr/share/pkgconfig/libplist-*.pc 2>/dev/null | head -1 || true)
+            echo "别名到 $pc"
+            test -n "$pc" && sudo ln -sf "$pc" /usr/share/pkgconfig/libplist-2.0.pc
+          fi
+          pkg-config --modversion libplist-2.0
           git clone --depth=1 https://github.com/ProcursusTeam/ldid /tmp/ldid
-          sudo apt-get install -y libssl-dev
-          (cd /tmp/ldid && make && sudo make install)
+          make -C /tmp/ldid
+          sudo make -C /tmp/ldid install
           ldid -v
 
       - name: Setup theos + SDK
@@ -58,7 +65,7 @@ jobs:
           CXX: clang++-18
         run: |
           export THEOS="$HOME/theos"
-          make -C tweak clean package FINALPACKAGE=1 TARGET=iphone:clang:18:15.0 -j3 2>&1 | tail -80
+          make -C tweak clean package FINALPACKAGE=1 TARGET=iphone:clang:latest:15.0 2>&1 | tail -120
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
