@@ -45,7 +45,8 @@ jobs:
       - name: Setup theos + SDK
         run: |
           set -e
-          git clone --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          # 必须带子模块，否则 bin/dm.pl 是空壳，make package 直接报 "requires dm.pl"
+          git clone --depth=1 --recurse-submodules --shallow-submodules               https://github.com/theos/theos.git "$HOME/theos"
           # theos/sdks 仓库里 SDK 就是已解压的目录，直接 clone 到 $THEOS/sdks 即可，没有 tar 包
           rm -rf "$HOME/theos/sdks"
           git clone --depth=1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
@@ -59,13 +60,14 @@ jobs:
         run: |
           export THEOS="$HOME/theos"
           echo "--- theos/bin ---"; ls "$THEOS/bin" 2>/dev/null
-          echo "--- theos 根 Makefile 目标 ---"; grep -nE "^[a-zA-Z_-]+:" "$THEOS/Makefile" 2>/dev/null | head -20
-          echo "--- toolchain 目录 ---"; find "$THEOS/toolchain" -maxdepth 3 2>/dev/null | head -20
-          echo "--- Linux.mk 里怎么找工具链 ---"; grep -nE "toolchain|TOOLCHAIN|clang|ld" "$THEOS/makefiles/platform/Linux.mk" 2>/dev/null | head -30
-          echo "--- firmware 相关 tool-versions ---"; cat "$THEOS/tool-versions" 2>/dev/null || echo "no tool-versions"
-          echo "--- update-theos 可用? ---"
-          test -f "$THEOS/bin/update-theos" && grep -nE "toolchain|git clone|submodule" "$THEOS/bin/update-theos" | head -20
-          echo "--- 现有可用 apple 链接器 ---"; which ld64 ld-classic lipo gpuz 2>/dev/null || echo "none in PATH"
+          echo "--- 子模块是否就位 ---"; git -C "$THEOS" submodule status --recursive 2>/dev/null | head -10
+          echo "--- Linux.mk 全文 ---"; cat "$THEOS/makefiles/platform/Linux.mk" 2>/dev/null
+          echo "--- 整个 makefiles 里 toolchain 怎么解析 ---"
+          grep -rn "toolchain" "$THEOS/makefiles" "$THEOS/common" 2>/dev/null | head -30
+          echo "--- README 里 Linux 安装说明 ---"
+          grep -nA22 -i "^#\+.*linux" "$THEOS/README.md" 2>/dev/null | head -60
+          echo "--- sdks/tools ---"; ls -R "$THEOS/sdks/tools" 2>/dev/null | head -30
+          echo "--- toolchain 目录 ---"; find "$THEOS/toolchain" -maxdepth 4 2>/dev/null | head -25
 
       - name: Build rootless deb
         env:
