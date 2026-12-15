@@ -46,40 +46,51 @@ jobs:
         run: |
           set -e
           git clone --depth=1 https://github.com/theos/theos.git "$HOME/theos"
-          git clone --depth=1 https://github.com/theos/sdks.git /tmp/theos-sdks
-          mkdir -p "$HOME/theos/sdks"
-          ls /tmp/theos-sdks | head -30
-          for f in /tmp/theos-sdks/*.sdk.tar.xz; do tar -xf "$f" -C "$HOME/theos/sdks/"; done
-          for f in /tmp/theos-sdks/*.sdk.zip; do unzip -q "$f" -d "$HOME/theos/sdks/"; done
-          ls "$HOME/theos/sdks" | sed -n '1,30p'
-          chmod +x "$HOME/theos/bin/update-theos" 2>/dev/null || true
-          THEOS="$HOME/theos" "$HOME/theos/bin/update-theos" || echo "update-theos 不适用，继续"
-          echo "--- toolchain 现状 ---"
-          ls -la "$HOME/theos/toolchain" 2>/dev/null || echo "no $HOME/theos/toolchain"
-          cat "$HOME/theos/tool-versions" 2>/dev/null || echo "no tool-versions"
-          clang-18 -print-targets 2>/dev/null | grep -iE "arm64|apple" | head -6
-          which ld64 ld-classic lipo 2>/dev/null || echo "no apple ld/lipo in PATH"
+          # theos/sdks 仓库里 SDK 就是已解压的目录，直接 clone 到 $THEOS/sdks 即可，没有 tar 包
+          rm -rf "$HOME/theos/sdks"
+          git clone --depth=1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
+          df -h "$HOME" | tail -1
+          du -sh "$HOME/theos/sdks" || true
+          rm -rf "$HOME/theos/sdks"/AppleTV* "$HOME/theos/sdks"/Watch* "$HOME/theos/sdks"/MacOSX*
+          ls "$HOME/theos/sdks" | sed -n '1,40p'
 
-      - name: Show toolchain resolution
+      - name: Probe theos toolchain
+        if: always()
         run: |
           export THEOS="$HOME/theos"
-          clang-18 --print-targets | grep -i arm64 || true
-          ls "$HOME/theos/toolchain" 2>/dev/null || echo "no vendored toolchain yet"
+          echo "--- theos/bin ---"; ls "$THEOS/bin" 2>/dev/null
+          echo "--- theos 根 Makefile 目标 ---"; grep -nE "^[a-zA-Z_-]+:" "$THEOS/Makefile" 2>/dev/null | head -20
+          echo "--- toolchain 目录 ---"; find "$THEOS/toolchain" -maxdepth 3 2>/dev/null | head -20
+          echo "--- Linux.mk 里怎么找工具链 ---"; grep -nE "toolchain|TOOLCHAIN|clang|ld" "$THEOS/makefiles/platform/Linux.mk" 2>/dev/null | head -30
+          echo "--- firmware 相关 tool-versions ---"; cat "$THEOS/tool-versions" 2>/dev/null || echo "no tool-versions"
+          echo "--- update-theos 可用? ---"
+          test -f "$THEOS/bin/update-theos" && grep -nE "toolchain|git clone|submodule" "$THEOS/bin/update-theos" | head -20
+          echo "--- 现有可用 apple 链接器 ---"; which ld64 ld-classic lipo gpuz 2>/dev/null || echo "none in PATH"
 
       - name: Build rootless deb
         env:
-          THEOS: ${{ github.HOME }}/theos
           CC: clang-18
           CXX: clang++-18
         run: |
+          set +e
           export THEOS="$HOME/theos"
-          make -C tweak clean package FINALPACKAGE=1 TARGET=iphone:clang:latest:15.0 2>&1 | tail -120
+          make -C tweak clean
+          make -C tweak package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless \
+              TARGET=iphone:clang:latest:15.0 > /tmp/build.log 2>&1
+          rc=$?
+          echo "make rc=$rc"
+          tail -170 /tmp/build.log
+          echo "--- 关键报错 ---"
+          grep -nE "error:|fatal|No such file|not found|ld: |undefined|Theos.*SDK" /tmp/build.log | head -30
+          exit $rc
 
       - name: Upload deb
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: moto-notify-bridge-deb-linux
           path: |
-            tweak/.theos/__artifacts__/*.deb
+            tweak/.theos/obj/debug/*.deb
             tweak/packages/*.deb
-          if-no-files-found: error
+            /tmp/build.log
+          if-no-files-found: warn
