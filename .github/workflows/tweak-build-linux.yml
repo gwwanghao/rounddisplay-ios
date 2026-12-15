@@ -1,0 +1,70 @@
+name: Tweak Build (Linux)
+run-name: Tweak Build Linux ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: probe id
+        required: false
+        default: linux
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential perl curl xz-utils unzip file dpkg-dev gnupg lsb-release software-properties-common
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc >/dev/null
+          echo "deb http://apt.llvm.org/$(lsb_release -cs)/ llvm-toolchain-$(lsb_release -cs)-18 main" | sudo tee /etc/apt/sources.list.d/llvm18.list
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18
+          clang-18 --version | head -1
+
+      - name: Install ldid
+        run: |
+          set -e
+          git clone --depth=1 https://github.com/ProcursusTeam/ldid /tmp/ldid
+          sudo apt-get install -y libssl-dev
+          (cd /tmp/ldid && make && sudo make install)
+          ldid -v
+
+      - name: Setup theos + SDK
+        run: |
+          set -e
+          git clone --depth=1 https://github.com/theos/theos.git "$HOME/theos"
+          git clone --depth=1 https://github.com/theos/sdks.git /tmp/theos-sdks
+          mkdir -p "$HOME/theos/sdks"
+          ls /tmp/theos-sdks | head -30
+          for f in /tmp/theos-sdks/*.sdk.tar.xz; do tar -xf "$f" -C "$HOME/theos/sdks/"; done
+          ls "$HOME/theos/sdks" | sed -n '1,30p'
+
+      - name: Show toolchain resolution
+        run: |
+          export THEOS="$HOME/theos"
+          clang-18 --print-targets | grep -i arm64 || true
+          ls "$HOME/theos/toolchain" 2>/dev/null || echo "no vendored toolchain yet"
+
+      - name: Build rootless deb
+        env:
+          THEOS: ${{ github.HOME }}/theos
+          CC: clang-18
+          CXX: clang++-18
+        run: |
+          export THEOS="$HOME/theos"
+          make -C tweak clean package FINALPACKAGE=1 TARGET=iphone:clang:18:15.0 -j3 2>&1 | tail -80
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: moto-notify-bridge-deb-linux
+          path: |
+            tweak/.theos/__artifacts__/*.deb
+            tweak/packages/*.deb
+          if-no-files-found: error
