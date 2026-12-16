@@ -50,12 +50,12 @@ struct HomeSettingsCards: View {
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
                     // 选项卡式选择：每个主题一张实时渲染的圆屏预览图。
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         ThemeOptionCard(
                             title: "经典-墨黑",
                             isSelected: model.displayTheme == 0
                         ) {
-                            ClassicFacePreview(theme: .ink, side: 76)
+                            ClassicFacePreview(theme: .ink, side: 68)
                         }
                         .onTapGesture { model.setDisplayTheme(0) }
                         .accessibilityIdentifier("home-theme-ink")
@@ -63,7 +63,7 @@ struct HomeSettingsCards: View {
                             title: "街景",
                             isSelected: model.displayTheme == 16
                         ) {
-                            ClassicFacePreview(theme: .street, side: 76)
+                            ClassicFacePreview(theme: .street, side: 68)
                         }
                         .onTapGesture { model.setDisplayTheme(16) }
                         .accessibilityIdentifier("home-theme-mist")
@@ -71,12 +71,20 @@ struct HomeSettingsCards: View {
                             title: "3D 瓦片",
                             isSelected: model.displayTheme == 17
                         ) {
-                            Tile3DFacePreview(side: 76)
+                            Tile3DFacePreview(side: 68)
                         }
                         .onTapGesture { model.setDisplayTheme(17) }
                         .accessibilityIdentifier("home-theme-tile3d")
+                        ThemeOptionCard(
+                            title: "3D 视角",
+                            isSelected: model.displayTheme == 18
+                        ) {
+                            Tile3DFacePreview(side: 68, cardHUD: true)
+                        }
+                        .onTapGesture { model.setDisplayTheme(18) }
+                        .accessibilityIdentifier("home-theme-tile3d-card")
                     }
-                    Text("墨黑：纯黑底 + 白色路线；街景：浅色地图 + 品红路线 + 橙色贴边进度环；3D 瓦片：真实路网按 42° 俯角透视，建筑带侧墙。")
+                    Text("墨黑：纯黑底 + 白色路线；街景：浅色地图 + 品红路线 + 橙色贴边进度环；3D 瓦片：真实路网按 42° 俯角透视，建筑带侧墙；3D 视角：同一套透视底图，导航信息收成顶部卡片 + 底部车速胶囊。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -302,6 +310,9 @@ struct ThemeOptionCard<Preview: View>: View {
 /// 42° 俯角、建筑带侧墙），只是静态示意，不接导航数据。
 struct Tile3DFacePreview: View {
     var side: CGFloat = 76
+    /// 3D 视角（卡片 HUD，nav_style 18）沿用同一套透视底图，只在预览里叠出
+    /// 顶部信息卡与底部车速胶囊，好让它和 3D 瓦片在选卡上区分得开。
+    var cardHUD: Bool = false
 
     private static let skyColor = Color(red: 0x0B / 255.0, green: 0x11 / 255.0, blue: 0x18 / 255.0)
     private static let groundColor = Color(red: 0x1A / 255.0, green: 0x22 / 255.0, blue: 0x2B / 255.0)
@@ -353,6 +364,23 @@ struct Tile3DFacePreview: View {
         }
         .frame(width: side, height: side)
         .clipShape(Circle())
+        .overlay {
+            if cardHUD {
+                VStack {
+                    RoundedRectangle(cornerRadius: side * 0.10, style: .continuous)
+                        .fill(Color(red: 0x06 / 255.0, green: 0x09 / 255.0, blue: 0x0D / 255.0)
+                            .opacity(0.82))
+                        .frame(width: side * 0.70, height: side * 0.18)
+                        .padding(.top, side * 0.12)
+                    Spacer(minLength: 0)
+                    RoundedRectangle(cornerRadius: side * 0.12, style: .continuous)
+                        .fill(Color(red: 0x06 / 255.0, green: 0x09 / 255.0, blue: 0x0D / 255.0)
+                            .opacity(0.82))
+                        .frame(width: side * 0.46, height: side * 0.20)
+                        .padding(.bottom, side * 0.12)
+                }
+            }
+        }
     }
 }
 

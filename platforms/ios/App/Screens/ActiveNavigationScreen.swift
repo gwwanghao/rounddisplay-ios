@@ -183,6 +183,7 @@ struct ActiveNavigationScreen: View {
                 Text("经典-墨黑").tag(0)
                 Text("街景").tag(16)
                 Text("3D 瓦片").tag(17)
+                Text("3D 视角").tag(18)
                 if model.displaySupportsGtaTheme {
                     Text("GTA 黑紫").tag(20)
                 }
