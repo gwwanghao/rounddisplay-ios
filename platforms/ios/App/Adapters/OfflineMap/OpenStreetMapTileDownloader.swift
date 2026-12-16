@@ -1,6 +1,15 @@
 import Foundation
 import MotoNavigationCore
 
+/// z14 building tile. Kept separate from `MapTileID` because the road cache is
+/// addressed at z15 while the provider only publishes buildings up to z14.
+struct BuildingTileID: Codable, Hashable, Sendable {
+    let x: Int
+    let y: Int
+
+    var filename: String { "14-\(x)-\(y).json" }
+}
+
 /// Downloads road geometry from the free OpenFreeMap/OpenMapTiles vector tile
 /// service (OpenStreetMap data, no key required) and converts each z15 tile
 /// into the app's offline `MapTileDocument` format.
@@ -63,6 +72,145 @@ enum OpenStreetMapTileDownloader {
             }
         }
         throw lastError
+    }
+
+    // MARK: - Real building footprints
+
+    /// OpenFreeMap publishes its `building` layer up to z14 (see the tileset
+    /// `vector_layers` maxzoom). Route tiles stay at z15, so building lookups
+    /// keep their own zoom and never share the road cache.
+    static let buildingZoom = 14
+
+    /// z14 tiles covering the requested circle, converted from GCJ-02 so the
+    /// footprints line up with the ride position used for the scene origin.
+    static func buildingTileIDs(
+        latitudeDeg: Double,
+        longitudeDeg: Double,
+        radiusM: Double
+    ) -> [BuildingTileID] {
+        guard latitudeDeg.isFinite, longitudeDeg.isFinite,
+              radiusM.isFinite, radiusM > 0,
+              abs(latitudeDeg) <= 85, abs(longitudeDeg) <= 180
+        else { return [] }
+        let point = ChinaCoordinateTransform.gcj02ToWGS84(
+            GCJ02Point(longitudeDeg: longitudeDeg, latitudeDeg: latitudeDeg)
+        )
+        let count = 1 << buildingZoom
+        let latitudeDelta = radiusM / 111_195
+        let longitudeDelta = latitudeDelta / max(0.01, cos(point.latitudeDeg * .pi / 180))
+        func column(_ longitude: Double) -> Int {
+            let value = (longitude + 180) / 360 * Double(count)
+            return min(count - 1, max(0, Int(value.rounded(.down))))
+        }
+        func row(_ latitude: Double) -> Int {
+            let clipped = min(85.05112878, max(-85.05112878, latitude))
+            let value = (1 - asinh(tan(clipped * .pi / 180)) / .pi) / 2 * Double(count)
+            return min(count - 1, max(0, Int(value.rounded(.down))))
+        }
+        let top = row(point.latitudeDeg + latitudeDelta)
+        let bottom = row(point.latitudeDeg - latitudeDelta)
+        let left = column(point.longitudeDeg - longitudeDelta)
+        let right = column(point.longitudeDeg + longitudeDelta)
+        guard top <= bottom, left <= right,
+              (bottom - top + 1) * (right - left + 1) <= 9 else { return [] }
+        return (top ... bottom).flatMap { y in
+            (left ... right).map { BuildingTileID(x: $0, y: y) }
+        }
+    }
+
+    /// Downloads one z14 tile and keeps only the OSM `building` layer.
+    static func buildings(for tile: BuildingTileID, template: String) async throws -> [OfflineMapBuilding] {
+        let urlString = template
+            .replacingOccurrences(of: "{z}", with: "\(buildingZoom)")
+            .replacingOccurrences(of: "{x}", with: "\(tile.x)")
+            .replacingOccurrences(of: "{y}", with: "\(tile.y)")
+        guard let url = URL(string: urlString) else { throw OSMVectorTileError.invalidTile }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.mapbox-vector-tile", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw OSMVectorTileError.unavailable }
+        if http.statusCode == 404 { return [] }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            throw OSMVectorTileError.httpStatus(http.statusCode)
+        }
+        guard !data.isEmpty else { return [] }
+        return try makeBuildings(from: [UInt8](data), tile: tile)
+    }
+
+    private static func makeBuildings(
+        from data: [UInt8],
+        tile: BuildingTileID
+    ) throws -> [OfflineMapBuilding] {
+        guard let layer = try MVTParser.parse(data).first(where: { $0.name == "building" }) else {
+            return []
+        }
+        // One tile unit at z14 is roughly 0.5 m, so 25 m² is about 100 units².
+        // Sheds and garages below that never become visible on a 466px screen.
+        let latitude = tileLatitude(tile)
+        let metresPerUnit = 40_075_016.686 * cos(latitude * .pi / 180)
+            / Double(256 << buildingZoom)
+        let minimumAreaUnits = 25.0 / max(0.01, metresPerUnit * metresPerUnit)
+        var candidates: [(area: Double, points: [OfflineMapPointE6])] = []
+        for feature in layer.features where feature.type == 3 {
+            for ring in MVTParser.decodeRings(feature.geometry) {
+                let area = abs(MVTParser.signedArea(ring))
+                guard area >= minimumAreaUnits else { continue }
+                var points: [OfflineMapPointE6] = []
+                points.reserveCapacity(ring.count)
+                for coordinate in ring {
+                    let gcj = wgs84(zoom: buildingZoom, tileX: tile.x, tileY: tile.y,
+                                    x: coordinate.x, y: coordinate.y, extent: layer.extent)
+                    let point = OfflineMapPointE6(
+                        latitudeE6: Int32((gcj.latitudeDeg * 1_000_000).rounded()),
+                        longitudeE6: Int32((gcj.longitudeDeg * 1_000_000).rounded())
+                    )
+                    if points.last != point { points.append(point) }
+                }
+                guard points.count >= 3, points.first != points.last else { continue }
+                candidates.append((area: area, points: points))
+            }
+        }
+        // Larger footprints first: they survive the point budget and match the
+        // phone-side ranking that prefers visually dominant buildings.
+        candidates.sort { $0.area > $1.area }
+        var result: [OfflineMapBuilding] = []
+        var pointBudget = 60_000
+        for candidate in candidates {
+            guard result.count < 3_000, pointBudget >= 4 else { break }
+            let points = simplified(candidate.points, budget: min(64, pointBudget))
+            guard points.count >= 3 else { continue }
+            pointBudget -= points.count
+            result.append(OfflineMapBuilding(
+                osmWayID: nil, name: nil, buildingClass: "generic", points: points))
+        }
+        return result
+    }
+
+    /// Uniform decimation keeps the outline recognisable while bounding the
+    /// bytes that are cached and later trimmed by the BLE scene window.
+    private static func simplified(
+        _ points: [OfflineMapPointE6],
+        budget: Int
+    ) -> [OfflineMapPointE6] {
+        guard budget >= 3, points.count > budget else { return points }
+        let step = Double(points.count) / Double(budget)
+        var result: [OfflineMapPointE6] = []
+        result.reserveCapacity(budget)
+        var position = 0.0
+        while result.count < budget {
+            result.append(points[min(points.count - 1, Int(position))])
+            position += step
+        }
+        return result
+    }
+
+    private static func tileLatitude(_ tile: BuildingTileID) -> Double {
+        let count = Double(1 << buildingZoom)
+        let north = atan(sinh(.pi * (1 - 2 * Double(tile.y) / count))) * 180 / .pi
+        let south = atan(sinh(.pi * (1 - 2 * Double(tile.y + 1) / count))) * 180 / .pi
+        return (north + south) / 2
     }
 
     private static func makeDocument(from data: [UInt8], tile: MapTileID) throws -> MapTileDocument {
@@ -149,10 +297,16 @@ enum OpenStreetMapTileDownloader {
     }
 
     private static func wgs84(for tile: MapTileID, x: Double, y: Double, extent: Int) -> GCJ02Point {
-        let count = pow(2.0, Double(tile.z))
+        wgs84(zoom: tile.z, tileX: tile.x, tileY: tile.y, x: x, y: y, extent: extent)
+    }
+
+    private static func wgs84(
+        zoom: Int, tileX: Int, tileY: Int, x: Double, y: Double, extent: Int
+    ) -> GCJ02Point {
+        let count = pow(2.0, Double(zoom))
         let scale = Double(max(1, extent))
-        let longitude = (Double(tile.x) + x / scale) / count * 360 - 180
-        let latitude = atan(sinh(.pi * (1 - 2 * (Double(tile.y) + y / scale) / count)))
+        let longitude = (Double(tileX) + x / scale) / count * 360 - 180
+        let latitude = atan(sinh(.pi * (1 - 2 * (Double(tileY) + y / scale) / count)))
             * 180 / .pi
         return ChinaCoordinateTransform.wgs84ToGCJ02(
             WGS84Point(longitudeDeg: longitude, latitudeDeg: latitude)
@@ -347,6 +501,63 @@ private enum MVTParser {
         }
         if current.count >= 2 { lines.append(current) }
         return lines
+    }
+
+    /// Polygon rings: MoveTo starts a ring, LineTo extends it and ClosePath
+    /// ends it. Rings are left open; the BLE map scene requires the first
+    /// vertex to appear exactly once.
+    static func decodeRings(_ geometry: [UInt32]) -> [[TileCoordinate]] {
+        var rings: [[TileCoordinate]] = []
+        var current: [TileCoordinate] = []
+        var x = 0
+        var y = 0
+        var index = 0
+        while index < geometry.count {
+            let command = Int(geometry[index])
+            index += 1
+            let id = command & 0x7
+            let count = command >> 3
+            switch id {
+            case 1:
+                if current.count >= 3 { rings.append(current) }
+                current = []
+                for _ in 0 ..< count where index + 1 < geometry.count {
+                    x += zigzag(geometry[index])
+                    y += zigzag(geometry[index + 1])
+                    index += 2
+                    current.append(TileCoordinate(x: Double(x), y: Double(y)))
+                }
+            case 2:
+                for _ in 0 ..< count where index + 1 < geometry.count {
+                    x += zigzag(geometry[index])
+                    y += zigzag(geometry[index + 1])
+                    index += 2
+                    current.append(TileCoordinate(x: Double(x), y: Double(y)))
+                }
+            case 7:
+                if current.count >= 3 {
+                    rings.append(current)
+                    current = []
+                }
+            default:
+                return rings
+            }
+        }
+        if current.count >= 3 { rings.append(current) }
+        return rings
+    }
+
+    /// Shoelace area in tile units. Exterior rings are clockwise in the
+    /// y-down tile space, which yields a positive value; holes are negative.
+    static func signedArea(_ ring: [TileCoordinate]) -> Double {
+        guard ring.count >= 3 else { return 0 }
+        var twice = 0.0
+        for index in ring.indices {
+            let a = ring[index]
+            let b = ring[(index + 1) % ring.count]
+            twice += a.x * b.y - b.x * a.y
+        }
+        return twice / 2
     }
 
     private static func zigzag(_ value: UInt32) -> Int {

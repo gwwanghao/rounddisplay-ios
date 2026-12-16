@@ -1268,7 +1268,7 @@ final class AppModel: ObservableObject {
 
     private static func normalizedTheme(_ raw: Int) -> Int {
         switch raw {
-        case 16: return 16
+        case 16, 17, 20: return raw
         default: return 0
         }
     }
@@ -1276,6 +1276,7 @@ final class AppModel: ObservableObject {
     var displayThemeName: String {
         switch displayTheme {
         case 16: return "街景"
+        case 17: return "3D 瓦片"
         case 20: return "GTA 黑紫"
         default: return "墨黑"
         }

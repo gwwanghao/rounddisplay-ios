@@ -470,6 +470,20 @@ final class SurroundingMapStore: ObservableObject {
     var currentScene: OfflineMapSceneWindow? { ridingWindow }
 
     private let cache: MapTileCache
+    /// The bundled pack carries roads only (`building_count = 0`), so real
+    /// building footprints come from the OSM `building` layer around the rider.
+    private let buildingStore: OSMBuildingStore
+    private var buildingOverlay: [OfflineMapBuilding] = []
+    private struct SceneRequest {
+        let documents: [MapTileID: MapTileDocument]
+        let origin: OfflineMapPointE6
+        let radius: UInt16
+        let anchors: [OfflineMapPointE6]
+        let includeFallback: Bool
+        let generation: UInt64
+    }
+    /// Last emitted request, replayed when building footprints arrive later.
+    private var lastSceneRequest: SceneRequest?
     /// Online tiles come from a self-hosted map gateway. Without one the app
     /// stays on the bundled offline map; search and routing are unaffected.
     let isOnlineConfigured: Bool
@@ -504,6 +518,8 @@ final class SurroundingMapStore: ObservableObject {
             root: storage,
             loader: loader ?? (online ? Self.httpLoader(baseURL: baseURL) : Self.offlineOnlyLoader)
         )
+        buildingStore = OSMBuildingStore(
+            root: storage.appendingPathComponent("Buildings", isDirectory: true))
         statusText = online ? "在线地图优先，离线地图备用" : "离线地图模式 · 使用内置陕西全省底图"
         fallback = nil
         Task { [weak self] in
@@ -690,6 +706,7 @@ final class SurroundingMapStore: ObservableObject {
             guard !Task.isCancelled, self.generation == current else { return }
             _ = await self.emit(documents: documents, origin: origin, radius: extent, anchors: anchors,
                                 includeFallback: documents.count != tiles.count, generation: current)
+            self.refreshBuildings(around: origin, generation: current)
             guard !Task.isCancelled, self.generation == current else { return }
             self.statusText = documents.count == tiles.count
                 ? "正在更新 · 已缓存周边地图" : "正在加载在线周边地图"
@@ -743,6 +760,8 @@ final class SurroundingMapStore: ObservableObject {
         lastBrowse = nil
         lastLoadAt = .distantPast
         ridingWindow = nil
+        buildingOverlay = []
+        lastSceneRequest = nil
         rider = nil
         routeAhead = nil
         browseFocus = nil
@@ -986,10 +1005,14 @@ final class SurroundingMapStore: ObservableObject {
                       radius: UInt16, anchors: [OfflineMapPointE6], includeFallback: Bool,
                       generation request: UInt64) async -> Bool {
         guard request == generation, !Task.isCancelled else { return false }
+        lastSceneRequest = SceneRequest(documents: documents, origin: origin, radius: radius,
+                                        anchors: anchors, includeFallback: includeFallback,
+                                        generation: request)
         revision &+= 1
         if revision == 0 { revision = 1 }
         let currentRevision = revision
         let index = includeFallback ? fallback : nil
+        let overlay = buildingOverlay
         // Keep the latest known rider streets available while fetching a new
         // browse tile, even if the tile cache was evicted or is still empty.
         let retained = (browseFocus != nil || includeFallback) && Self.nearby(ridingWindow?.origin, origin, within: 200)
@@ -1003,7 +1026,8 @@ final class SurroundingMapStore: ObservableObject {
             let roads = (sorted.flatMap(\.roads) + (backup?.roads ?? []) + (retained?.roads ?? [])).filter { road in
                 roadKeys.insert(RoadKey(id: road.osmWayID, kind: road.roadClass, points: road.points)).inserted
             }
-            let buildings = (sorted.flatMap(\.buildings) + (backup?.buildings ?? []) + (retained?.buildings ?? [])).filter { building in
+            let buildings = (sorted.flatMap(\.buildings) + (backup?.buildings ?? []) +
+                             (retained?.buildings ?? []) + overlay).filter { building in
                 buildingKeys.insert(RoadKey(id: building.osmWayID, kind: building.buildingClass,
                                             points: building.points)).inserted
             }
@@ -1021,6 +1045,25 @@ final class SurroundingMapStore: ObservableObject {
         if browseFocus == nil && (hasGeometry || !includeFallback) { ridingWindow = window }
         onScene?(window)
         return hasGeometry
+    }
+
+    /// Building footprints arrive after the first (cached) scene, so replay the
+    /// last request once the overlay changes instead of waiting for the rider
+    /// to move another 200 m.
+    private func refreshBuildings(around origin: OfflineMapPointE6, generation request: UInt64) {
+        Task { [weak self] in
+            guard let self else { return }
+            let overlay = await self.buildingStore.buildings(
+                around: origin, radiusM: Double(Self.ridingRadiusM))
+            guard self.generation == request else { return }
+            guard overlay != self.buildingOverlay else { return }
+            self.buildingOverlay = overlay
+            guard let last = self.lastSceneRequest else { return }
+            _ = await self.emit(documents: last.documents, origin: last.origin,
+                                radius: last.radius, anchors: last.anchors,
+                                includeFallback: last.includeFallback,
+                                generation: last.generation)
+        }
     }
 
     private static func distance(_ first: OfflineMapPointE6, _ second: OfflineMapPointE6) -> Double {

@@ -67,8 +67,16 @@ struct HomeSettingsCards: View {
                         }
                         .onTapGesture { model.setDisplayTheme(16) }
                         .accessibilityIdentifier("home-theme-mist")
+                        ThemeOptionCard(
+                            title: "3D 瓦片",
+                            isSelected: model.displayTheme == 17
+                        ) {
+                            Tile3DFacePreview(side: 76)
+                        }
+                        .onTapGesture { model.setDisplayTheme(17) }
+                        .accessibilityIdentifier("home-theme-tile3d")
                     }
-                    Text("墨黑：纯黑底 + 白色路线；街景：浅色地图 + 品红路线 + 橙色贴边进度环。")
+                    Text("墨黑：纯黑底 + 白色路线；街景：浅色地图 + 品红路线 + 橙色贴边进度环；3D 瓦片：真实路网按 42° 俯角透视，建筑带侧墙。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -290,9 +298,66 @@ struct ThemeOptionCard<Preview: View>: View {
     }
 }
 
+/// 3D 瓦片主题缩略图：与固件 MOTO_NAV_STYLE_TILE_3D 同一套观感（0015 深蓝、
+/// 42° 俯角、建筑带侧墙），只是静态示意，不接导航数据。
+struct Tile3DFacePreview: View {
+    var side: CGFloat = 76
+
+    private static let skyColor = Color(red: 0x0B / 255.0, green: 0x11 / 255.0, blue: 0x18 / 255.0)
+    private static let groundColor = Color(red: 0x1A / 255.0, green: 0x22 / 255.0, blue: 0x2B / 255.0)
+    private static let roadColor = Color(red: 0x33 / 255.0, green: 0x3F / 255.0, blue: 0x4C / 255.0)
+    private static let routeColor = Color(red: 0x2F / 255.0, green: 0x7B / 255.0, blue: 0xEF / 255.0)
+    private static let roofColor = Color(red: 0x24 / 255.0, green: 0x2E / 255.0, blue: 0x39 / 255.0)
+    private static let wallColor = Color(red: 0x14 / 255.0, green: 0x1C / 255.0, blue: 0x24 / 255.0)
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            let horizon = h * 0.26
+            context.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)),
+                         with: .color(Self.skyColor))
+            context.fill(Path(CGRect(x: 0, y: horizon, width: w, height: h - horizon)),
+                         with: .color(Self.groundColor))
+            // 主干道：底边最宽，向地平线收窄。
+            var road = Path()
+            road.move(to: CGPoint(x: w * 0.14, y: h))
+            road.addLine(to: CGPoint(x: w * 0.43, y: horizon * 1.45))
+            road.addLine(to: CGPoint(x: w * 0.46, y: horizon * 1.45))
+            road.addLine(to: CGPoint(x: w * 0.64, y: h))
+            road.closeSubpath()
+            context.fill(road, with: .color(Self.roadColor))
+            // 导航蓝路线压在主干道上。
+            var route = Path()
+            route.move(to: CGPoint(x: w * 0.52, y: h))
+            route.addCurve(to: CGPoint(x: w * 0.445, y: horizon * 1.55),
+                           control1: CGPoint(x: w * 0.50, y: h * 0.62),
+                           control2: CGPoint(x: w * 0.43, y: h * 0.42))
+            context.stroke(route, with: .color(Self.routeColor),
+                           style: StrokeStyle(lineWidth: side * 0.055, lineCap: .round))
+            // 两栋楼：先铺右侧墙，再铺抬升后的顶面。
+            for (x, top, width) in [(0.20, 0.50, 0.14), (0.66, 0.58, 0.16)] {
+                let body = CGRect(x: w * x, y: h * top, width: w * width, height: h * (0.90 - top))
+                let rise = body.height * 0.42
+                var wall = Path()
+                wall.move(to: CGPoint(x: body.maxX, y: body.maxY))
+                wall.addLine(to: CGPoint(x: body.maxX + body.width * 0.30, y: body.maxY - rise * 0.40))
+                wall.addLine(to: CGPoint(x: body.maxX + body.width * 0.30, y: body.minY - rise))
+                wall.addLine(to: CGPoint(x: body.maxX, y: body.minY))
+                wall.closeSubpath()
+                context.fill(wall, with: .color(Self.wallColor))
+                let roof = CGRect(x: body.minX, y: body.minY - rise,
+                                  width: body.width, height: body.height)
+                context.fill(Path(roof), with: .color(Self.roofColor))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(Circle())
+    }
+}
+
 /// 导航方式选择：图标 + 名称，选中态填充描边，与主题选择卡同一套观感。
-struct TravelModeChip: View {
-    let mode: NavigationTravelMode
+struct TravelModeChip: View {    let mode: NavigationTravelMode
     let isSelected: Bool
     let action: () -> Void
 

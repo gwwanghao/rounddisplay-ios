@@ -670,8 +670,9 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100)
     return Error::OutOfRange;
-  // 0 = 经典墨黑，16 = 街景。
-  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U)
+  // 0 = 经典墨黑，16 = 街景，17 = 3D 透视瓦片，18 = 3D 视角（卡片 HUD）。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U &&
+      value.nav_style != 17U && value.nav_style != 18U)
     return Error::InvalidEnum;
   // 0 品牌 / 1 Citroen 字标 / 2 雪铁龙车标 / 3 自定义 / 4 C5X 车模 / 5 宝相花动画。
   if (value.has_boot_logo && value.boot_logo > 5U) return Error::InvalidEnum;
