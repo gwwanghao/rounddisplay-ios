@@ -8,27 +8,40 @@ struct HomeSettingsCards: View {
     @ObservedObject var model: AppModel
     let present: (MotoSheet) -> Void
 
-    // Stored now so the settings survive updates; the firmware side is wired
-    // up in a later release.
-    @AppStorage("rounddisplay.MusicPlayersEnabled") private var musicPlayersEnabled = true
-    @AppStorage("rounddisplay.WeChatNotificationsEnabled") private var weChatNotificationsEnabled = true
-    @AppStorage("rounddisplay.SMSNotificationsEnabled") private var smsNotificationsEnabled = true
-    @AppStorage("rounddisplay.CallNotificationsEnabled") private var callNotificationsEnabled = true
-
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
                 MotoSectionHeader("圆屏")
                 NavigationLink {
-                    DisplayPagesView(model: model)
+                    HomePagesSettingsView(model: model)
                 } label: {
-                    entryRow("首页展示项", systemImage: "square.stack", value: pagesSummary)
+                    entryRow("首页设置", systemImage: "square.stack", value: pagesSummary)
                 }
                 .accessibilityIdentifier("display-page-settings")
                 NavigationLink {
-                    DisplayPagesView(model: model)
+                    SpeedSettingsView(model: model)
                 } label: {
-                    entryRow("圆屏亮度", systemImage: "sun.max", value: "\(model.displayBrightness)%")
+                    entryRow("车速设置", systemImage: "speedometer",
+                             value: "\(model.speedShowThreshold) km/h")
+                }
+                .accessibilityIdentifier("speed-settings")
+                NavigationLink {
+                    BootLogoView(model: model)
+                } label: {
+                    entryRow("开机画面", systemImage: "power")
+                }
+                .accessibilityIdentifier("boot-logo-settings")
+                NavigationLink {
+                    ChannelSettingsView(model: model)
+                } label: {
+                    entryRow("通道设置", systemImage: "arrow.triangle.2.circlepath",
+                             value: model.wifiMirrorEnabled ? "Wi-Fi" : "蓝牙")
+                }
+                .accessibilityIdentifier("transport-channel-settings")
+                NavigationLink {
+                    BrightnessSettingsView(model: model)
+                } label: {
+                    entryRow("亮度调节", systemImage: "sun.max", value: "\(model.displayBrightness)%")
                 }
                 .accessibilityIdentifier("display-brightness-settings")
                 VStack(alignment: .leading, spacing: 10) {
@@ -62,14 +75,14 @@ struct HomeSettingsCards: View {
                         .padding(.horizontal, 6)
                     Divider()
                     NavigationLink {
-                        ThemeBackgroundSettingsView(model: model)
+                        ThemeSettingsView(model: model)
                     } label: {
                         HStack(spacing: 14) {
-                            MotoRowIcon(systemImage: "photo.on.rectangle.angled")
+                            MotoRowIcon(systemImage: "paintpalette")
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("主题背景")
+                                Text("主题设置")
                                     .foregroundStyle(Moto.ink)
-                                Text("每个主题单独设置纯色或照片")
+                                Text("每个主题单独设置背景与配色")
                                     .font(.caption)
                                     .foregroundStyle(Moto.inkSecondary)
                             }
@@ -131,29 +144,13 @@ struct HomeSettingsCards: View {
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("提醒与音乐")
-                VStack(spacing: 16) {
-                    Toggle(isOn: $musicPlayersEnabled) {
-                        settingsLabel("识别手机上的播放器", systemImage: "music.note.list")
-                    }
-                    Toggle(isOn: $weChatNotificationsEnabled) {
-                        settingsLabel("微信消息提醒", systemImage: "message")
-                    }
-                    Toggle(isOn: $smsNotificationsEnabled) {
-                        settingsLabel("短信提醒", systemImage: "text.bubble")
-                    }
-                    Toggle(isOn: $callNotificationsEnabled) {
-                        settingsLabel("来电提醒", systemImage: "phone")
-                    }
+                MotoSectionHeader("联动")
+                NavigationLink {
+                    LinkageSettingsView(model: model)
+                } label: {
+                    entryRow("联动设置", systemImage: "link")
                 }
-                .padding(16)
-                .motoCard()
-                Text("开关会保存在手机上。第三方播放器（汽水、网易云等）识别与微信 / 短信 / 电话提醒需要配套固件和系统通知权限，将在后续版本启用。")
-                    .font(.footnote)
-                    .foregroundStyle(Moto.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 6)
-                    .padding(.top, 2)
+                .accessibilityIdentifier("linkage-settings")
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -328,6 +325,133 @@ struct TravelModeChip: View {
     }
 }
 
+// MARK: - 主题设置：背景 + 调色盘
+
+/// 单个主题的配色覆盖。颜色 0 表示跟随固件主题默认值；followTheme 打开时
+/// 一次性把全部颜色清零，等效「一键恢复默认」。
+struct ThemeStyleValues: Equatable {
+    var followTheme = true
+    var progressArc = 0
+    var roadName = 0
+    var route = 0
+    var roadNet = 0
+    var maneuver = 0
+    var remainDistance = 0
+    var positionMarker = 0
+    var positionBorder = 0
+    var positionBorderPx = 0
+    var speed = 0
+    var speedBorder = 0
+    var speedBorderPx = 0
+    var speedBorderEnabled = false
+
+    /// 全部清零：固件按主题默认色渲染。
+    var cleared: ThemeStyleValues {
+        var value = self
+        value.followTheme = true
+        value.progressArc = 0
+        value.roadName = 0
+        value.route = 0
+        value.roadNet = 0
+        value.maneuver = 0
+        value.remainDistance = 0
+        value.positionMarker = 0
+        value.positionBorder = 0
+        value.positionBorderPx = 0
+        value.speed = 0
+        value.speedBorder = 0
+        value.speedBorderPx = 0
+        value.speedBorderEnabled = false
+        return value
+    }
+}
+
+enum ThemeStyleStore {
+    static let themes = ThemeBackgroundStore.themes
+
+    /// 关闭「跟随主题配色」时的初始值＝固件当前主题的实际色，避免一打开
+    /// 调色盘画面就整体变色。
+    static func defaultValues(for theme: Int) -> ThemeStyleValues {
+        var value = ThemeStyleValues()
+        value.followTheme = false
+        if theme == 1 {
+            value.progressArc = 0xC8_5D10
+            value.roadName = 0x000000
+            value.route = 0xC8_5D10
+            value.roadNet = 0x46_3A63
+            value.maneuver = 0xC8_5D10
+            value.remainDistance = 0xC8_5D10
+            value.positionMarker = 0xFFFFFF
+            value.positionBorder = 0x24_1E38
+            value.speed = 0x1E_93B4
+            value.speedBorder = 0x24_1E38
+        } else {
+            value.progressArc = 0xF5_F7FA
+            value.roadName = 0xF5_F7FA
+            value.route = 0xF5_F7FA
+            value.roadNet = 0x27_2B31
+            value.maneuver = 0xFFFFFF
+            value.remainDistance = 0xF5_F7FA
+            value.positionMarker = 0xFFFFFF
+            value.positionBorder = 0xFFFFFF
+            value.speed = 0xF2_F5F8
+            value.speedBorder = 0xFFFFFF
+        }
+        return value
+    }
+
+    private static func key(_ theme: Int) -> String { "rounddisplay.ThemeStyle\(theme)" }
+
+    static func loadOptions() -> [Int: ThemeStyleValues] {
+        var result: [Int: ThemeStyleValues] = [:]
+        for theme in themes {
+            result[theme] = load(theme: theme) ?? ThemeStyleValues()
+        }
+        return result
+    }
+
+    static func load(theme: Int) -> ThemeStyleValues? {
+        guard let raw = UserDefaults.standard.dictionary(forKey: key(theme)) else {
+            return nil
+        }
+        var value = ThemeStyleValues()
+        value.followTheme = raw["follow"] as? Bool ?? true
+        value.progressArc = raw["arc"] as? Int ?? 0
+        value.roadName = raw["roadName"] as? Int ?? 0
+        value.route = raw["route"] as? Int ?? 0
+        value.roadNet = raw["roadNet"] as? Int ?? 0
+        value.maneuver = raw["maneuver"] as? Int ?? 0
+        value.remainDistance = raw["remain"] as? Int ?? 0
+        value.positionMarker = raw["marker"] as? Int ?? 0
+        value.positionBorder = raw["markerBorder"] as? Int ?? 0
+        value.positionBorderPx = raw["markerBorderPx"] as? Int ?? 0
+        value.speed = raw["speed"] as? Int ?? 0
+        value.speedBorder = raw["speedBorder"] as? Int ?? 0
+        value.speedBorderPx = raw["speedBorderPx"] as? Int ?? 0
+        value.speedBorderEnabled = raw["speedBorderOn"] as? Bool ?? false
+        return value
+    }
+
+    static func save(_ value: ThemeStyleValues, theme: Int) {
+        UserDefaults.standard.set([
+            "follow": value.followTheme,
+            "arc": value.progressArc,
+            "roadName": value.roadName,
+            "route": value.route,
+            "roadNet": value.roadNet,
+            "maneuver": value.maneuver,
+            "remain": value.remainDistance,
+            "marker": value.positionMarker,
+            "markerBorder": value.positionBorder,
+            "markerBorderPx": value.positionBorderPx,
+            "speed": value.speed,
+            "speedBorder": value.speedBorder,
+            "speedBorderPx": value.speedBorderPx,
+            "speedBorderOn": value.speedBorderEnabled,
+        ], forKey: key(theme))
+    }
+}
+
 // MARK: - 圆屏主题背景
 
 /// 每个圆屏主题独立选择：默认 / 纯色 / 照片（二选一）。
@@ -478,8 +602,9 @@ enum ThemeBackgroundStore {
     }
 }
 
-/// 主题背景设置：每个主题三选一（默认 / 纯色调色盘 / 照片）。
-struct ThemeBackgroundSettingsView: View {
+/// 主题设置：每个主题单独设置背景（默认 / 纯色 / 照片）与调色盘参数，
+/// 并支持一键恢复默认。保存后立即经蓝牙下发到固件（固件落 NVS，重启仍在）。
+struct ThemeSettingsView: View {
     @ObservedObject var model: AppModel
     @State private var isPhotoPickerPresented = false
     @State private var pendingTheme = 0
@@ -494,17 +619,20 @@ struct ThemeBackgroundSettingsView: View {
             } header: {
                 Text("按主题设置")
             } footer: {
-                Text("二选一：纯色调色盘或一张照片。设置后下发到该主题的导航背景、演示导航背景、等待连接背景和车速背景；照片会等比裁成 466 × 466。")
+                Text("背景三选一：默认、纯色调色盘或一张照片（等比裁成 466 × 466）。配色影响该主题的导航页：进度弧、路名、路径、路网、转向箭头、剩余米数、当前位置标记和当前车速。")
             }
 
             Section {
                 Button {
                     model.syncThemeBackgrounds(force: true)
+                    model.syncThemeStyles(force: true)
                 } label: {
                     HStack {
                         Text("同步到圆屏")
                         Spacer()
-                        if model.isSyncingThemeBackground { ProgressView() }
+                        if model.isSyncingThemeBackground || model.isSyncingThemeStyle {
+                            ProgressView()
+                        }
                     }
                 }
                 .disabled(!model.deviceReady || !model.device.supportsThemeBackground ||
@@ -518,15 +646,15 @@ struct ThemeBackgroundSettingsView: View {
                 if !model.deviceReady {
                     Text("连接圆屏后会自动同步，也可以在这里手动重推。")
                 } else if !model.device.supportsThemeBackground {
-                    Text("当前固件不支持自定义主题背景，请先更新固件。")
+                    Text("当前固件不支持自定义主题，请先更新固件。")
                 } else {
-                    Text("每个主题的照片约 434 KB，上传时会与导航数据分时传输。")
+                    Text("每个主题的照片约 434 KB，上传时会与导航数据分时传输；配色参数很小，保存即生效。")
                 }
             }
         }
         .listStyle(.insetGrouped)
         .motoCanvas()
-        .navigationTitle("主题背景")
+        .navigationTitle("主题设置")
         .navigationBarTitleDisplayMode(.inline)
         .photosPicker(isPresented: $isPhotoPickerPresented,
                       selection: $photoItem,
@@ -548,10 +676,20 @@ struct ThemeBackgroundSettingsView: View {
         let option = model.themeBackgroundOptions[theme]
             ?? ThemeBackgroundOption(mode: .system,
                                      colorHex: ThemeBackgroundStore.defaultColor(for: theme))
+        let style = model.themeStyleOptions[theme] ?? ThemeStyleValues()
         VStack(alignment: .leading, spacing: 12) {
-            Text(ThemeBackgroundStore.title(for: theme))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Moto.ink)
+            HStack {
+                Text(ThemeBackgroundStore.title(for: theme))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Moto.ink)
+                Spacer()
+                Button("恢复默认") {
+                    model.resetThemeStyle(theme: theme)
+                }
+                .font(.footnote)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("theme-style-reset-\(theme)")
+            }
             Picker("背景", selection: modeBinding(theme)) {
                 ForEach(ThemeBackgroundMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -584,8 +722,108 @@ struct ThemeBackgroundSettingsView: View {
                     .buttonStyle(.bordered)
                 }
             }
+
+            Divider()
+            Toggle("跟随主题配色", isOn: followBinding(theme))
+                .font(.subheadline.weight(.semibold))
+            if !style.followTheme {
+                paletteRows(theme, style)
+                markerRows(theme, style)
+                speedRows(theme, style)
+            }
         }
         .padding(.vertical, 4)
+    }
+
+    /// 基础配色：进度弧 / 路名 / 路径 / 路网 / 转向箭头 / 剩余米数。
+    private func paletteRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
+        VStack(spacing: 8) {
+            colorRow("进度弧颜色", theme: theme, hex: style.progressArc) { hex in
+                model.updateThemeStyle(theme: theme) { $0.progressArc = hex }
+            }
+            colorRow("路名颜色", theme: theme, hex: style.roadName) { hex in
+                model.updateThemeStyle(theme: theme) { $0.roadName = hex }
+            }
+            colorRow("路径颜色", theme: theme, hex: style.route) { hex in
+                model.updateThemeStyle(theme: theme) { $0.route = hex }
+            }
+            colorRow("路网颜色", theme: theme, hex: style.roadNet) { hex in
+                model.updateThemeStyle(theme: theme) { $0.roadNet = hex }
+            }
+            colorRow("转向箭头颜色", theme: theme, hex: style.maneuver) { hex in
+                model.updateThemeStyle(theme: theme) { $0.maneuver = hex }
+            }
+            colorRow("剩余米数颜色", theme: theme, hex: style.remainDistance) { hex in
+                model.updateThemeStyle(theme: theme) { $0.remainDistance = hex }
+            }
+        }
+    }
+
+    /// 当前位置标记：箭头颜色、边框颜色与边框粗细。
+    private func markerRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
+        VStack(spacing: 8) {
+            colorRow("当前位置箭头颜色", theme: theme, hex: style.positionMarker) { hex in
+                model.updateThemeStyle(theme: theme) { $0.positionMarker = hex }
+            }
+            colorRow("当前位置边框颜色", theme: theme, hex: style.positionBorder) { hex in
+                model.updateThemeStyle(theme: theme) { $0.positionBorder = hex }
+            }
+            Stepper(value: Binding(
+                get: { model.themeStyleOptions[theme]?.positionBorderPx ?? 0 },
+                set: { value in
+                    model.updateThemeStyle(theme: theme) { $0.positionBorderPx = value }
+                }
+            ), in: 0 ... 8) {
+                Text("当前位置边框 \(style.positionBorderPx) px")
+                    .font(.subheadline)
+            }
+        }
+    }
+
+    /// 当前车速：文字颜色、边框开关、边框粗细与颜色。
+    private func speedRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
+        VStack(spacing: 8) {
+            colorRow("当前车速颜色", theme: theme, hex: style.speed) { hex in
+                model.updateThemeStyle(theme: theme) { $0.speed = hex }
+            }
+            Toggle("车速显示边框", isOn: Binding(
+                get: { model.themeStyleOptions[theme]?.speedBorderEnabled ?? false },
+                set: { value in
+                    model.updateThemeStyle(theme: theme) { $0.speedBorderEnabled = value }
+                }
+            ))
+            .font(.subheadline)
+            if style.speedBorderEnabled {
+                colorRow("车速边框颜色", theme: theme, hex: style.speedBorder) { hex in
+                    model.updateThemeStyle(theme: theme) { $0.speedBorder = hex }
+                }
+                Stepper(value: Binding(
+                    get: { model.themeStyleOptions[theme]?.speedBorderPx ?? 1 },
+                    set: { value in
+                        model.updateThemeStyle(theme: theme) { $0.speedBorderPx = value }
+                    }
+                ), in: 1 ... 8) {
+                    Text("车速边框 \(style.speedBorderPx) px")
+                        .font(.subheadline)
+                }
+            }
+        }
+    }
+
+    private func colorRow(_ title: String, theme: Int, hex: Int,
+                          set: @escaping (Int) -> Void) -> some View {
+        ColorPicker(title, selection: Binding(
+            get: { Color(hexRGB: hex == 0 ? ThemeStyleStore.defaultValues(for: theme).route : hex) },
+            set: { set($0.rgbHex ?? 0) }
+        ), supportsOpacity: false)
+        .font(.subheadline)
+    }
+
+    private func followBinding(_ theme: Int) -> Binding<Bool> {
+        Binding(
+            get: { model.themeStyleOptions[theme]?.followTheme ?? true },
+            set: { on in model.setThemeStyleFollowTheme(theme: theme, on) }
+        )
     }
 
     private func modeBinding(_ theme: Int) -> Binding<ThemeBackgroundMode> {

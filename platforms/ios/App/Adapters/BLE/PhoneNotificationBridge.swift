@@ -467,6 +467,11 @@ final class NavFrameReceiver {
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var retryWork: DispatchWorkItem?
+    /// TCP 接收可能一次解出多张 JPEG。主线程繁忙时不能逐张排回调，否则
+    /// 即使后面的发送泵只保留最新帧，主线程队列里仍已积了一批旧画面。
+    private let frameDeliveryLock = NSLock()
+    private var pendingFrame: (jpeg: Data, width: UInt16, height: UInt16)?
+    private var frameDeliveryScheduled = false
 
     func start() {
         guard listener == nil else { return }
@@ -534,13 +539,17 @@ final class NavFrameReceiver {
 
     /// 把总开关广播给所有已连接的插件。协议保留 mode=live 兼容旧插件，
     /// App 不再向用户提供模式选择。
-    func broadcastControl(enabled: Bool, wifiHighQuality: Bool = false) {
+    func broadcastControl(enabled: Bool, wifiHighQuality: Bool = false,
+                          openControlCenter: Bool = false) {
         let payload: [String: Any] = [
             "enabled": enabled,
             "mode": "live",
             "wifiQuality": wifiHighQuality,
-            // Wi-Fi 取图窗口向下移动 64 个圆屏像素；蓝牙保持原构图。
-            "verticalOffset": wifiHighQuality ? 64 : 0,
+            // 不再额外下移取图窗口，避免当前位置被压到圆屏底缘。
+            "verticalOffset": 0,
+            // 切到 Wi-Fi 时让 SpringBoard 插件把控制中心拉下来，
+            // 用户直接点「个人热点」电源键即可（App 自己做不到）。
+            "openControlCenter": openControlCenter,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         var frame = Data([0x4D, 0x43, 0x54, 0x4C]) // "MCTL"
@@ -603,6 +612,28 @@ final class NavFrameReceiver {
         }
     }
 
+    private func deliverLatestFrame(_ jpeg: Data, width: UInt16, height: UInt16) {
+        frameDeliveryLock.lock()
+        pendingFrame = (jpeg, width, height)
+        if frameDeliveryScheduled {
+            frameDeliveryLock.unlock()
+            return
+        }
+        frameDeliveryScheduled = true
+        frameDeliveryLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.frameDeliveryLock.lock()
+            let frame = self.pendingFrame
+            self.pendingFrame = nil
+            self.frameDeliveryScheduled = false
+            let callback = self.onFrame
+            self.frameDeliveryLock.unlock()
+            guard let frame else { return }
+            callback?(frame.jpeg, frame.width, frame.height)
+        }
+    }
+
     /// 解析缓冲区里的完整帧，返回剩余未凑齐的字节。
     /// 支持 MFR1（实时画面，16 字节头）、MNAV（结构化导航 JSON）、
     /// MHEL（注入心跳 JSON）、MSTS（采集采样 UTF-8 文本）。头部失步时逐字节丢弃重找 magic。
@@ -633,10 +664,8 @@ final class NavFrameReceiver {
                     continue
                 }
                 guard total - cursor >= 16 + length else { break }
-                if let onFrame {
-                    let jpeg = Data(bytes[(cursor + 16) ..< (cursor + 16 + length)])
-                    DispatchQueue.main.async { onFrame(jpeg, width, height) }
-                }
+                let jpeg = Data(bytes[(cursor + 16) ..< (cursor + 16 + length)])
+                deliverLatestFrame(jpeg, width: width, height: height)
                 cursor += 16 + length
             } else if isNav || isHello || isSample {
                 guard total - cursor >= 8 else { break }

@@ -143,6 +143,9 @@ enum class MessageType : std::uint8_t {
   TransportMode = 0x22,
   // 手机→圆屏：表情页轮播勾选（u16 掩码，bit0..8 对应 9 种表情）。
   FaceSettings = 0x23,
+  MediaLyrics = 0x24,
+  // 手机→圆屏：主题设置调色盘（每个主题一套颜色覆盖）。
+  ThemeStyle = 0x25,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -630,6 +633,15 @@ struct MediaState {
   bool operator==(const MediaState& rhs) const noexcept;
 };
 
+struct MediaLyrics {
+  std::uint32_t track_token = 0;
+  std::string previous_line;
+  std::string current_line;
+  std::string next_line;
+
+  bool operator==(const MediaLyrics& rhs) const noexcept;
+};
+
 // Navigation is always first. Up to four three-bit slots contain page IDs
 // 1...4; zero terminates the list. A zero order selects only navigation.
 struct DisplaySettings {
@@ -1037,6 +1049,40 @@ struct ThemeBackgroundChunk {
   }
 };
 
+// 手机端「主题设置」：theme 0 墨黑 / 1 街景；颜色 0xRRGGBB，0 = 跟随主题
+// 默认值。reset = 1 时圆屏先清空该主题的全部覆盖再应用本帧。
+constexpr std::uint8_t kThemeSpeedBorderFlag = 1U << 0U;
+constexpr std::uint8_t kThemeStyleResetFlag = 1U << 1U;
+
+struct ThemeStyle {
+  std::uint8_t theme = 0;
+  std::uint8_t flags = 0;
+  std::uint8_t position_border_px = 0;
+  std::uint8_t speed_border_px = 0;
+  std::uint32_t progress_arc = 0;
+  std::uint32_t road_name = 0;
+  std::uint32_t route = 0;
+  std::uint32_t road_net = 0;
+  std::uint32_t maneuver = 0;
+  std::uint32_t remain_distance = 0;
+  std::uint32_t position_marker = 0;
+  std::uint32_t position_border = 0;
+  std::uint32_t speed = 0;
+  std::uint32_t speed_border = 0;
+  bool operator==(const ThemeStyle& rhs) const noexcept {
+    return theme == rhs.theme && flags == rhs.flags &&
+           position_border_px == rhs.position_border_px &&
+           speed_border_px == rhs.speed_border_px &&
+           progress_arc == rhs.progress_arc && road_name == rhs.road_name &&
+           route == rhs.route && road_net == rhs.road_net &&
+           maneuver == rhs.maneuver &&
+           remain_distance == rhs.remain_distance &&
+           position_marker == rhs.position_marker &&
+           position_border == rhs.position_border && speed == rhs.speed &&
+           speed_border == rhs.speed_border;
+  }
+};
+
 struct NavFrameChunk {
   std::uint32_t frame_id = 0;
   std::uint32_t offset = 0;
@@ -1061,6 +1107,7 @@ using Message = std::variant<ConnectionStatus,
                              RouteGeometry,
                              TrafficDeviation,
                              MediaState,
+                             MediaLyrics,
                              MapScene,
                              ActionCameraState,
                              DisplaySettings,
@@ -1072,6 +1119,7 @@ using Message = std::variant<ConnectionStatus,
                              PhoneNotificationIconChunk,
                              CarouselAssetChunk,
                              ThemeBackgroundChunk,
+                             ThemeStyle,
                              NavFrameChunk,
                              DeviceCommand,
                              TouchGesture,

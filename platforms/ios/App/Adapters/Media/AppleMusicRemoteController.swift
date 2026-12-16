@@ -19,6 +19,170 @@ struct PhoneMediaState: Equatable, Sendable {
     // favourite state of the Music app's current item.
     var likeAvailable = false
     var liked = false
+    var previousLyric = ""
+    var currentLyric = ""
+    var nextLyric = ""
+}
+
+private struct MusicLyricLine: Sendable {
+    let seconds: TimeInterval
+    let text: String
+}
+
+/// 按当前曲目缓存歌词；联网和解析由任务挂起完成，切歌立即作废旧任务。
+@MainActor
+private final class MusicLyricsService {
+    var onUpdate: (() -> Void)?
+    private var trackToken: UInt32 = 0
+    private var lines: [MusicLyricLine] = []
+    private var emptyText = ""
+    private var fetchTask: Task<Void, Never>?
+
+    func apply(to input: PhoneMediaState) -> PhoneMediaState {
+        var state = input
+        guard state.connected, state.trackToken != 0,
+              !state.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            trackToken = 0
+            lines = []
+            emptyText = ""
+            fetchTask?.cancel()
+            fetchTask = nil
+            state.previousLyric = ""
+            state.currentLyric = ""
+            state.nextLyric = ""
+            return state
+        }
+        if trackToken != state.trackToken {
+            trackToken = state.trackToken
+            lines = []
+            emptyText = "正在匹配歌词"
+            fetchTask?.cancel()
+            let title = state.trackTitle
+            let artist = state.artistName
+            let duration = state.durationSeconds
+            let token = state.trackToken
+            fetchTask = Task { [weak self] in
+                let fetched = await Self.fetch(title: title, artist: artist,
+                                               durationSeconds: duration)
+                guard !Task.isCancelled, let self, self.trackToken == token else { return }
+                self.lines = fetched
+                self.emptyText = fetched.isEmpty ? "暂无匹配歌词" : ""
+                Diag.log("lyrics track=\(token) lines=\(fetched.count) title=\(title)")
+                self.onUpdate?()
+            }
+        }
+        state.previousLyric = ""
+        state.currentLyric = emptyText
+        state.nextLyric = ""
+        guard !lines.isEmpty else { return state }
+        let position = Double(state.positionSeconds) + 0.15
+        let index = lines.lastIndex { $0.seconds <= position } ?? 0
+        state.previousLyric = index > 0 ? lines[index - 1].text : ""
+        state.currentLyric = lines[index].text
+        state.nextLyric = index + 1 < lines.count ? lines[index + 1].text : ""
+        return state
+    }
+
+    private static func fetch(title: String, artist: String,
+                              durationSeconds: UInt16) async -> [MusicLyricLine] {
+        if let lines = try? await fetchNetEase(title: title, artist: artist,
+                                               durationSeconds: durationSeconds),
+           !lines.isEmpty {
+            return lines
+        }
+        guard !Task.isCancelled else { return [] }
+        if let lines = try? await fetchLrcLib(title: title, artist: artist,
+                                              durationSeconds: durationSeconds) {
+            return lines
+        }
+        return []
+    }
+
+    private static func fetchNetEase(title: String, artist: String,
+                                     durationSeconds: UInt16) async throws -> [MusicLyricLine] {
+        var search = URLComponents(string: "https://music.163.com/api/search/get")!
+        search.queryItems = [
+            URLQueryItem(name: "s", value: "\(title) \(artist)"),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        let searchData = try await request(search.url!, referer: "https://music.163.com")
+        guard let root = try JSONSerialization.jsonObject(with: searchData) as? [String: Any],
+              let result = root["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]], !songs.isEmpty
+        else { return [] }
+        let song = durationSeconds > 0 ? (songs.min { lhs, rhs in
+            let left = (lhs["duration"] as? NSNumber)?.doubleValue ?? 0
+            let right = (rhs["duration"] as? NSNumber)?.doubleValue ?? 0
+            let target = Double(durationSeconds) * 1000
+            return abs(left - target) < abs(right - target)
+        } ?? songs[0]) : songs[0]
+        guard let id = (song["id"] as? NSNumber)?.int64Value else { return [] }
+        var lyric = URLComponents(string: "https://music.163.com/api/song/lyric")!
+        lyric.queryItems = [
+            URLQueryItem(name: "id", value: String(id)),
+            URLQueryItem(name: "lv", value: "1"),
+            URLQueryItem(name: "kv", value: "1"),
+            URLQueryItem(name: "tv", value: "1"),
+        ]
+        let data = try await request(lyric.url!, referer: "https://music.163.com")
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let lrc = root["lrc"] as? [String: Any],
+              let text = lrc["lyric"] as? String
+        else { return [] }
+        return parse(text)
+    }
+
+    private static func fetchLrcLib(title: String, artist: String,
+                                    durationSeconds: UInt16) async throws -> [MusicLyricLine] {
+        var components = URLComponents(string: "https://lrclib.net/api/get")!
+        components.queryItems = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "duration", value: String(durationSeconds)),
+        ]
+        let data = try await request(components.url!, referer: nil)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = root["syncedLyrics"] as? String
+        else { return [] }
+        return parse(text)
+    }
+
+    private static func request(_ url: URL, referer: String?) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("MotoGPS/1.0", forHTTPHeaderField: "User-Agent")
+        if let referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200 ..< 300).contains(http.statusCode), data.count <= 512 * 1024
+        else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    private static func parse(_ text: String) -> [MusicLyricLine] {
+        var result: [MusicLyricLine] = []
+        for raw in text.components(separatedBy: .newlines) {
+            var rest = Substring(raw)
+            var timestamps: [TimeInterval] = []
+            while rest.first == "[", let close = rest.firstIndex(of: "]") {
+                let tag = rest.dropFirst().prefix { $0 != "]" }
+                let parts = tag.split(separator: ":")
+                if parts.count == 2, let minutes = Double(parts[0]),
+                   let seconds = Double(parts[1]) {
+                    timestamps.append(minutes * 60 + seconds)
+                }
+                rest = rest[rest.index(after: close)...]
+            }
+            let line = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            for timestamp in timestamps where timestamp >= 0 {
+                result.append(MusicLyricLine(seconds: timestamp, text: line))
+                if result.count >= 500 { return result.sorted { $0.seconds < $1.seconds } }
+            }
+        }
+        return result.sorted { $0.seconds < $1.seconds }
+    }
 }
 
 /// Controls only the built-in Music app through
@@ -37,13 +201,18 @@ final class AppleMusicRemoteController: NSObject {
     private var cachedArtwork: Data?
     private var artworkAttempt: TimeInterval = 0
     private var progressTask: Task<Void, Never>?
+    private let lyricsService = MusicLyricsService()
+    private var thirdPartyTask: Task<Void, Never>?
+    private var thirdPartySample: (state: PhoneMediaState, updatedUptime: TimeInterval)?
 
     override init() {
         super.init()
+        lyricsService.onUpdate = { [weak self] in self?.publishCurrentState() }
     }
 
     deinit {
         progressTask?.cancel()
+        thirdPartyTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         if started {
             player.endGeneratingPlaybackNotifications()
@@ -58,6 +227,7 @@ final class AppleMusicRemoteController: NSObject {
             return
         }
         started = true
+        startThirdPartyMonitoring()
         player.beginGeneratingPlaybackNotifications()
         NotificationCenter.default.addObserver(
             self,
@@ -91,6 +261,9 @@ final class AppleMusicRemoteController: NSObject {
     /// Handles the DeviceCommand raw kinds defined by BLE protocol v1.
     /// Like is intentionally unsupported rather than showing a false success.
     func handleDeviceCommand(kind: UInt8) -> BLECommandDisposition {
+        if thirdPartyMediaState()?.connected == true {
+            return .unsupported
+        }
         guard MPMediaLibrary.authorizationStatus() == .authorized else {
             publishCurrentState()
             return .invalidState
@@ -125,13 +298,19 @@ final class AppleMusicRemoteController: NSObject {
     }
 
     func publishCurrentState() {
+        if let state = thirdPartyMediaState() {
+            progressTask?.cancel()
+            progressTask = nil
+            emit(state)
+            return
+        }
         let authorized = MPMediaLibrary.authorizationStatus() == .authorized
         guard authorized else {
             artworkToken = nil
             cachedArtwork = nil
             progressTask?.cancel()
             progressTask = nil
-            onStateChange?(PhoneMediaState(
+            emit(PhoneMediaState(
                 connected: false,
                 sourceName: "APPLE MUSIC",
                 trackTitle: "需要媒体资料库权限"
@@ -145,7 +324,7 @@ final class AppleMusicRemoteController: NSObject {
         let artist = item?.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
         let duration = item?.playbackDuration ?? 0
         let token = Self.trackToken(for: item)
-        onStateChange?(PhoneMediaState(
+        emit(PhoneMediaState(
             connected: true,
             playing: playing,
             trackToken: token,
@@ -181,6 +360,77 @@ final class AppleMusicRemoteController: NSObject {
         }
     }
 
+    private func emit(_ state: PhoneMediaState) {
+        onStateChange?(lyricsService.apply(to: state))
+    }
+
+    private func startThirdPartyMonitoring() {
+        guard thirdPartyTask == nil else { return }
+        thirdPartyTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                self.refreshThirdPartySnapshot()
+                self.publishCurrentState()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func refreshThirdPartySnapshot() {
+        var paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+            .map { $0.appendingPathComponent("MotoMediaState.plist") }
+        paths.append(URL(fileURLWithPath: "/var/mobile/Documents/MotoMediaState.plist"))
+        var newest: (state: PhoneMediaState, updatedUptime: TimeInterval)?
+        for url in paths {
+            guard let data = try? Data(contentsOf: url),
+                  let object = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+                  let dictionary = object as? [String: Any],
+                  let updated = (dictionary["updatedUptime"] as? NSNumber)?.doubleValue,
+                  updated <= ProcessInfo.processInfo.systemUptime + 1
+            else { continue }
+            let title = (dictionary["trackTitle"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = (dictionary["artistName"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let source = (dictionary["sourceName"] as? String ?? "手机音乐")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let connected = (dictionary["connected"] as? NSNumber)?.boolValue ?? false
+            let usable = connected && !title.isEmpty
+            let token = usable ? Self.trackToken(identity: "\(source)\u{1f}\(title)\u{1f}\(artist)") : 0
+            let state = PhoneMediaState(
+                connected: usable,
+                playing: usable && ((dictionary["playing"] as? NSNumber)?.boolValue ?? false),
+                trackToken: token,
+                positionSeconds: Self.clampedSeconds(
+                    (dictionary["positionSeconds"] as? NSNumber)?.doubleValue ?? 0
+                ),
+                durationSeconds: Self.clampedSeconds(
+                    (dictionary["durationSeconds"] as? NSNumber)?.doubleValue ?? 0
+                ),
+                sourceName: source.isEmpty ? "手机音乐" : source,
+                trackTitle: usable ? title : "尚未播放",
+                artistName: artist
+            )
+            if newest == nil || updated > newest!.updatedUptime {
+                newest = (state, updated)
+            }
+        }
+        thirdPartySample = newest
+    }
+
+    private func thirdPartyMediaState() -> PhoneMediaState? {
+        guard let sample = thirdPartySample else { return nil }
+        let age = ProcessInfo.processInfo.systemUptime - sample.updatedUptime
+        guard age >= -1, age <= 12 else { return nil }
+        var state = sample.state
+        if state.playing {
+            state.positionSeconds = Self.clampedSeconds(
+                Double(state.positionSeconds) + max(0, age)
+            )
+        }
+        return state
+    }
+
     private func isActivelyPlaying(_ state: MPMusicPlaybackState) -> Bool {
         state == .playing || state == .seekingForward || state == .seekingBackward
     }
@@ -212,7 +462,10 @@ final class AppleMusicRemoteController: NSObject {
             let token = UInt32(truncatingIfNeeded: id ^ (id >> 32))
             return token == 0 ? 1 : token
         }
-        let identity = "\(item.title ?? "")\u{1f}\(item.artist ?? "")"
+        return trackToken(identity: "\(item.title ?? "")\u{1f}\(item.artist ?? "")")
+    }
+
+    private static func trackToken(identity: String) -> UInt32 {
         var value: UInt32 = 2_166_136_261
         for byte in identity.utf8 {
             value ^= UInt32(byte)

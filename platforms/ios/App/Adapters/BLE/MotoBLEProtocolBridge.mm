@@ -271,6 +271,15 @@ moto::ble::MediaState MediaStateFromInput(MotoBLEMediaStateInput *input) {
   return state;
 }
 
+moto::ble::MediaLyrics MediaLyricsFromInput(MotoBLEMediaLyricsInput *input) {
+  moto::ble::MediaLyrics lyrics;
+  lyrics.track_token = input.trackToken;
+  lyrics.previous_line = Utf8Prefix(input.previousLine, 95);
+  lyrics.current_line = Utf8Prefix(input.currentLine, 95);
+  lyrics.next_line = Utf8Prefix(input.nextLine, 95);
+  return lyrics;
+}
+
 moto::ble::ActionCameraState ActionCameraStateFromInput(
     MotoBLEActionCameraStateInput *input) {
   moto::ble::ActionCameraState state;
@@ -422,6 +431,23 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
     _sourceName = @"APPLE MUSIC";
     _trackTitle = @"";
     _artistName = @"";
+  }
+  return self;
+}
+
+@end
+
+@implementation MotoBLEThemeStyleInput
+@end
+
+@implementation MotoBLEMediaLyricsInput
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _previousLine = @"";
+    _currentLine = @"";
+    _nextLine = @"";
   }
   return self;
 }
@@ -868,6 +894,38 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   auto *storage = static_cast<CodecStorage *>(_storage);
   return EncodeMessage(storage,
                        moto::ble::Message{MediaStateFromInput(input)},
+                       0, error);
+}
+
+- (NSArray<NSData *> *)encodeMediaLyrics:(MotoBLEMediaLyricsInput *)input
+                                   error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(storage,
+                       moto::ble::Message{MediaLyricsFromInput(input)},
+                       0, error);
+}
+
+- (NSArray<NSData *> *)encodeThemeStyle:(MotoBLEThemeStyleInput *)input
+                                  error:(NSError **)error {
+  moto::ble::ThemeStyle style;
+  style.theme = input.theme;
+  style.flags = static_cast<std::uint8_t>(
+      (input.speedBorderEnabled ? moto::ble::kThemeSpeedBorderFlag : 0U) |
+      (input.resetToDefault ? moto::ble::kThemeStyleResetFlag : 0U));
+  style.position_border_px = input.positionBorderPx;
+  style.speed_border_px = input.speedBorderPx;
+  style.progress_arc = input.progressArc & 0xFFFFFFU;
+  style.road_name = input.roadName & 0xFFFFFFU;
+  style.route = input.route & 0xFFFFFFU;
+  style.road_net = input.roadNet & 0xFFFFFFU;
+  style.maneuver = input.maneuver & 0xFFFFFFU;
+  style.remain_distance = input.remainDistance & 0xFFFFFFU;
+  style.position_marker = input.positionMarker & 0xFFFFFFU;
+  style.position_border = input.positionBorder & 0xFFFFFFU;
+  style.speed = input.speed & 0xFFFFFFU;
+  style.speed_border = input.speedBorder & 0xFFFFFFU;
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{style},
                        0, error);
 }
 

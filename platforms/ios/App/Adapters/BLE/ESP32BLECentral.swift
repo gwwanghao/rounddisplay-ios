@@ -1374,6 +1374,8 @@ final class ESP32BLECentral: NSObject {
     /// route provider does not supply a road name for the current step.
     var navigationRoadNameFallback: String?
     private var pendingMediaState: PhoneMediaState?
+    private var lastMediaLyricsSignature: String?
+    private var lastMediaLyricsSentAtMs: UInt64 = 0
     private var artworkRow = 0
     private var artworkTask: Task<Void, Never>?
     private var artworkRowsPerChunk = 1
@@ -1776,15 +1778,23 @@ final class ESP32BLECentral: NSObject {
                 self.navSample.navHoldCount += 1
                 self.navSample.navHoldMs += holdMs
                 self.navSample.maxNavHoldMs = max(self.navSample.maxNavHoldMs, holdMs)
-                // 编码放到后台线程：主线程只做发送，UI 才不会跟着卡住。
-                let prepared = await encodeNavDiffOffMain(
-                    jpeg: frame.jpeg,
-                    width: frame.width,
-                    height: frame.height,
-                    reference: self.navReferenceFrame,
-                    referenceFrameID: self.navReferenceFrameID,
-                    forceKeyframe: forceKeyframe
-                )
+                // Wi-Fi 直接转发插件的原始 466 JPEG，去掉整帧解码与图块重编码
+                // 带来的数百毫秒滞留；蓝牙仍走原差分编码，不改变带宽策略。
+                let prepared: NavDiffPreparedFrame
+                if self.wifiMirrorEnabled && self.wifiNavSender.isConnected {
+                    prepared = NavDiffPreparedFrame(
+                        payload: frame.jpeg, format: 1, decoded: nil, tileCount: 0
+                    )
+                } else {
+                    prepared = await encodeNavDiffOffMain(
+                        jpeg: frame.jpeg,
+                        width: frame.width,
+                        height: frame.height,
+                        reference: self.navReferenceFrame,
+                        referenceFrameID: self.navReferenceFrameID,
+                        forceKeyframe: forceKeyframe
+                    )
+                }
                 let payload = prepared.payload
                 if self.wifiMirrorEnabled && self.wifiNavSender.isConnected {
                     // Wi-Fi 一次写入整帧。send 里还有一次在途检查，覆盖编码
@@ -1945,6 +1955,33 @@ final class ESP32BLECentral: NSObject {
             recoverFromTransportError(error.localizedDescription)
         }
     }
+
+    /// 主题设置调色盘：固件落 NVS 后重启仍保留，这里只在保存/连接时下发。
+    func sendThemeStyle(theme: Int, reset: Bool, values: ThemeStyleValues) {
+        guard protocolReady, let codec else { return }
+        let input = MotoBLEThemeStyleInput()
+        input.theme = UInt8(clamping: theme)
+        input.resetToDefault = reset
+        input.speedBorderEnabled = values.speedBorderEnabled && !reset
+        input.positionBorderPx = UInt8(clamping: values.positionBorderPx)
+        input.speedBorderPx = UInt8(clamping: values.speedBorderPx)
+        input.progressArc = UInt32(clamping: max(0, values.progressArc))
+        input.roadName = UInt32(clamping: max(0, values.roadName))
+        input.route = UInt32(clamping: max(0, values.route))
+        input.roadNet = UInt32(clamping: max(0, values.roadNet))
+        input.maneuver = UInt32(clamping: max(0, values.maneuver))
+        input.remainDistance = UInt32(clamping: max(0, values.remainDistance))
+        input.positionMarker = UInt32(clamping: max(0, values.positionMarker))
+        input.positionBorder = UInt32(clamping: max(0, values.positionBorder))
+        input.speed = UInt32(clamping: max(0, values.speed))
+        input.speedBorder = UInt32(clamping: max(0, values.speedBorder))
+        do {
+            _ = try send(codec.encodeThemeStyle(input))
+        } catch {
+            trace("theme style send failed: \(error.localizedDescription)")
+        }
+    }
+
 
     /// 把插件发来的图标 PNG 缩放成 48x48 RGB565+A8（布局与固件
     /// LV_COLOR_FORMAT_RGB565A8 一致：先 RGB 平面再 alpha 平面）。
@@ -2545,6 +2582,8 @@ final class ESP32BLECentral: NSObject {
         artworkTask?.cancel()
         artworkTask = nil
         artworkRow = 0
+        lastMediaLyricsSignature = nil
+        lastMediaLyricsSentAtMs = 0
         mapSceneDelivery = BLEMapSceneDelivery()
         mapSceneFinalFrame = nil
         pendingAheadGuidance = nil
@@ -2693,6 +2732,8 @@ final class ESP32BLECentral: NSObject {
             // coalesced navigation send to restore a complete route before we
             // resume snapshot-only updates.
             lastRouteGeometrySignature = nil
+            lastMediaLyricsSignature = nil
+            lastMediaLyricsSentAtMs = 0
             artworkRow = 0
             scheduleArtworkIfNeeded()
             mapSceneDelivery.queueWasDiscarded()
@@ -2854,11 +2895,41 @@ final class ESP32BLECentral: NSObject {
 
         do {
             try send(codec.encodeMediaState(makeMediaStateInput(state)))
-            scheduleArtworkIfNeeded()
         } catch {
             // Keep the immutable latest state for the next healthy session.
             recoverFromTransportError(error.localizedDescription)
+            return
         }
+
+        // 歌词是装饰性数据：任何编码/发送失败都只跳过这一帧，绝不能走
+        // transport 恢复流程，否则一首长歌词会把整条 BLE 会话拖垮，圆屏
+        // 永远停在歌名/作者。
+        if state.connected, state.trackToken != 0 {
+            let signature = "\(state.trackToken)\u{1f}\(state.previousLyric)\u{1f}\(state.currentLyric)\u{1f}\(state.nextLyric)"
+            let now = Self.monotonicMs()
+            let changed = signature != lastMediaLyricsSignature
+            // 无响应写仍可能被控制器丢弃；每 3 秒补发当前三行，避免一次
+            // 丢包后圆屏长期停在歌名/作者。正常歌词变化仍立即发送。
+            if changed || lastMediaLyricsSentAtMs == 0 ||
+                now - lastMediaLyricsSentAtMs >= 3_000 {
+                do {
+                    try send(codec.encodeMediaLyrics(makeMediaLyricsInput(state)))
+                    lastMediaLyricsSignature = signature
+                    lastMediaLyricsSentAtMs = now
+                    if changed {
+                        Diag.log("lyrics send track=\(state.trackToken) currentLen=\(state.currentLyric.count)")
+                    }
+                } catch {
+                    lastMediaLyricsSignature = nil
+                    lastMediaLyricsSentAtMs = 0
+                    Diag.log("lyrics encode skipped: \(error.localizedDescription)")
+                }
+            }
+        } else {
+            lastMediaLyricsSignature = nil
+            lastMediaLyricsSentAtMs = 0
+        }
+        scheduleArtworkIfNeeded()
     }
 
     private func scheduleArtworkIfNeeded() {
@@ -3273,10 +3344,34 @@ final class ESP32BLECentral: NSObject {
         input.trackToken = state.trackToken
         input.positionSeconds = state.positionSeconds
         input.durationSeconds = state.durationSeconds
-        input.sourceName = state.sourceName
-        input.trackTitle = state.trackTitle
-        input.artistName = state.artistName
+        // 固件协议对每个字符串都有字节上限，超出会整帧编码失败（旧实现直接
+        // 触发 BLE 会话恢复，媒体通道被长歌名打死）。
+        input.sourceName = Self.protocolString(state.sourceName, maxBytes: 31)
+        input.trackTitle = Self.protocolString(state.trackTitle, maxBytes: 63)
+        input.artistName = Self.protocolString(state.artistName, maxBytes: 47)
         return input
+    }
+
+    private func makeMediaLyricsInput(
+        _ state: PhoneMediaState
+    ) -> MotoBLEMediaLyricsInput {
+        let input = MotoBLEMediaLyricsInput()
+        input.trackToken = state.trackToken
+        input.previousLine = Self.protocolString(state.previousLyric, maxBytes: 95)
+        input.currentLine = Self.protocolString(state.currentLyric, maxBytes: 95)
+        input.nextLine = Self.protocolString(state.nextLyric, maxBytes: 95)
+        return input
+    }
+
+    /// 按 UTF-8 字节上限截断，回退到字符边界，避免中文被截成半个码位。
+    private static func protocolString(_ text: String, maxBytes: Int) -> String {
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var end = utf8.index(utf8.startIndex, offsetBy: maxBytes)
+        while end > utf8.startIndex, (utf8[end] & 0xC0) == 0x80 {
+            end = utf8.index(before: end)
+        }
+        return String(decoding: utf8[utf8.startIndex..<end], as: UTF8.self)
     }
 
     private func clampedUInt32(_ value: Double) -> UInt32 {
@@ -3638,9 +3733,9 @@ extension ESP32BLECentral: CBPeripheralDelegate {
 /// 抢占手机唯一的 Wi-Fi 连接。
 final class WiFiNavSender {
     static let port = NWEndpoint.Port(rawValue: 47823)!
-    /// 允许同时在途的画面帧数。2 帧既能让编码与传输重叠，又把最坏延迟
-    /// 钉在两个帧周期以内（15fps 时约 130ms）。
-    static let maxInFlightFrames = 2
+    /// Wi-Fi 直接转发插件已编码的 JPEG，不需要在 App 内再重叠编码与传输。
+    /// 只允许一帧在途，防止 Network.framework 再排一张旧帧增加显示延迟。
+    static let maxInFlightFrames = 1
     private static let headerBytes = 17
     /// 与 Info.plist 的 NSBonjourServices 保持一致。iOS 15+ 连局域网 IP 必须
     /// 先拿到「本地网络」授权，而单纯 connect 一个 IP 在这台设备上不会弹窗，

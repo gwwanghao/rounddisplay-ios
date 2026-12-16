@@ -52,16 +52,12 @@
 	<string>roundDisplay 需要读取并控制 Apple Music 播放，以便在车把圆屏上切歌和暂停。</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>roundDisplay 使用蓝牙连接车把圆屏和 DJI 运动相机。</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>roundDisplay 使用相机的 Wi-Fi 热点控制 Insta360 运动相机，并在开启画面直传时连接圆屏热点发送导航画面。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_motonav._tcp</string>
 	</array>
-	<key>UIFileSharingEnabled</key>
-	<true/>
-	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>roundDisplay 使用相机的 Wi-Fi 热点控制 Insta360 运动相机，并在开启画面直传时连接圆屏热点发送导航画面。</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>导航开始后，roundDisplay 需要在锁屏或切换应用时继续更新行车位置。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

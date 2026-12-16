@@ -61,6 +61,32 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *artistName;
 @end
 
+/// 主题设置调色盘：theme 0 墨黑 / 1 街景。颜色 0xRRGGBB，0 表示跟随主题。
+@interface MotoBLEThemeStyleInput : NSObject
+@property(nonatomic) uint8_t theme;
+@property(nonatomic) BOOL resetToDefault;
+@property(nonatomic) BOOL speedBorderEnabled;
+@property(nonatomic) uint8_t positionBorderPx;
+@property(nonatomic) uint8_t speedBorderPx;
+@property(nonatomic) uint32_t progressArc;
+@property(nonatomic) uint32_t roadName;
+@property(nonatomic) uint32_t route;
+@property(nonatomic) uint32_t roadNet;
+@property(nonatomic) uint32_t maneuver;
+@property(nonatomic) uint32_t remainDistance;
+@property(nonatomic) uint32_t positionMarker;
+@property(nonatomic) uint32_t positionBorder;
+@property(nonatomic) uint32_t speed;
+@property(nonatomic) uint32_t speedBorder;
+@end
+
+@interface MotoBLEMediaLyricsInput : NSObject
+@property(nonatomic) uint32_t trackToken;
+@property(nonatomic, copy) NSString *previousLine;
+@property(nonatomic, copy) NSString *currentLine;
+@property(nonatomic, copy) NSString *nextLine;
+@end
+
 /// 越狱端插件通过 CFMessagePort 转发到 App，再由 App 经 BLE 送到圆屏。
 typedef NS_ENUM(uint8_t, MotoBLENotificationKind) {
   MotoBLENotificationKindMessage = 0,
@@ -382,6 +408,12 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                            error:(NSError **)error;
 
 - (nullable NSArray<NSData *> *)encodeMediaState:(MotoBLEMediaStateInput *)state
+                                           error:(NSError **)error;
+
+- (nullable NSArray<NSData *> *)encodeMediaLyrics:(MotoBLEMediaLyricsInput *)lyrics
+                                            error:(NSError **)error;
+
+- (nullable NSArray<NSData *> *)encodeThemeStyle:(MotoBLEThemeStyleInput *)style
                                            error:(NSError **)error;
 
 - (nullable NSArray<NSData *> *)encodeArtworkForTrack:(uint32_t)track

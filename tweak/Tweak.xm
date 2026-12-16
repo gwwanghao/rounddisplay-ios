@@ -5,6 +5,7 @@
 #import <CoreLocation/CoreLocation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <sys/stat.h>
+#import <errno.h>
 #import <fcntl.h>
 #import <sys/socket.h>
 #import <netinet/in.h>
@@ -22,6 +23,7 @@
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
 #import <dlfcn.h>
+#import <errno.h>
 #import <mach/mach_time.h>
 
 // CGWindowListCreateImage 在 iOS SDK 头文件与链接 stub 里都不公开，但
@@ -580,6 +582,7 @@ static void MotoNavDiag(NSString *line) {
 static int MotoNavLiveConnect(void);
 static BOOL MotoNavTCPSendFrame(const char *magic, const NSData *payload);
 static void MotoNavSendJSON(const char *magic, NSDictionary *dict);
+static void MotoNavPresentControlCenter(void);
 static void MotoNavSendHello(void);
 static void MotoNavTCPStart(void);
 /// 由 App 经 MCTL 控制帧设置：是否应推送实时画面。收到控制帧后不再读偏好。
@@ -1344,7 +1347,7 @@ static void MotoNavTryInstallCarPlay(void) {
 // 通道切换指令一起挤掉，因此这里没有任何蓝牙小图档位。
 static const CGFloat kMotoNavLiveSide = 466.0;
 /// 投屏裁剪窗口相对屏幕中心上移的量，单位与 466 画布一致。
-static const CGFloat kMotoNavLiveVerticalLift = 200.0;
+static const CGFloat kMotoNavLiveVerticalLift = 120.0;
 // 由 App 下发：向下移动取图窗口，让车辆/人物标记进入可视区。
 static CGFloat gMotoNavLiveVerticalOffset = 0.0;
 static void MotoNavUpdateTransportControl(CGFloat verticalOffset);
@@ -1759,6 +1762,9 @@ static void MotoNavTCPReadLoop(void) {
                                          [mode isEqualToString:@"live"] &&
                                          [ctl[@"wifiQuality"] boolValue];
                     gMotoNavTCPReceivedControl = YES;
+                    if ([ctl[@"openControlCenter"] boolValue]) {
+                        MotoNavPresentControlCenter();
+                    }
                     MotoNavUpdateTransportControl(
                         [ctl[@"verticalOffset"] doubleValue]);
                     NSLog(@"[MotoNav] mctl enabled=%@ mode=%@ liveWanted=%d offset=%.0f",
@@ -1768,6 +1774,42 @@ static void MotoNavTCPReadLoop(void) {
             }
         }
     }
+}
+
+// 打开控制中心：iOS 不允许普通 App 拉起下拉栏，但插件跑在 SpringBoard 里可以。
+// 切到 Wi-Fi 时用户真正要的是控制中心里的「个人热点」开关，所以直接拉控制中心。
+static void MotoNavPresentControlCenter(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            Class cls = objc_getClass("SBControlCenterController");
+            if (cls != Nil) {
+                id ctl = ((id (*)(id, SEL))objc_msgSend)(
+                    (id)cls, sel_registerName("sharedInstance"));
+                if (ctl != nil) {
+                    SEL present2 = sel_registerName("presentAnimated:completion:");
+                    if ([ctl respondsToSelector:present2]) {
+                        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(
+                            ctl, present2, YES, nil);
+                        NSLog(@"[MotoNav] control center presented");
+                        return;
+                    }
+                    SEL present = sel_registerName("presentAnimated:");
+                    if ([ctl respondsToSelector:present]) {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(ctl, present, YES);
+                        NSLog(@"[MotoNav] control center presented");
+                        return;
+                    }
+                }
+            }
+            NSLog(@"[MotoNav] control center unavailable, fallback to settings");
+            [[UIApplication sharedApplication]
+                openURL:[NSURL URLWithString:@"App-Prefs:root=PersonalHotspot"]
+                options:@{}
+                completionHandler:nil];
+        } @catch (NSException *exception) {
+            NSLog(@"[MotoNav] control center exception %@", exception);
+        }
+    });
 }
 
 static void MotoNavTCPStart(void) {
@@ -3057,6 +3099,191 @@ playLightsAndSirens:(BOOL)playLightsAndSirens
 
 %end  // MotoNotificationHooks
 
+// ---- 系统“正在播放”状态 ---------------------------------------------------
+// 仅由 SpringBoard 分支启动。MediaRemote 的异步回调统一落到专用串行队列，
+// 文件先完整写入同目录临时文件，再 rename 替换，App 不会读到半份 plist。
+#define kMotoMediaStateSharedPath "/var/mobile/Documents/MotoMediaState.plist"
+
+typedef void (*MotoMediaRemoteGetNowPlayingInfoFn)(
+    dispatch_queue_t queue, void (^completion)(CFDictionaryRef information));
+
+static dispatch_queue_t gMotoMediaQueue = NULL;
+static dispatch_source_t gMotoMediaTimer = NULL;
+
+static MotoMediaRemoteGetNowPlayingInfoFn MotoMediaGetNowPlayingInfoFunction(void) {
+    static MotoMediaRemoteGetNowPlayingInfoFn fn = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      void *handle = dlopen(
+          "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote",
+          RTLD_LAZY);
+      if (handle != NULL) {
+          fn = (MotoMediaRemoteGetNowPlayingInfoFn)dlsym(
+              handle, "MRMediaRemoteGetNowPlayingInfo");
+      }
+    });
+    return fn;
+}
+
+static NSArray<NSString *> *MotoMediaStatePaths(void) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    @try {
+        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+        if (proxyClass != Nil) {
+            LSApplicationProxy *proxy =
+                [proxyClass applicationProxyForIdentifier:@"org.example.motogps"];
+            NSString *container = proxy.dataContainerURL.path;
+            if (container.length > 0) {
+                [paths addObject:[container stringByAppendingPathComponent:
+                    @"Documents/MotoMediaState.plist"]];
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    NSString *sharedPath = @kMotoMediaStateSharedPath;
+    if (![paths containsObject:sharedPath]) [paths addObject:sharedPath];
+    return paths;
+}
+
+static void MotoMediaWriteFile(NSString *path, NSData *data) {
+    NSString *temporaryPath = [path stringByAppendingString:@".tmp"];
+    const char *temporaryFilename = temporaryPath.fileSystemRepresentation;
+    int fd = open(temporaryFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+
+    const uint8_t *cursor = (const uint8_t *)data.bytes;
+    size_t remaining = data.length;
+    BOOL success = YES;
+    while (remaining > 0) {
+        ssize_t count = write(fd, cursor, remaining);
+        if (count > 0) {
+            cursor += count;
+            remaining -= (size_t)count;
+            continue;
+        }
+        if (count < 0 && errno == EINTR) continue;
+        success = NO;
+        break;
+    }
+    if (close(fd) != 0) success = NO;
+    if (!success) {
+        unlink(temporaryFilename);
+        return;
+    }
+    if (rename(temporaryFilename, path.fileSystemRepresentation) != 0) {
+        unlink(temporaryFilename);
+    }
+}
+
+static NSString *MotoMediaInfoString(NSDictionary *info, NSString *key) {
+    id value = info[key];
+    return [value isKindOfClass:[NSString class]] ? value : @"";
+}
+
+static double MotoMediaInfoNumber(NSDictionary *info, NSString *key) {
+    id value = info[key];
+    if (![value respondsToSelector:@selector(doubleValue)]) return 0.0;
+    double number = [value doubleValue];
+    return isfinite(number) && number > 0.0 ? number : 0.0;
+}
+
+static NSString *MotoMediaPlayerName(void) {
+    @try {
+        Class controllerClass = NSClassFromString(@"SBMediaController");
+        id controller = nil;
+        if ([controllerClass respondsToSelector:@selector(sharedInstance)]) {
+            controller = [controllerClass performSelector:@selector(sharedInstance)];
+        }
+        id application = nil;
+        if ([controller respondsToSelector:@selector(nowPlayingApplication)]) {
+            application = [controller performSelector:@selector(nowPlayingApplication)];
+        }
+        if ([application respondsToSelector:@selector(displayName)]) {
+            NSString *displayName = [application performSelector:@selector(displayName)];
+            if ([displayName isKindOfClass:[NSString class]] && displayName.length > 0) {
+                return displayName;
+            }
+        }
+        if ([application respondsToSelector:@selector(bundleIdentifier)]) {
+            NSString *identifier =
+                [application performSelector:@selector(bundleIdentifier)];
+            if ([identifier isKindOfClass:[NSString class]] && identifier.length > 0) {
+                return identifier;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    return @"手机音乐";
+}
+
+static void MotoMediaPublish(NSDictionary *info) {
+    BOOL connected = info.count > 0;
+    double playbackRate = MotoMediaInfoNumber(info, @"kMRMediaRemoteNowPlayingInfoPlaybackRate");
+    if (playbackRate == 0.0) playbackRate = MotoMediaInfoNumber(info, @"playbackRate");
+    double position = MotoMediaInfoNumber(info, @"kMRMediaRemoteNowPlayingInfoElapsedPlaybackTime");
+    if (position == 0.0) position = MotoMediaInfoNumber(info, @"elapsedPlaybackTime");
+    double duration = MotoMediaInfoNumber(info, @"kMRMediaRemoteNowPlayingInfoPlaybackDuration");
+    if (duration == 0.0) duration = MotoMediaInfoNumber(info, @"playbackDuration");
+    NSString *title = MotoMediaInfoString(info, @"kMRMediaRemoteNowPlayingInfoTitle");
+    if (title.length == 0) title = MotoMediaInfoString(info, @"title");
+    NSString *artist = MotoMediaInfoString(info, @"kMRMediaRemoteNowPlayingInfoArtist");
+    if (artist.length == 0) artist = MotoMediaInfoString(info, @"artist");
+    NSDictionary *state = @{
+        @"connected" : @(connected),
+        @"playing" : @(connected && playbackRate > 0.0),
+        @"positionSeconds" : @(position),
+        @"durationSeconds" : @(duration),
+        @"sourceName" : connected ? MotoMediaPlayerName() : @"手机音乐",
+        @"trackTitle" : title,
+        @"artistName" : artist,
+        @"updatedUptime" : @([[NSProcessInfo processInfo] systemUptime]),
+    };
+    NSData *data = [NSPropertyListSerialization
+        dataWithPropertyList:state
+                      format:NSPropertyListBinaryFormat_v1_0
+                     options:0
+                       error:NULL];
+    if (data == nil) return;
+    for (NSString *path in MotoMediaStatePaths()) {
+        MotoMediaWriteFile(path, data);
+    }
+}
+
+static void MotoMediaRefresh(void) {
+    MotoMediaRemoteGetNowPlayingInfoFn getInfo = MotoMediaGetNowPlayingInfoFunction();
+    if (getInfo == NULL) {
+        MotoMediaPublish(nil);
+        return;
+    }
+    getInfo(gMotoMediaQueue, ^(CFDictionaryRef information) {
+      MotoMediaPublish((__bridge NSDictionary *)information);
+    });
+}
+
+static void MotoMediaStart(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      gMotoMediaQueue = dispatch_queue_create("org.example.motogps.mediastate",
+                                              DISPATCH_QUEUE_SERIAL);
+      dispatch_async(gMotoMediaQueue, ^{
+        // 即使 MediaRemote 当前没有信息，也立即覆盖旧状态。
+        MotoMediaPublish(nil);
+        MotoMediaRefresh();
+      });
+      gMotoMediaTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                               gMotoMediaQueue);
+      dispatch_source_set_timer(gMotoMediaTimer,
+                                dispatch_time(DISPATCH_TIME_NOW,
+                                              (int64_t)(1.5 * NSEC_PER_SEC)),
+                                (uint64_t)(1.5 * NSEC_PER_SEC),
+                                (uint64_t)(0.2 * NSEC_PER_SEC));
+      dispatch_source_set_event_handler(gMotoMediaTimer, ^{
+        MotoMediaRefresh();
+      });
+      dispatch_resume(gMotoMediaTimer);
+    });
+}
+
 // ---- 圆屏触摸手势回传（TouchGesture / 0x21）-------------------------------
 // App 收到固件 notify 后转发到这里。坐标转换使用相对位移：注入点固定在屏幕
 // 中心，圆屏位移按 466 -> min(屏宽, 屏高) 等比映射。
@@ -3443,6 +3670,7 @@ static void MotoTouchStart(void) {
           MotoNotifyLogMethods(NSClassFromString(@"BBObserver"), @"bulletin");
           MotoNotifyLogMethods(NSClassFromString(@"SBNotificationBannerDestination"),
                                @"notification");
+          MotoMediaStart();
         });
         [MotoNotifyCallObserver shared];
         return;

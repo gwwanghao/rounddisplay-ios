@@ -62,7 +62,6 @@ struct MiniRoundDisplayWidgetView: View {
 
     private var medium: some View {
         VStack(spacing: 12) {
-            header
             HStack(spacing: 8) {
                 controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 64)
                 controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 64)
@@ -88,7 +87,6 @@ struct MiniRoundDisplayWidgetView: View {
 
     private var small: some View {
         VStack(spacing: 9) {
-            header
             HStack(spacing: 8) {
                 controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 56)
                 controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 56)
@@ -96,28 +94,6 @@ struct MiniRoundDisplayWidgetView: View {
             recentLine
         }
         .padding(.horizontal, 1)
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            mark
-            Text("roundDisplay")
-                .font(.system(size: 16, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var mark: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.black.opacity(0.85), lineWidth: 2)
-            Image(systemName: "arrow.turn.up.right")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(Color.black)
-        }
-        .frame(width: 34, height: 34)
     }
 
     private var recentLine: some View {

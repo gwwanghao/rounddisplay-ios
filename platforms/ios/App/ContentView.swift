@@ -82,7 +82,7 @@ struct ContentView: View {
                 DeviceSheet(model: model)
             case .display:
                 NavigationStack {
-                    DisplayPagesView(model: model)
+                    HomePagesSettingsView(model: model)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
                                 Button("完成") { sheet = nil }

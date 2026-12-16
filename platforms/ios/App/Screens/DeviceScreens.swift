@@ -346,10 +346,10 @@ private struct DevicePagesLink: View {
 
     var body: some View {
         NavigationLink {
-            DisplayPagesView(model: model)
+            HomePagesSettingsView(model: model)
         } label: {
             HStack {
-                Label("首页展示项", systemImage: "square.stack")
+                Label("首页设置", systemImage: "square.stack")
                 Spacer()
                 Text("\(visibleCount) 页")
                     .foregroundStyle(Moto.inkSecondary)
@@ -419,11 +419,44 @@ private func deferred<T>(_ binding: Binding<T>) -> Binding<T> {
     )
 }
 
-/// Order and visibility of the roundDisplay's pages.
-struct DisplayPagesView: View {
+/// 投屏与无线通道设置。
+struct ChannelSettingsView: View {
     @ObservedObject var model: AppModel
-    /// 默认非编辑态，行内入口可直接点击；点右上角「编辑」再拖动排序。
-    @State private var editMode: EditMode = .inactive
+
+    var body: some View {
+        List {
+            AmapMirrorSection(model: model)
+            TransportChannelSection(model: model)
+            // 蓝牙结构化导航只走 BLE：Wi-Fi 通道下整条链路都不存在，入口直接隐藏，
+            // 避免用户误以为切到 Wi-Fi 后还能收到高德指引。
+            if !model.wifiMirrorEnabled {
+                Section {
+                    Toggle("自动监听高德导航", isOn: deferred(Binding(
+                        get: { model.bluetoothAmapNavigationEnabled },
+                        set: { model.setBluetoothAmapNavigationEnabled($0) }
+                    )))
+                    if model.bluetoothAmapNavigationEnabled {
+                        Text(model.bluetoothAmapStatusText)
+                            .font(.subheadline)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                } header: {
+                    Text("蓝牙导航")
+                } footer: {
+                    Text("仅在蓝牙通道可用。开启后自动监听高德导航，把转向、距离、剩余时间、路名和限速抽取到当前导航主题显示；只传导航数据，不传实时画面。")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("通道设置")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 圆屏正常亮度与按时段调暗设置。
+struct BrightnessSettingsView: View {
+    @ObservedObject var model: AppModel
 
     var body: some View {
         List {
@@ -445,57 +478,6 @@ struct DisplayPagesView: View {
                     Text("更新圆屏固件后可调节亮度、车速页面和开机画面。")
                 }
             }
-
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    LabeledContent("显示车速门槛",
-                                   value: "\(model.speedShowThreshold) km/h")
-                    Slider(value: deferred(Binding(
-                        get: { Double(model.speedShowThreshold) },
-                        set: { model.setSpeedShowThreshold(Int($0.rounded())) }
-                    )), in: 5...60, step: 5)
-                    .tint(Moto.ink)
-                    .accessibilityLabel("显示车速门槛")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    LabeledContent("变色门槛",
-                                   value: "\(model.speedColorThreshold) km/h")
-                    Slider(value: deferred(Binding(
-                        get: { Double(model.speedColorThreshold) },
-                        set: { model.setSpeedColorThreshold(Int($0.rounded())) }
-                    )), in: 15...160, step: 5)
-                    .tint(Moto.ink)
-                    .accessibilityLabel("变色门槛")
-                }
-                ColorPicker("车速颜色", selection: deferred(Binding(
-                    get: { Color(hexRGB: model.speedColorHex) },
-                    set: { model.setSpeedColorHex($0.rgbHex ?? 0xC2453C) }
-                )), supportsOpacity: false)
-            } header: {
-                Text("车速页显示")
-            } footer: {
-                Text("低于显示门槛时居中显示当前时间，达到后显示车速；车速达到变色门槛后数字换成所选颜色。需更新圆屏固件。")
-            }
-
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    LabeledContent("消息弹窗停留",
-                                   value: "\(model.noticeHoldSeconds) 秒")
-                    Slider(value: deferred(Binding(
-                        get: { Double(model.noticeHoldSeconds) },
-                        set: { model.setNoticeHoldSeconds(Int($0.rounded())) }
-                    )), in: 2...20, step: 1)
-                    .tint(Moto.ink)
-                    .accessibilityLabel("消息弹窗停留时长")
-                }
-            } header: {
-                Text("消息弹窗")
-            } footer: {
-                Text(noticeHoldFooter)
-            }
-
-            AmapMirrorSection(model: model)
-            TransportChannelSection(model: model)
 
             Section {
                 Toggle("按时段自动调暗", isOn: deferred(Binding(
@@ -567,7 +549,26 @@ struct DisplayPagesView: View {
                     Text("开启后，夜间时段自动把圆屏调到更低亮度，白天恢复正常。")
                 }
             }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("亮度调节")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
+    private func timeText(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
+    }
+}
+
+/// 圆屏首页展示项：控制圆屏上有哪些页面、顺序与表情内容。
+struct HomePagesSettingsView: View {
+    @ObservedObject var model: AppModel
+    /// 默认非编辑态，行内入口可直接点击；点右上角「编辑」再拖动排序。
+    @State private var editMode: EditMode = .inactive
+
+    var body: some View {
+        List {
             Section {
                 ForEach(model.displayPages.order.filter { !RoundDisplayPages.retiredPages.contains($0) }) { page in
                     Toggle(isOn: visibleBinding(page)) {
@@ -614,23 +615,6 @@ struct DisplayPagesView: View {
                 Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。")
             }
 
-            Section {
-                Picker("开机画面", selection: deferred(Binding(
-                    get: { model.displayBootLogo },
-                    set: { model.setDisplayBootLogo($0) }
-                ))) {
-                    Text("roundDisplay 品牌").tag(0)
-                    Text("Citroën 字标").tag(1)
-                    Text("雪铁龙车标").tag(2)
-                    Text("C5X 车模").tag(4)
-                }
-                .pickerStyle(.menu)
-            } header: {
-                Text("圆屏开机画面")
-            } footer: {
-                Text("下次开机时显示所选画面。")
-            }
-
             if !model.deviceReady {
                 Section { Text("连接圆屏后自动同步。").foregroundStyle(Moto.inkSecondary) }
             } else if !model.device.supportsDisplayPageOrder {
@@ -639,17 +623,10 @@ struct DisplayPagesView: View {
         }
         .listStyle(.insetGrouped)
         .motoCanvas()
-        .navigationTitle("首页展示项")
+        .navigationTitle("首页设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .environment(\.editMode, $editMode)
-    }
-
-    private var noticeHoldFooter: String {
-        if model.deviceReady && !model.device.supportsNoticeHold {
-            return "需更新圆屏固件后才能自定义停留时长。"
-        }
-        return "在圆屏上点一下横幅，或上下滑动，可以提前关闭。"
     }
 
     /// 已勾选参与轮播的表情数量，显示在「表情内容」行尾。
@@ -666,9 +643,137 @@ struct DisplayPagesView: View {
         ))
     }
 
-    /// "22:05" style rendering for the night-window footer.
-    private func timeText(_ minutes: Int) -> String {
-        String(format: "%02d:%02d", minutes / 60, minutes % 60)
+}
+
+/// 圆屏车速页的门槛与配色。
+struct SpeedSettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("显示车速门槛",
+                                   value: "\(model.speedShowThreshold) km/h")
+                    Slider(value: deferred(Binding(
+                        get: { Double(model.speedShowThreshold) },
+                        set: { model.setSpeedShowThreshold(Int($0.rounded())) }
+                    )), in: 5...60, step: 5)
+                    .tint(Moto.ink)
+                    .accessibilityLabel("显示车速门槛")
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("变色门槛",
+                                   value: "\(model.speedColorThreshold) km/h")
+                    Slider(value: deferred(Binding(
+                        get: { Double(model.speedColorThreshold) },
+                        set: { model.setSpeedColorThreshold(Int($0.rounded())) }
+                    )), in: 15...160, step: 5)
+                    .tint(Moto.ink)
+                    .accessibilityLabel("变色门槛")
+                }
+                ColorPicker("车速颜色", selection: deferred(Binding(
+                    get: { Color(hexRGB: model.speedColorHex) },
+                    set: { model.setSpeedColorHex($0.rgbHex ?? 0xC2453C) }
+                )), supportsOpacity: false)
+            } header: {
+                Text("车速页显示")
+            } footer: {
+                Text("低于显示门槛时居中显示当前时间，达到后显示车速；车速达到变色门槛后数字换成所选颜色。需更新圆屏固件。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("车速设置")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 圆屏开机画面选择。
+struct BootLogoView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        List {
+            Section {
+                Picker("开机画面", selection: deferred(Binding(
+                    get: { model.displayBootLogo },
+                    set: { model.setDisplayBootLogo($0) }
+                ))) {
+                    Text("roundDisplay 品牌").tag(0)
+                    Text("Citroën 字标").tag(1)
+                    Text("雪铁龙车标").tag(2)
+                    Text("C5X 车模").tag(4)
+                    Text("宝相花动画").tag(5)
+                }
+                .pickerStyle(.menu)
+            } header: {
+                Text("圆屏开机画面")
+            } footer: {
+                Text("下次开机时显示所选画面。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("开机画面")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 联动设置：消息提醒、音乐开关与消息弹窗停留。
+struct LinkageSettingsView: View {
+    @ObservedObject var model: AppModel
+    @AppStorage("rounddisplay.MessageNotificationsEnabled")
+    private var messageNotificationsEnabled = true
+    @AppStorage("rounddisplay.MusicPlayersEnabled")
+    private var musicPlayersEnabled = true
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("消息提醒", isOn: $messageNotificationsEnabled)
+            } header: {
+                Text("消息提醒")
+            } footer: {
+                Text("微信、短信与来电横幅转发到圆屏。需要系统通知权限与配套越狱插件。")
+            }
+
+            Section {
+                Toggle("音乐", isOn: $musicPlayersEnabled)
+            } header: {
+                Text("音乐")
+            } footer: {
+                Text("在圆屏音乐页显示当前播放器、歌名、封面与歌词，并支持上一首 / 播放 / 下一首。")
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    LabeledContent("消息弹窗停留",
+                                   value: "\(model.noticeHoldSeconds) 秒")
+                    Slider(value: deferred(Binding(
+                        get: { Double(model.noticeHoldSeconds) },
+                        set: { model.setNoticeHoldSeconds(Int($0.rounded())) }
+                    )), in: 2...20, step: 1)
+                    .tint(Moto.ink)
+                    .accessibilityLabel("消息弹窗停留时长")
+                }
+            } header: {
+                Text("消息弹窗")
+            } footer: {
+                Text(noticeHoldFooter)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("联动设置")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var noticeHoldFooter: String {
+        if model.deviceReady && !model.device.supportsNoticeHold {
+            return "需更新圆屏固件后才能自定义停留时长。"
+        }
+        return "在圆屏上点一下横幅，或上下滑动，可以提前关闭。"
     }
 }
 

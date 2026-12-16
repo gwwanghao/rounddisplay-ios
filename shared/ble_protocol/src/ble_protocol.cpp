@@ -16,6 +16,7 @@ constexpr std::size_t kMaxInstructionBytes = 95;
 constexpr std::size_t kMaxMediaSourceBytes = 31;
 constexpr std::size_t kMaxTrackTitleBytes = 63;
 constexpr std::size_t kMaxArtistNameBytes = 47;
+constexpr std::size_t kMaxMediaLyricLineBytes = 95;
 constexpr std::int64_t kMaxMapSceneCoordinateDeltaE6 = 100'000;
 
 class Writer {
@@ -563,6 +564,36 @@ Error validate(const MediaState& value) {
   return Error::None;
 }
 
+Error validate(const MediaLyrics& value) {
+  if (value.previous_line.size() > kMaxMediaLyricLineBytes ||
+      value.current_line.size() > kMaxMediaLyricLineBytes ||
+      value.next_line.size() > kMaxMediaLyricLineBytes) {
+    return Error::StringTooLong;
+  }
+  return Error::None;
+}
+
+Error validate(const ThemeStyle& value) {
+  if (value.theme >= kThemeBackgroundThemeCount) return Error::OutOfRange;
+  if ((value.flags & static_cast<std::uint8_t>(
+           ~(kThemeSpeedBorderFlag | kThemeStyleResetFlag))) != 0U) {
+    return Error::OutOfRange;
+  }
+  if (value.position_border_px > 12U || value.speed_border_px > 12U) {
+    return Error::OutOfRange;
+  }
+  const std::uint32_t colors[] = {
+      value.progress_arc, value.road_name,     value.route,
+      value.road_net,     value.maneuver,      value.remain_distance,
+      value.position_marker, value.position_border, value.speed,
+      value.speed_border,
+  };
+  for (const std::uint32_t color : colors) {
+    if (color > 0xFFFFFFU) return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const MapScene& value) {
   if (value.coordinate_system != CoordinateSystem::Gcj02) {
     return valid_coordinate_system(value.coordinate_system)
@@ -642,7 +673,8 @@ Error validate(const DisplaySettings& value) {
   // 0 = 经典墨黑，16 = 街景。
   if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 16U)
     return Error::InvalidEnum;
-  if (value.has_boot_logo && value.boot_logo > 4U) return Error::InvalidEnum;
+  // 0 品牌 / 1 Citroen 字标 / 2 雪铁龙车标 / 3 自定义 / 4 C5X 车模 / 5 宝相花动画。
+  if (value.has_boot_logo && value.boot_logo > 5U) return Error::InvalidEnum;
   if (value.has_calibration &&
       (value.rotation_tenths_deg < -100 || value.rotation_tenths_deg > 100 ||
        value.offset_x < -40 || value.offset_x > 40 ||
@@ -955,6 +987,26 @@ BytesResult encode_payload(const T& value) {
     writer.string_u8(value.source_name);
     writer.string_u8(value.track_title);
     writer.string_u8(value.artist_name);
+  } else if constexpr (std::is_same_v<T, MediaLyrics>) {
+    writer.u32(value.track_token);
+    writer.string_u8(value.previous_line);
+    writer.string_u8(value.current_line);
+    writer.string_u8(value.next_line);
+  } else if constexpr (std::is_same_v<T, ThemeStyle>) {
+    writer.u8(value.theme);
+    writer.u8(value.flags);
+    writer.u8(value.position_border_px);
+    writer.u8(value.speed_border_px);
+    writer.u24(value.progress_arc);
+    writer.u24(value.road_name);
+    writer.u24(value.route);
+    writer.u24(value.road_net);
+    writer.u24(value.maneuver);
+    writer.u24(value.remain_distance);
+    writer.u24(value.position_marker);
+    writer.u24(value.position_border);
+    writer.u24(value.speed);
+    writer.u24(value.speed_border);
   } else if constexpr (std::is_same_v<T, MapScene>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.scene_revision);
@@ -1370,6 +1422,19 @@ MessageResult decode_media_state(ByteView payload) {
   return decoded_result(std::move(value), reader);
 }
 
+MessageResult decode_media_lyrics(ByteView payload) {
+  Reader reader(payload);
+  MediaLyrics value;
+  if (begin_payload(reader)) {
+    value.track_token = reader.u32();
+    value.previous_line = reader.string_u8(kMaxMediaLyricLineBytes);
+    value.current_line = reader.string_u8(kMaxMediaLyricLineBytes);
+    value.next_line = reader.string_u8(kMaxMediaLyricLineBytes);
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
 MessageResult decode_map_scene(ByteView payload) {
   Reader reader(payload);
   MapScene value;
@@ -1575,6 +1640,29 @@ MessageResult decode_face_settings(ByteView payload) {
   FaceSettings value;
   if (begin_payload(reader)) {
     value.mask = reader.u16();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_theme_style(ByteView payload) {
+  Reader reader(payload);
+  ThemeStyle value;
+  if (begin_payload(reader)) {
+    value.theme = reader.u8();
+    value.flags = reader.u8();
+    value.position_border_px = reader.u8();
+    value.speed_border_px = reader.u8();
+    value.progress_arc = reader.u24();
+    value.road_name = reader.u24();
+    value.route = reader.u24();
+    value.road_net = reader.u24();
+    value.maneuver = reader.u24();
+    value.remain_distance = reader.u24();
+    value.position_marker = reader.u24();
+    value.position_border = reader.u24();
+    value.speed = reader.u24();
+    value.speed_border = reader.u24();
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2143,6 +2231,12 @@ bool MediaState::operator==(const MediaState& rhs) const noexcept {
                   rhs.artist_name);
 }
 
+bool MediaLyrics::operator==(const MediaLyrics& rhs) const noexcept {
+  return std::tie(track_token, previous_line, current_line, next_line) ==
+         std::tie(rhs.track_token, rhs.previous_line, rhs.current_line,
+                  rhs.next_line);
+}
+
 bool ActionCameraState::operator==(const ActionCameraState& rhs) const noexcept {
   return std::tie(brand, state, battery_percent, elapsed_s, camera_token,
                   camera_name) ==
@@ -2200,6 +2294,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::TrafficDeviation;
         } else if constexpr (std::is_same_v<T, MediaState>) {
           return MessageType::MediaState;
+        } else if constexpr (std::is_same_v<T, MediaLyrics>) {
+          return MessageType::MediaLyrics;
         } else if constexpr (std::is_same_v<T, MapScene>) {
           return MessageType::MapScene;
         } else if constexpr (std::is_same_v<T, ActionCameraState>) {
@@ -2222,6 +2318,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::CarouselAsset;
         } else if constexpr (std::is_same_v<T, ThemeBackgroundChunk>) {
           return MessageType::ThemeBackground;
+        } else if constexpr (std::is_same_v<T, ThemeStyle>) {
+          return MessageType::ThemeStyle;
         } else if constexpr (std::is_same_v<T, NavFrameChunk>) {
           return MessageType::NavFrameChunk;
         } else if constexpr (std::is_same_v<T, TouchGesture>) {
@@ -2255,6 +2353,7 @@ MessageResult decode_message(MessageType type, ByteView payload) {
     case MessageType::TrafficDeviation:
       return decode_traffic_deviation(payload);
     case MessageType::MediaState: return decode_media_state(payload);
+    case MessageType::MediaLyrics: return decode_media_lyrics(payload);
     case MessageType::MapScene: return decode_map_scene(payload);
     case MessageType::DisplaySettings: return decode_display_settings(payload);
     case MessageType::MediaArtwork: return decode_media_artwork(payload);
@@ -2280,6 +2379,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_transport_mode(payload);
     case MessageType::FaceSettings:
       return decode_face_settings(payload);
+    case MessageType::ThemeStyle:
+      return decode_theme_style(payload);
   }
   return {{}, Error::UnknownMessageType, 0};
 }
