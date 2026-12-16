@@ -150,7 +150,7 @@ enum OpenStreetMapTileDownloader {
         // Sheds and garages below that never become visible on a 466px screen.
         let latitude = tileLatitude(tile)
         let metresPerUnit = 40_075_016.686 * cos(latitude * .pi / 180)
-            / Double(256 << buildingZoom)
+            / Double(4_096 << buildingZoom)
         let minimumAreaUnits = 25.0 / max(0.01, metresPerUnit * metresPerUnit)
         var candidates: [(area: Double, points: [OfflineMapPointE6])] = []
         for feature in layer.features where feature.type == 3 {
