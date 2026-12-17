@@ -49,42 +49,103 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    // 选项卡式选择：每个主题一张实时渲染的圆屏预览图。
-                    HStack(spacing: 10) {
+                    // 四张独立主题整合为两组日夜主题对。
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10)
+                        ],
+                        spacing: 10
+                    ) {
                         ThemeOptionCard(
-                            title: "经典-墨黑",
-                            isSelected: model.displayTheme == 0
+                            title: "经典夜-白",
+                            isSelected: model.displayThemePair == 0
                         ) {
-                            ClassicFacePreview(theme: .ink, side: 68)
+                            ZStack {
+                                ClassicFacePreview(theme: .ink, side: 54)
+                                    .offset(x: -8, y: -4)
+                                ClassicFacePreview(theme: .street, side: 54)
+                                    .offset(x: 8, y: 4)
+                            }
                         }
-                        .onTapGesture { model.setDisplayTheme(0) }
-                        .accessibilityIdentifier("home-theme-ink")
+                        .onTapGesture { model.setDisplayThemePair(0) }
+                        .accessibilityIdentifier("home-theme-classic-pair")
                         ThemeOptionCard(
-                            title: "街景",
-                            isSelected: model.displayTheme == 16
+                            title: "3D夜-白",
+                            isSelected: model.displayThemePair == 1
                         ) {
-                            ClassicFacePreview(theme: .street, side: 68)
+                            ZStack {
+                                Tile3DFacePreview(side: 54)
+                                    .offset(x: -8, y: -4)
+                                Tile3DFacePreview(side: 54, day: true)
+                                    .offset(x: 8, y: 4)
+                            }
                         }
-                        .onTapGesture { model.setDisplayTheme(16) }
-                        .accessibilityIdentifier("home-theme-mist")
-                        ThemeOptionCard(
-                            title: "3D 瓦片",
-                            isSelected: model.displayTheme == 17
-                        ) {
-                            Tile3DFacePreview(side: 68)
-                        }
-                        .onTapGesture { model.setDisplayTheme(17) }
-                        .accessibilityIdentifier("home-theme-tile3d")
-                        ThemeOptionCard(
-                            title: "3D 视角",
-                            isSelected: model.displayTheme == 18
-                        ) {
-                            Tile3DFacePreview(side: 68, cardHUD: true)
-                        }
-                        .onTapGesture { model.setDisplayTheme(18) }
-                        .accessibilityIdentifier("home-theme-tile3d-card")
+                        .onTapGesture { model.setDisplayThemePair(1) }
+                        .accessibilityIdentifier("home-theme-tile3d-pair")
                     }
-                    Text("墨黑：纯黑底 + 白色路线；街景：浅色地图 + 品红路线 + 橙色贴边进度环；3D 瓦片：真实路网按 42° 俯角透视，建筑带侧墙；3D 视角：同一套透视底图，导航信息收成顶部卡片 + 底部车速胶囊。")
+                    Toggle("按时段自动切换夜 / 白", isOn: Binding(
+                        get: { model.themeAutoSwitchEnabled },
+                        set: { model.setThemeAutoSwitchEnabled($0) }
+                    ))
+                    .accessibilityIdentifier("theme-auto-switch")
+                    if model.themeAutoSwitchEnabled {
+                        DatePicker(
+                            "夜间开始",
+                            selection: Binding(
+                                get: {
+                                    Calendar.current.date(
+                                        bySettingHour: model.nightStartMinutes / 60,
+                                        minute: model.nightStartMinutes % 60,
+                                        second: 0, of: Date()
+                                    ) ?? Date()
+                                },
+                                set: { date in
+                                    let parts = Calendar.current.dateComponents(
+                                        [.hour, .minute], from: date
+                                    )
+                                    model.setNightStartMinutes(
+                                        (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                                    )
+                                }
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+                        DatePicker(
+                            "白天开始",
+                            selection: Binding(
+                                get: {
+                                    Calendar.current.date(
+                                        bySettingHour: model.nightEndMinutes / 60,
+                                        minute: model.nightEndMinutes % 60,
+                                        second: 0, of: Date()
+                                    ) ?? Date()
+                                },
+                                set: { date in
+                                    let parts = Calendar.current.dateComponents(
+                                        [.hour, .minute], from: date
+                                    )
+                                    model.setNightEndMinutes(
+                                        (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+                                    )
+                                }
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+                        Text("每天 \(timeText(model.nightStartMinutes)) 至 \(timeText(model.nightEndMinutes)) 使用夜景，其余时间使用白景；当前为\(model.displayThemeIsNight ? "夜" : "白")景。")
+                            .font(.footnote)
+                            .foregroundStyle(Moto.inkSecondary)
+                    } else {
+                        Picker("手动显示", selection: Binding(
+                            get: { model.displayThemeIsNight },
+                            set: { model.setDisplayThemeNight($0) }
+                        )) {
+                            Text("夜").tag(true)
+                            Text("白").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    Text("每组主题共用同一套布局与几何，只切换夜/白色板。3D 夜使用纯黑背景；自动切换由手机按时间执行，连接圆屏后立即同步。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -143,14 +204,15 @@ struct HomeSettingsCards: View {
                 }
                 .padding(16)
                 .motoCard()
-                entryButton("演示导航", systemImage: "play") {
-                    model.startDemoNavigation()
-                }
-                .accessibilityIdentifier("demo-navigation-button")
                 entryButton("离线地图", systemImage: "arrow.down.to.line") {
                     present(.maps)
                 }
                 .accessibilityIdentifier("map-downloads-button")
+                entryButton("演示导航", systemImage: "play.circle") {
+                    model.startDemoNavigation()
+                }
+                .disabled(model.isNavigationActive)
+                .accessibilityIdentifier("demo-navigation-button")
                 NavigationLink {
                     GatewaySettingsForm(model: model)
                 } label: {
@@ -193,7 +255,11 @@ struct HomeSettingsCards: View {
 
     private var pagesSummary: String {
         let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
-        return "\(model.displayThemeName) · \(visible.count + 1) 页"
+        return "\(model.displayThemePairName) · \(visible.count + 1) 页"
+    }
+
+    private func timeText(_ minutes: Int) -> String {
+        String(format: "%02d:%02d", minutes / 60, minutes % 60)
     }
 
     private func entryRow(_ title: String, systemImage: String, value: String? = nil) -> some View {
@@ -306,81 +372,167 @@ struct ThemeOptionCard<Preview: View>: View {
     }
 }
 
-/// 3D 瓦片主题缩略图：与固件 MOTO_NAV_STYLE_TILE_3D 同一套观感（0015 深蓝、
-/// 42° 俯角、建筑带侧墙），只是静态示意，不接导航数据。
+/// 3D 夜（17）与 3D 日（18）主题缩略图：同一套 45° 透视路网，仅切换日夜配色。
 struct Tile3DFacePreview: View {
     var side: CGFloat = 76
-    /// 3D 视角（卡片 HUD，nav_style 18）沿用同一套透视底图，只在预览里叠出
-    /// 顶部信息卡与底部车速胶囊，好让它和 3D 瓦片在选卡上区分得开。
-    var cardHUD: Bool = false
+    var day: Bool = false
 
-    private static let skyColor = Color(red: 0x0B / 255.0, green: 0x11 / 255.0, blue: 0x18 / 255.0)
-    private static let groundColor = Color(red: 0x1A / 255.0, green: 0x22 / 255.0, blue: 0x2B / 255.0)
-    private static let roadColor = Color(red: 0x33 / 255.0, green: 0x3F / 255.0, blue: 0x4C / 255.0)
-    private static let routeColor = Color(red: 0x2F / 255.0, green: 0x7B / 255.0, blue: 0xEF / 255.0)
-    private static let roofColor = Color(red: 0x24 / 255.0, green: 0x2E / 255.0, blue: 0x39 / 255.0)
-    private static let wallColor = Color(red: 0x14 / 255.0, green: 0x1C / 255.0, blue: 0x24 / 255.0)
+    private static let nightSky = Color.black
+    private static let nightGround = Color.black
+    private static let nightMajor = rgb(0x3C4959)
+    private static let nightMinor = rgb(0x333F4C)
+    private static let nightRoof = rgb(0x242E39)
+    private static let nightWall = rgb(0x141C24)
+    private static let nightRoute = rgb(0x1F5BB0)
+    private static let nightEdge = rgb(0x0F2E58)
+
+    private static let daySky = rgb(0xD8E7F6)
+    private static let dayNearHorizon = rgb(0xEEF5FC)
+    private static let dayHorizon = rgb(0xC9D4E2)
+    private static let dayGround = rgb(0xFFFFFF)
+    private static let dayMajor = rgb(0xFAFAFA)
+    private static let dayMinor = rgb(0xFAFAFA)
+    private static let dayRoof = rgb(0xE8E8E8)
+    private static let dayWall = rgb(0xC8C8C8)
+    private static let dayRoute = rgb(0x1A73E8)
+    private static let dayEdge = rgb(0x0B4C97)
+    private static let contactShadow = rgb(0x141C24)
+
+    private var groundColor: Color { day ? Self.dayGround : Self.nightGround }
+    private var majorColor: Color { day ? Self.dayMajor : Self.nightMajor }
+    private var minorColor: Color { day ? Self.dayMinor : Self.nightMinor }
+    private var roofColor: Color { day ? Self.dayRoof : Self.nightRoof }
+    private var wallColor: Color { day ? Self.dayWall : Self.nightWall }
+    private var routeColor: Color { day ? Self.dayRoute : Self.nightRoute }
+    private var edgeColor: Color { day ? Self.dayEdge : Self.nightEdge }
 
     var body: some View {
         Canvas { context, size in
             let w = size.width
             let h = size.height
-            let horizon = h * 0.26
-            context.fill(Path(CGRect(x: 0, y: 0, width: w, height: h)),
-                         with: .color(Self.skyColor))
-            context.fill(Path(CGRect(x: 0, y: horizon, width: w, height: h - horizon)),
-                         with: .color(Self.groundColor))
-            // 主干道：底边最宽，向地平线收窄。
-            var road = Path()
-            road.move(to: CGPoint(x: w * 0.14, y: h))
-            road.addLine(to: CGPoint(x: w * 0.43, y: horizon * 1.45))
-            road.addLine(to: CGPoint(x: w * 0.46, y: horizon * 1.45))
-            road.addLine(to: CGPoint(x: w * 0.64, y: h))
-            road.closeSubpath()
-            context.fill(road, with: .color(Self.roadColor))
-            // 导航蓝路线压在主干道上。
-            var route = Path()
-            route.move(to: CGPoint(x: w * 0.52, y: h))
-            route.addCurve(to: CGPoint(x: w * 0.445, y: horizon * 1.55),
-                           control1: CGPoint(x: w * 0.50, y: h * 0.62),
-                           control2: CGPoint(x: w * 0.43, y: h * 0.42))
-            context.stroke(route, with: .color(Self.routeColor),
-                           style: StrokeStyle(lineWidth: side * 0.055, lineCap: .round))
-            // 两栋楼：先铺右侧墙，再铺抬升后的顶面。
-            for (x, top, width) in [(0.20, 0.50, 0.14), (0.66, 0.58, 0.16)] {
-                let body = CGRect(x: w * x, y: h * top, width: w * width, height: h * (0.90 - top))
-                let rise = body.height * 0.42
-                var wall = Path()
-                wall.move(to: CGPoint(x: body.maxX, y: body.maxY))
-                wall.addLine(to: CGPoint(x: body.maxX + body.width * 0.30, y: body.maxY - rise * 0.40))
-                wall.addLine(to: CGPoint(x: body.maxX + body.width * 0.30, y: body.minY - rise))
-                wall.addLine(to: CGPoint(x: body.maxX, y: body.minY))
-                wall.closeSubpath()
-                context.fill(wall, with: .color(Self.wallColor))
-                let roof = CGRect(x: body.minX, y: body.minY - rise,
-                                  width: body.width, height: body.height)
-                context.fill(Path(roof), with: .color(Self.roofColor))
+            let horizon = CGFloat(0)  // 地平线在屏外，缩略图顶部同样铺满地面
+            let skyRect = CGRect(x: 0, y: 0, width: w, height: horizon)
+            context.fill(Path(skyRect), with: .color(day ? Self.daySky : Self.nightSky))
+            if day {
+                let gradientHeight = h * 26 / 466
+                let gradientRect = CGRect(x: 0, y: horizon - gradientHeight,
+                                          width: w, height: gradientHeight)
+                context.fill(
+                    Path(gradientRect),
+                    with: .linearGradient(
+                        Gradient(colors: [Self.daySky, Self.dayNearHorizon]),
+                        startPoint: CGPoint(x: w * 0.5, y: gradientRect.minY),
+                        endPoint: CGPoint(x: w * 0.5, y: gradientRect.maxY)
+                    )
+                )
             }
+            context.fill(
+                Path(CGRect(x: 0, y: horizon, width: w, height: h - horizon)),
+                with: .color(groundColor)
+            )
+            context.fill(
+                Path(CGRect(x: 0, y: horizon, width: w, height: max(1, h / 466))),
+                with: .color(day ? Self.dayHorizon : Self.nightMinor.opacity(0.30))
+            )
+
+            // 次级道路与主干道都向 45° 俯角下的屏外地平线收窄。
+            var minorRoad = Path()
+            minorRoad.move(to: CGPoint(x: -w * 0.04, y: h * 0.61))
+            minorRoad.addLine(to: CGPoint(x: w * 0.455, y: horizon + h * 0.035))
+            minorRoad.addLine(to: CGPoint(x: w * 0.50, y: horizon + h * 0.055))
+            minorRoad.addLine(to: CGPoint(x: w * 0.16, y: h * 0.75))
+            minorRoad.closeSubpath()
+            context.fill(minorRoad, with: .color(minorColor))
+
+            var majorRoad = Path()
+            majorRoad.move(to: CGPoint(x: w * 0.10, y: h))
+            majorRoad.addLine(to: CGPoint(x: w * 0.455, y: horizon + h * 0.045))
+            majorRoad.addLine(to: CGPoint(x: w * 0.50, y: horizon + h * 0.045))
+            majorRoad.addLine(to: CGPoint(x: w * 0.72, y: h))
+            majorRoad.closeSubpath()
+            context.fill(majorRoad, with: .color(majorColor))
+
+            let depthScale = sin(45 * CGFloat.pi / 180)
+            let buildings: [(x: CGFloat, y: CGFloat, width: CGFloat, depth: CGFloat, height: CGFloat)] = [
+                (0.07, 0.60, 0.20, 0.15, 0.18),
+                (0.69, 0.65, 0.19, 0.13, 0.15),
+                (0.19, 0.45, 0.12, 0.09, 0.10)
+            ]
+            for building in buildings {
+                let frontLeft = CGPoint(x: w * building.x, y: h * building.y)
+                let frontRight = CGPoint(x: w * (building.x + building.width), y: h * building.y)
+                let depthX = w * building.depth * 0.48
+                let depthY = h * building.depth * depthScale
+                let backLeft = CGPoint(x: frontLeft.x + depthX, y: frontLeft.y - depthY)
+                let backRight = CGPoint(x: frontRight.x + depthX, y: frontRight.y - depthY)
+                let rise = h * building.height
+
+                var footprint = Path()
+                footprint.move(to: frontLeft)
+                footprint.addLine(to: frontRight)
+                footprint.addLine(to: backRight)
+                footprint.addLine(to: backLeft)
+                footprint.closeSubpath()
+                if day {
+                    var shadowContext = context
+                    shadowContext.translateBy(x: w * 6 / 76, y: h * 4 / 76)
+                    shadowContext.fill(footprint, with: .color(Self.contactShadow.opacity(0.08)))
+                }
+
+                var frontWall = Path()
+                frontWall.move(to: frontLeft)
+                frontWall.addLine(to: frontRight)
+                frontWall.addLine(to: CGPoint(x: frontRight.x, y: frontRight.y - rise))
+                frontWall.addLine(to: CGPoint(x: frontLeft.x, y: frontLeft.y - rise))
+                frontWall.closeSubpath()
+                context.fill(frontWall, with: .color(wallColor))
+
+                var sideWall = Path()
+                sideWall.move(to: frontRight)
+                sideWall.addLine(to: backRight)
+                sideWall.addLine(to: CGPoint(x: backRight.x, y: backRight.y - rise))
+                sideWall.addLine(to: CGPoint(x: frontRight.x, y: frontRight.y - rise))
+                sideWall.closeSubpath()
+                context.fill(sideWall, with: .color(wallColor))
+
+                var roof = Path()
+                roof.move(to: CGPoint(x: frontLeft.x, y: frontLeft.y - rise))
+                roof.addLine(to: CGPoint(x: frontRight.x, y: frontRight.y - rise))
+                roof.addLine(to: CGPoint(x: backRight.x, y: backRight.y - rise))
+                roof.addLine(to: CGPoint(x: backLeft.x, y: backLeft.y - rise))
+                roof.closeSubpath()
+                context.fill(roof, with: .color(roofColor))
+            }
+
+            // 路线最后绘制：15:9 的描边/线身比例，不透明度为 1。
+            var route = Path()
+            route.move(to: CGPoint(x: w * 0.54, y: h * 1.02))
+            route.addCurve(
+                to: CGPoint(x: w * 0.478, y: horizon + h * 0.055),
+                control1: CGPoint(x: w * 0.50, y: h * 0.67),
+                control2: CGPoint(x: w * 0.43, y: h * 0.43)
+            )
+            context.stroke(
+                route,
+                with: .color(edgeColor),
+                style: StrokeStyle(lineWidth: side * 0.075, lineCap: .round, lineJoin: .round)
+            )
+            context.stroke(
+                route,
+                with: .color(routeColor),
+                style: StrokeStyle(lineWidth: side * 0.043, lineCap: .round, lineJoin: .round)
+            )
         }
         .frame(width: side, height: side)
         .clipShape(Circle())
-        .overlay {
-            if cardHUD {
-                VStack {
-                    RoundedRectangle(cornerRadius: side * 0.10, style: .continuous)
-                        .fill(Color(red: 0x06 / 255.0, green: 0x09 / 255.0, blue: 0x0D / 255.0)
-                            .opacity(0.82))
-                        .frame(width: side * 0.70, height: side * 0.18)
-                        .padding(.top, side * 0.12)
-                    Spacer(minLength: 0)
-                    RoundedRectangle(cornerRadius: side * 0.12, style: .continuous)
-                        .fill(Color(red: 0x06 / 255.0, green: 0x09 / 255.0, blue: 0x0D / 255.0)
-                            .opacity(0.82))
-                        .frame(width: side * 0.46, height: side * 0.20)
-                        .padding(.bottom, side * 0.12)
-                }
-            }
-        }
+    }
+
+    private static func rgb(_ value: Int) -> Color {
+        Color(
+            red: Double((value >> 16) & 0xFF) / 255.0,
+            green: Double((value >> 8) & 0xFF) / 255.0,
+            blue: Double(value & 0xFF) / 255.0
+        )
     }
 }
 
@@ -572,15 +724,15 @@ struct ThemeBackgroundOption: Equatable {
 enum ThemeBackgroundStore {
     static let side = 466
     static let photoBytes = side * side * 2
-    /// 固件主题索引：0 墨黑，1 街景（2 为已下线的 GTA）。
+    /// 固件主题索引：0 墨黑，1 经典浅白（2 为已下线的 GTA）。
     static let themes = [0, 1]
 
     static func title(for theme: Int) -> String {
-        theme == 1 ? "街景" : "经典-墨黑"
+        theme == 1 ? "经典白" : "经典夜"
     }
 
     static func defaultColor(for theme: Int) -> Int {
-        theme == 1 ? 0x0E1012 : 0x050607
+        theme == 1 ? 0xF6F5F1 : 0x050607
     }
 
     private static var root: URL? {

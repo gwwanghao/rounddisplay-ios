@@ -145,11 +145,16 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
         AppModel.restoredPreference("DisplayBootLogo", valid: 0...5, fallback: 0)
-    /// 圆屏导航主题：0 = 墨黑，16 = 街景，20 = GTA 黑紫（与固件 nav_style 线值一致）。
+    /// 圆屏导航主题线值：0 = 经典夜，16 = 经典白，17 = 3D 夜，18 = 3D 白。
     @Published private(set) var displayTheme: Int =
         AppModel.normalizedTheme(
             AppModel.restoredPreference("DisplayTheme", valid: 0...20, fallback: 0)
         )
+    /// 用户选择的是一对日夜主题：0 = 经典夜-白，1 = 3D夜-白。
+    @Published private(set) var displayThemePair: Int = AppModel.restoredThemePair()
+    /// 开启后由手机按下面的夜间时段在所选主题对中自动切换夜/白。
+    @Published private(set) var themeAutoSwitchEnabled =
+        UserDefaults.standard.bool(forKey: "rounddisplay.ThemeAutoSwitchEnabled")
     /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
         UserDefaults.standard.bool(forKey: "rounddisplay.NightDimEnabled")
@@ -241,6 +246,14 @@ final class AppModel: ObservableObject {
         }
         let saved = defaults.integer(forKey: key)
         return valid.contains(saved) ? saved : fallback
+    }
+
+    private static func restoredThemePair() -> Int {
+        let savedTheme = normalizedTheme(
+            restoredPreference("DisplayTheme", valid: 0...20, fallback: 0)
+        )
+        let fallback = (savedTheme == 17 || savedTheme == 18) ? 1 : 0
+        return restoredPreference("DisplayThemePair", valid: 0...1, fallback: fallback)
     }
     @Published private(set) var navigationFailure: String?
     @Published private(set) var isNavigationActive = false
@@ -340,6 +353,7 @@ final class AppModel: ObservableObject {
         mapGatewayBaseURL = mapGateway
         surroundingMap = SurroundingMapStore(baseURL: mapGateway)
         recentPlaces = Self.loadRecentPlaces()
+        applyThemeSchedule()
         synchronizeDisplaySettings()
         bluetooth.updateFaceSettings(mask: UInt16(faceExpressionMask & 0x1FF))
         startNightDimClock()
@@ -1273,13 +1287,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private static func themePair(for theme: Int) -> Int {
+        (theme == 17 || theme == 18) ? 1 : 0
+    }
+
+    var displayThemePairName: String {
+        displayThemePair == 1 ? "3D夜-白" : "经典夜-白"
+    }
+
+    var displayThemeIsNight: Bool {
+        displayTheme == 0 || displayTheme == 17 || displayTheme == 20
+    }
+
     var displayThemeName: String {
         switch displayTheme {
-        case 16: return "街景"
-        case 17: return "3D 瓦片"
-        case 18: return "3D 视角"
+        case 16: return "经典白"
+        case 17: return "3D 夜"
+        case 18: return "3D 白"
         case 20: return "GTA 黑紫"
-        default: return "墨黑"
+        default: return "经典夜"
         }
     }
 
@@ -1684,16 +1710,53 @@ final class AppModel: ObservableObject {
 
     func setDisplayTheme(_ theme: Int) {
         let value = AppModel.normalizedTheme(theme)
-        guard value != displayTheme else { return }
+        let pair = AppModel.themePair(for: value)
+        guard value != displayTheme || pair != displayThemePair else { return }
         displayTheme = value
+        displayThemePair = pair
         UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayTheme")
+        UserDefaults.standard.set(pair, forKey: "rounddisplay.DisplayThemePair")
         synchronizeDisplaySettings()
     }
 
-    // MARK: 夜间调暗
+    func setDisplayThemePair(_ pair: Int) {
+        let pair = pair == 1 ? 1 : 0
+        let night = themeAutoSwitchEnabled ? isNightTimeWindowActive : displayThemeIsNight
+        let theme = pair == 1 ? (night ? 17 : 18) : (night ? 0 : 16)
+        guard pair != displayThemePair || theme != displayTheme else { return }
+        displayThemePair = pair
+        displayTheme = theme
+        UserDefaults.standard.set(pair, forKey: "rounddisplay.DisplayThemePair")
+        UserDefaults.standard.set(theme, forKey: "rounddisplay.DisplayTheme")
+        synchronizeDisplaySettings()
+    }
 
-    var isNightWindowActive: Bool {
-        guard nightDimEnabled else { return false }
+    func setDisplayThemeNight(_ night: Bool) {
+        let theme = displayThemePair == 1 ? (night ? 17 : 18) : (night ? 0 : 16)
+        setDisplayTheme(theme)
+    }
+
+    func setThemeAutoSwitchEnabled(_ enabled: Bool) {
+        themeAutoSwitchEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rounddisplay.ThemeAutoSwitchEnabled")
+        applyThemeSchedule()
+        synchronizeDisplaySettings()
+    }
+
+    @discardableResult
+    private func applyThemeSchedule() -> Bool {
+        guard themeAutoSwitchEnabled else { return false }
+        let night = isNightTimeWindowActive
+        let theme = displayThemePair == 1 ? (night ? 17 : 18) : (night ? 0 : 16)
+        guard theme != displayTheme else { return false }
+        displayTheme = theme
+        UserDefaults.standard.set(theme, forKey: "rounddisplay.DisplayTheme")
+        return true
+    }
+
+    // MARK: 夜间调暗与主题定时
+
+    var isNightTimeWindowActive: Bool {
         let now = Calendar.current.dateComponents(
             [.hour, .minute], from: Date()
         )
@@ -1702,6 +1765,10 @@ final class AppModel: ObservableObject {
         return nightStartMinutes < nightEndMinutes
             ? current >= nightStartMinutes && current < nightEndMinutes
             : current >= nightStartMinutes || current < nightEndMinutes
+    }
+
+    var isNightWindowActive: Bool {
+        nightDimEnabled && isNightTimeWindowActive
     }
 
     /// The brightness value that actually belongs on the wire right now.
@@ -1718,12 +1785,14 @@ final class AppModel: ObservableObject {
     func setNightStartMinutes(_ minutes: Int) {
         nightStartMinutes = min(1_439, max(0, minutes))
         UserDefaults.standard.set(nightStartMinutes, forKey: "rounddisplay.NightStart")
+        applyThemeSchedule()
         synchronizeDisplaySettings()
     }
 
     func setNightEndMinutes(_ minutes: Int) {
         nightEndMinutes = min(1_439, max(0, minutes))
         UserDefaults.standard.set(nightEndMinutes, forKey: "rounddisplay.NightEnd")
+        applyThemeSchedule()
         synchronizeDisplaySettings()
     }
 
@@ -1745,9 +1814,11 @@ final class AppModel: ObservableObject {
     }
 
     /// Re-pushes display settings when the night window state changed since
-    /// the last wire update, so the brightness flips without user action.
+    /// the last wire update, so brightness and the selected night/day theme
+    /// flip without user action.
     private func refreshNightDim() {
-        guard nightDimEnabled else { return }
+        let themeChanged = applyThemeSchedule()
+        guard nightDimEnabled || themeChanged else { return }
         synchronizeDisplaySettings()
     }
 
@@ -1825,11 +1896,13 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeDisplaySettings() {
+        // 后台恢复、重连或跨时段后的任何设置同步都先校正夜/白主题。
+        applyThemeSchedule()
         bluetooth.displayPageOrder = displayPages.packed
         bluetooth.updateDisplaySettings(
             brightness: UInt8(effectiveDisplayBrightness),
             order: displayPages.extendedOrder(),
-            // 墨黑 = 0，街景 = 16；与固件 nav_style 枚举一致。
+            // 经典夜 = 0，经典白 = 16，3D 夜 = 17，3D 白 = 18；与固件枚举一致。
             navStyle: UInt8(displayTheme),
             bootLogo: UInt8(displayBootLogo),
             rotationTenths: 0,

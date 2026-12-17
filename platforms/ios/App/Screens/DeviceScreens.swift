@@ -704,7 +704,7 @@ struct BootLogoView: View {
                     Text("Citroën 字标").tag(1)
                     Text("雪铁龙车标").tag(2)
                     Text("C5X 车模").tag(4)
-                    Text("宝相花动画").tag(5)
+                    Text("镂空车模").tag(5)
                 }
                 .pickerStyle(.menu)
             } header: {

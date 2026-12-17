@@ -5,6 +5,11 @@ import MotoNavigationCore
 /// It contains no route matching, maneuver progression, reroute or traffic policy.
 @MainActor
 final class SharedNavigationRuntime {
+    /// Below this speed a GNSS receiver's course is noise, so the display falls
+    /// back to the phone compass; above it the compass must not override travel
+    /// direction because the mount orientation is unrelated to where we ride.
+    static let kCourseTrustedSpeedMPS: Double = 2.0
+
     var onSnapshot: ((MotoNavCoreSnapshot) -> Void)?
     var onFailure: ((String) -> Void)?
     /// Latest standalone GNSS fix, available even before NavCore has built a
@@ -25,9 +30,11 @@ final class SharedNavigationRuntime {
     /// The demo source already emits 25 Hz fixes; dead reckoning is only for
     /// the roughly 1 Hz stream a real GNSS receiver provides.
     private var highFrequencySource = false
-    /// Compass heading of the phone, used instead of GNSS course so the
-    /// heading-up map follows the device even while the rider is stopped.
+    /// Compass heading of the phone. Only trusted while the rider is stopped:
+    /// on a handlebar mount the phone top points at the rider, so the compass is
+    /// roughly 180° away from the direction of travel while moving.
     private var deviceHeadingDeg: Double?
+    private var lastFixSpeedMPS: Double = 0
     private var activeRoute: ActiveRoute?
     private var destinationPOIID: String?
 
@@ -101,6 +108,7 @@ final class SharedNavigationRuntime {
         activeRoute = nil
         destinationPOIID = nil
         latestFix = nil
+        lastFixSpeedMPS = 0
         publish(bridge.cancelNavigation())
     }
 
@@ -132,6 +140,7 @@ final class SharedNavigationRuntime {
             }
         }
         lastAcceptedFixAt = fix.timestamp
+        lastFixSpeedMPS = max(0, fix.speedMps ?? 0)
         predictionBase = fix
         predictionDistanceM = 0
         lastPredictionAt = fix.timestamp
@@ -142,12 +151,18 @@ final class SharedNavigationRuntime {
     }
 
     private func pushFix(_ fix: NavigationFix) {
+        // 行进方向优先用 GNSS course：圆屏显示的是「往哪走」，不是「手机朝向哪」。
+        // 静止时 course 是随机噪声，才退回罗盘，让停车看地图也能跟着转头。
+        let useCourse = lastFixSpeedMPS >= Self.kCourseTrustedSpeedMPS
+        let headingDeg = useCourse
+            ? (fix.courseDeg ?? deviceHeadingDeg ?? .nan)
+            : (deviceHeadingDeg ?? fix.courseDeg ?? .nan)
         let commands = bridge.pushFixLongitude(
             fix.coordinate.longitudeDeg,
             latitude: fix.coordinate.latitudeDeg,
             accuracyM: fix.horizontalAccuracyM,
             speedMPS: fix.speedMps ?? 0,
-            headingDeg: deviceHeadingDeg ?? fix.courseDeg ?? .nan,
+            headingDeg: headingDeg,
             timestampMs: UInt64(max(0, fix.timestamp.timeIntervalSince1970 * 1_000))
         )
         publish(commands)
@@ -208,6 +223,9 @@ final class SharedNavigationRuntime {
         guard let headingDeg, headingDeg.isFinite else { return }
         let state = bridge.snapshot.stateName
         guard state == "navigating" || state == "rerouting" else { return }
+        // NavCore 里这条通道会直接盖掉定位帧算出的朝向。骑行中每帧已经用 GNSS
+        // course 钉死了行进方向，罗盘再插进来会让圆屏来回甩，所以只在停车时接管。
+        guard lastFixSpeedMPS < Self.kCourseTrustedSpeedMPS else { return }
         publish(bridge.setDeviceHeadingDeg(headingDeg))
     }
 

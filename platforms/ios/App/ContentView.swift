@@ -56,8 +56,6 @@ struct ContentView: View {
             guard url.scheme == "motogps" else { return }
             sheet = nil
             switch url.host {
-            case "demo":
-                model.startDemoNavigation()
             case "device":
                 sheet = .device
             case "display":
@@ -66,6 +64,9 @@ struct ContentView: View {
             case "transport":
                 // 主屏小组件点「蓝牙 / Wi-Fi」：由 App 执行真正的通道切换。
                 model.toggleTransportFromWidget()
+            case "demo":
+                navigationMinimized = false
+                if !model.isNavigationActive { model.startDemoNavigation() }
             case "place":
                 let name = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                     .queryItems?
