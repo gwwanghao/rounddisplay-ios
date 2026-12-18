@@ -891,8 +891,7 @@ struct ClassicFacePreview: View {
         ride.zoneAverageKPH = 58
         ride.zoneLimitKPH = 60
         ride.zoneProgressPermille = 620
-        // 街景预览使用设计稿 S1 左转构图，墨黑保留右转预览。
-        ride.demoState = theme == .street ? 1 : 3
+        ride.demoState = 3
         return RoundFace(content: .ride(ride), theme: theme)
     }
 

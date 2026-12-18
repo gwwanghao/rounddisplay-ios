@@ -112,12 +112,14 @@ private final class MusicLyricsService {
               let result = root["result"] as? [String: Any],
               let songs = result["songs"] as? [[String: Any]], !songs.isEmpty
         else { return [] }
-        let song = durationSeconds > 0 ? (songs.min { lhs, rhs in
-            let left = (lhs["duration"] as? NSNumber)?.doubleValue ?? 0
-            let right = (rhs["duration"] as? NSNumber)?.doubleValue ?? 0
-            let target = Double(durationSeconds) * 1000
-            return abs(left - target) < abs(right - target)
-        } ?? songs[0]) : songs[0]
+        // 只按时长挑最近的一条经常选中翻唱/伴奏，而这类条目的歌词文件整篇是
+        // 制作名单，圆屏就一直显示「作词/作曲」。现在先要求歌手名对得上，再比时长。
+        let targetMs = Double(durationSeconds) * 1000
+        let wantArtist = normalize(artist)
+        let song = songs.min { lhs, rhs in
+            searchScore(lhs, targetMs: targetMs, wantArtist: wantArtist)
+                < searchScore(rhs, targetMs: targetMs, wantArtist: wantArtist)
+        } ?? songs[0]
         guard let id = (song["id"] as? NSNumber)?.int64Value else { return [] }
         var lyric = URLComponents(string: "https://music.163.com/api/song/lyric")!
         lyric.queryItems = [
@@ -176,12 +178,84 @@ private final class MusicLyricsService {
             }
             let line = rest.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
+            // 12-18 用户反馈「圆屏只显示作词作曲、没有歌词」：网易云与 LRCLIB 的
+            // 歌词文件开头就是制作名单（作词 : 周杰伦 / 曲：周杰伦 / 编曲：…），
+            // 翻唱条目更是整篇只有名单。这类行不是歌词，解析阶段直接丢掉。
+            guard !isCreditLine(line) else { continue }
             for timestamp in timestamps where timestamp >= 0 {
                 result.append(MusicLyricLine(seconds: timestamp, text: line))
                 if result.count >= 500 { return result.sorted { $0.seconds < $1.seconds } }
             }
         }
         return result.sorted { $0.seconds < $1.seconds }
+    }
+
+    /// 制作名单行的关键词表（冒号左侧、去空格与标点后小写比较）。只按整词匹配，
+    /// 避免把「歌曲」这类正常歌词误删。
+    private static let creditKeys: Set<String> = [
+        "作词", "作詞", "作曲", "编曲", "編曲", "作词作曲", "作詞作曲", "词", "詞", "曲",
+        "歌词", "歌詞", "歌词制作", "歌詞製作", "制作", "製作", "制作人", "製作人", "配唱",
+        "和声", "合声", "和聲", "演唱", "主唱", "原唱", "出品", "发行", "發行", "混音",
+        "录音", "錄音", "录音师", "母带", "吉他", "贝斯", "貝斯", "鼓", "弦乐", "监制",
+        "監製", "编配", "音乐制作", "program", "programming", "lyrics", "lyric",
+        "lyricist", "composer", "arranger", "arranged", "producer", "written",
+        "writer", "words", "music", "vocal", "vocals", "choir", "drums", "bass",
+        "guitar", "strings", "mixed", "mix", "recorded", "recording", "engineer",
+        "op", "sp", "isrc", "lrc", "kp",
+    ]
+
+    private static func isCreditLine(_ text: String) -> Bool {
+        guard let colon = text.firstIndex(of: ":") ?? text.firstIndex(of: "：") else {
+            return false
+        }
+        let key = normalize(text[text.startIndex..<colon])
+        return !key.isEmpty && key.count <= 12 && creditKeys.contains(key)
+    }
+
+    /// 搜索候选打分：时长差（毫秒）为主，歌手名对不上直接加 10 分钟，等于淘汰。
+    /// 第三方播放器（汽水、网易云在线曲）有时不下发时长，这时只按歌手筛，
+    /// 保留搜索接口自己的相关度顺序，别拿「最短的那条」当答案。
+    private static func searchScore(_ song: [String: Any], targetMs: Double,
+                                    wantArtist: String) -> Double {
+        let duration = (song["duration"] as? NSNumber)?.doubleValue ?? 0
+        var score = targetMs > 0 ? abs(duration - targetMs) : 0
+        if !wantArtist.isEmpty {
+            let matched = songArtistNames(song).contains { name in
+                name.contains(wantArtist) || wantArtist.contains(name)
+            }
+            if !matched { score += 600_000 }
+        }
+        return score
+    }
+
+    /// 网易云搜索结果里歌手名可能出现的位置不止一处，逐个取出来比较。
+    private static func songArtistNames(_ song: [String: Any]) -> [String] {
+        var names: [String] = []
+        if let artists = song["artists"] as? [[String: Any]] {
+            names += artists.compactMap { $0["name"] as? String }
+        }
+        if let artist = song["artist"] as? [String: Any],
+           let name = artist["name"] as? String {
+            names.append(name)
+        }
+        if let album = song["album"] as? [String: Any],
+           let artist = album["artist"] as? [String: Any],
+           let name = artist["name"] as? String {
+            names.append(name)
+        }
+        return names.map(normalize).filter { !$0.isEmpty }
+    }
+
+    /// 比较歌名/歌手用的归一化：小写并去掉空白、标点与符号。
+    private static func normalize(_ text: String) -> String {
+        let dropped = CharacterSet.whitespacesAndNewlines
+            .union(.punctuationCharacters)
+            .union(.symbols)
+        var output = ""
+        for scalar in text.lowercased().unicodeScalars where !dropped.contains(scalar) {
+            output.unicodeScalars.append(scalar)
+        }
+        return output
     }
 }
 
@@ -204,6 +278,9 @@ final class AppleMusicRemoteController: NSObject {
     private let lyricsService = MusicLyricsService()
     private var thirdPartyTask: Task<Void, Never>?
     private var thirdPartySample: (state: PhoneMediaState, updatedUptime: TimeInterval)?
+    private var positionToken: UInt32 = 0
+    private var positionSampled: Double = -1
+    private var positionUptime: TimeInterval = 0
 
     override init() {
         super.init()
@@ -328,7 +405,10 @@ final class AppleMusicRemoteController: NSObject {
             connected: true,
             playing: playing,
             trackToken: token,
-            positionSeconds: Self.clampedSeconds(player.currentPlaybackTime),
+            positionSeconds: Self.clampedSeconds(
+                resolvedPosition(player.currentPlaybackTime, duration: duration,
+                                 token: token, playing: playing)
+            ),
             durationSeconds: Self.clampedSeconds(duration),
             sourceName: "APPLE MUSIC",
             trackTitle: title?.isEmpty == false ? title! : "尚未播放",
@@ -433,6 +513,30 @@ final class AppleMusicRemoteController: NSObject {
 
     private func isActivelyPlaying(_ state: MPMusicPlaybackState) -> Bool {
         state == .playing || state == .seekingForward || state == .seekingBackward
+    }
+
+    /// 网易云、汽水这类第三方播放器是通过系统「正在播放」镜像读到标题和时长的，
+    /// 但它们的 currentPlaybackTime 经常不往前走。位置一旦固定在 0，歌词就永远停在
+    /// 第一句（而第一句通常是制作名单），圆屏看起来就是「只有作词作曲、没有歌词」。
+    /// 系统位置有变化时以系统为准；连续不变且确实在播放时按挂钟外推，上限是时长。
+    private func resolvedPosition(_ systemSeconds: Double, duration: Double,
+                                  token: UInt32, playing: Bool) -> Double {
+        guard systemSeconds.isFinite else { return 0 }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard playing, token != 0 else {
+            positionToken = token
+            positionSampled = systemSeconds
+            positionUptime = now
+            return systemSeconds
+        }
+        if token != positionToken || systemSeconds != positionSampled {
+            positionToken = token
+            positionSampled = systemSeconds
+            positionUptime = now
+            return systemSeconds
+        }
+        let estimate = systemSeconds + max(0, now - positionUptime)
+        return duration > 0 ? min(estimate, duration) : estimate
     }
 
     private func artwork(for item: MPMediaItem?, token: UInt32) -> Data? {

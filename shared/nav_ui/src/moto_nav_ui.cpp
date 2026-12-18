@@ -1,6 +1,7 @@
 #include "moto_nav_ui.h"
 #include "map_camera.hpp"
 #include "moto_color_fix.h"
+#include "moto_hud_tone.h"
 #include "nova_face.h"
 // 镂空车模开机动画使用用户提供的 C5X 车模线稿
 //（car_outline_logo.c，RGB565 位图，随开机画面一起淡入淡出）。
@@ -27,7 +28,7 @@ LV_FONT_DECLARE(moto_font_cjk_16);
 LV_FONT_DECLARE(moto_font_cjk_20);
 LV_FONT_DECLARE(moto_font_cjk_24);
 
-// 街景主题：背景 #0E1012 + 30px 点阵，由合成器直接绘制。
+// 路名/距离/单位/车速等专用烘焙字库（深色主题共用）。
 LV_FONT_DECLARE(moto_font_road_24);
 LV_FONT_DECLARE(moto_font_distance_102);
 LV_FONT_DECLARE(moto_font_unit_30);
@@ -74,16 +75,6 @@ constexpr lv_color_t kAmber = LV_COLOR_MAKE(0xE6, 0xC8, 0x4F);
 constexpr lv_color_t kRed = LV_COLOR_MAKE(0xFF, 0x4B, 0x43);
 constexpr lv_color_t kGreen = LV_COLOR_MAKE(0x69, 0xD4, 0x94);
 
-// 街景色板（ui设计/街景、车速时钟-街景、播放器-街景 共用同一套色值）。
-// 合成器逐像素画布要 RGB565，LVGL 控件要 lv_color_t，这里统一存 24 位十六进制。
-constexpr uint32_t kStreetPaperHex = 0xF7F4F9;   // 纸面
-constexpr uint32_t kStreetWhiteBgHex = 0xFFFFFF;  // 车速/音乐/表情页底：纯白
-constexpr uint32_t kStreetInkHex = 0x241E38;     // 主文字/描边
-constexpr uint32_t kStreetDimHex = 0x5C5570;     // 次要文字
-constexpr uint32_t kStreetAccentHex = 0xC85D10;  // 橙：光迹、进度、当前小时
-constexpr uint32_t kStreetCyanHex = 0x1E93B4;    // KM/H 单位
-constexpr uint32_t kStreetAlertHex = 0x9E2A2E;   // 限速牌红环、越限
-
 // Theme-dependent ink used by custom draw callbacks (maneuver glyph, lane
 // arrows). Updated by apply_navigation_theme() before the page is redrawn.
 lv_color_t nav_ink = kWhite;
@@ -102,22 +93,16 @@ lv_color_t nav_map_sky = LV_COLOR_MAKE(0x0B, 0x11, 0x18);
 lv_color_t nav_map_ground = LV_COLOR_MAKE(0x1A, 0x22, 0x2B);
 lv_color_t nav_map_building_roof = LV_COLOR_MAKE(0x24, 0x2E, 0x39);
 lv_color_t nav_map_building_wall = LV_COLOR_MAKE(0x14, 0x1C, 0x24);
-// Theme geometry knobs (466px design units). 墨黑: 9/4px roads, 10px route at
-// 80% opacity. 街景: 13/7px roads, 8px 品红路线压在 12px 深紫描边上。
+// Theme geometry knobs (466px design units). 墨黑: 9/4px roads, 12px 纯白路线
+// 无描边; 3D 夜: 11/5.5px roads, 9px 路线压在 15px 描边上。
 float nav_road_major_px = 9.0F;
 float nav_road_minor_px = 4.0F;
 int nav_route_alpha = 204;
 float nav_route_shadow_offset_y = 0.0F;
 bool nav_buildings_visible = true;
-bool nav_street_style = false;
-// 经典浅白（16）：街景下线后由墨黑反相而来——浅纸面 + 深墨路线，布局/几何
-// 复用墨黑那一套，只换色板。街景专属绘制（纸面圆盘、橙环）一律不再触发。
-bool nav_paper_style = false;
-// 白天 3D 与经典浅白共用浅底深字规则；街景专属布局仍只由 nav_street_style 控制。
-bool nav_light_theme = false;
 
 // ---------------------------------------------------------------------------
-// 3D 透视主视图（MOTO_NAV_STYLE_TILE_3D / TILE_3D_DAY）
+// 3D 透视主视图（MOTO_NAV_STYLE_TILE_3D）
 //
 // 现有主图是正射投影：presenter 已经把真实 OSM 路网/建筑轮廓换算到以车头为
 // 原点的屏幕坐标，map_point() 只做旋转 + 平移。这里不改数据链路，只在最后一步
@@ -129,17 +114,22 @@ bool nav_light_theme = false;
 // canvas_capsule / canvas_triangle 的 y 边界自然裁掉。
 constexpr float k3dCosPitch = 0.7071068F;  // cos 45°
 constexpr float k3dSinPitch = 0.7071068F;  // sin 45°
-// 俯角保持 45°，相机离地抬高到 240：地平线 = 308 - (f·tanθ + k3dRiderSy)
-// ≈ -31，位于屏幕顶部之外，画面顶部完全被地面/建筑铺满（用户要求「3D 导航
-// 顶部必须铺满，不能留天空」）。整屏无地平线也为后续整帧位图旋转提供了条件。
-constexpr float k3dCameraHeight = 240.0F;  // 设计 px
-constexpr float k3dCameraBack = 40.0F;     // 车后（设计 px）
+// 俯角保持 45°。12-17 用户反馈「3D 视角和路径/建筑的关系不好」，离线复现
+// project_ground() 做了参数扫描（sim_3d_nav.py）：相机从 240 抬到 280、车后从
+// 40 抬到 44 后，车头前方 0-300px 这段（≈526m，正是接近转弯点的可用区）从
+// 175.6 屏幕 px 涨到 190.4px，前方 300px 处的横向缩放 0.483→0.519，中远景
+// 细节多约 8%，而车头处楼高几乎不变（25.6→26.3px），不会把路挡得更死。
+// 代价是地平线从 -31 抬到 -88：画面顶部依旧全是地面/建筑，不出现天空
+// （用户此前明确要求「3D 导航顶部必须铺满，不能留天空」），整屏无地平线也
+// 继续为后续整帧位图旋转提供条件。
+constexpr float k3dCameraHeight = 280.0F;  // 设计 px
+constexpr float k3dCameraBack = 44.0F;     // 车后（设计 px）
 constexpr float k3dFocal =
-    k3dCameraBack * k3dCosPitch + k3dCameraHeight * k3dSinPitch;  // ≈197.99
+    k3dCameraBack * k3dCosPitch + k3dCameraHeight * k3dSinPitch;  // ≈229.10
 // 车头点相对投影中心的纵向偏移 f*(h·cosθ − back·sinθ)/f。
 constexpr float k3dRiderSy =
-    k3dCameraHeight * k3dCosPitch - k3dCameraBack * k3dSinPitch;  // ≈141.42
-// 地平线落在车头上方 f·tanθ + k3dRiderSy ≈ 339 处，308 - 339 = -31；
+    k3dCameraHeight * k3dCosPitch - k3dCameraBack * k3dSinPitch;  // ≈166.90
+// 地平线落在车头上方 f·tanθ + k3dRiderSy ≈ 396 处，308 - 396 = -88；
 // 车头固定 (233, 308)。
 constexpr int k3dHorizonY =
     308 - static_cast<int>(k3dFocal * k3dSinPitch / k3dCosPitch +
@@ -147,18 +137,11 @@ constexpr int k3dHorizonY =
 // 伪建筑高度（世界 px，按 building_class 分两档），屋顶抬升量在渲染时按深度缩放。
 constexpr float k3dBuildingRiseLow = 28.0F;
 constexpr float k3dBuildingRiseHigh = 44.0F;
-// 3D 夜 / 3D 日共用同一台相机；nav_tile_day 只切换色板与白天后期。
+// 3D 夜主题用的相机；色板与后期效果只有夜间一套。
 bool nav_tile_3d = false;
-bool nav_tile_day = false;
 // 屏幕 y 处的横向像素缩放（1 = 与 2D 主图同比例）、地平线屏幕 y，定义见 map_point 之前。
 float perspective_scale_at(float sy);
 int horizon_screen_y();
-// 街景地图裁剪圆半径：设计稿 R_MAP=206，按用户反馈整组外扩 11px 后取 217
-// （橙环内缘 219.5，纸面与环之间仍留设计稿那 9px 黑边），圆心 233,233。
-// 0 = 不裁剪。canvas_put / canvas_fill_span 每次画带期间查一次，装饰环画之前
-// 会清零，免得纸面之外的橙环与黑边被自己裁掉。
-constexpr int kStreetMapClipR = 217;
-int canvas_map_clip_r = 0;
 
 // 手机端为每个圆屏主题单独设置的背景：默认 / 纯色 / 照片。
 // 照片缓冲为面板字节序的 466x466 RGB565（PSRAM，归 UI 所有）。
@@ -170,8 +153,9 @@ struct ThemeBackgroundOverride {
 ThemeBackgroundOverride theme_backgrounds[3];
 std::uint32_t theme_bg_revision = 0;
 
+// 只剩深色主题，手机调色盘与壁纸固定用 0 号槽（1/2 号槽仍留给协议里的历史取值）。
 int nav_theme_index() {
-    return (nav_street_style || nav_paper_style) ? 1 : 0;
+    return 0;
 }
 
 // 手机端「主题设置」调色盘：每个主题一份覆盖值，0 表示跟随主题默认。
@@ -180,19 +164,19 @@ std::uint32_t theme_style_revision = 0;
 const moto_theme_style_t &active_theme_style() {
     return theme_styles[nav_theme_index()];
 }
-lv_color_t theme_color(std::uint32_t override_hex, lv_color_t fallback) {
+[[maybe_unused]] lv_color_t theme_color(std::uint32_t override_hex,
+                                        lv_color_t fallback) {
     return override_hex != 0U ? lv_color_hex(override_hex) : fallback;
 }
 ThemeBackgroundOverride &active_theme_background() {
     return theme_backgrounds[nav_theme_index()];
 }
 // 主显示（等待页 / 音乐页等 LVGL 页面）随导航主题取色。
+// 只剩深色主题，非导航页的前景字色固定为暗底亮字。
 lv_color_t page_ink() {
-    if(nav_light_theme) return lv_color_hex(kStreetInkHex);
     return LV_COLOR_MAKE(0xF5, 0xF7, 0xFA);
 }
 lv_color_t page_ink_dim() {
-    if(nav_light_theme) return lv_color_hex(kStreetDimHex);
     return LV_COLOR_MAKE(0x8A, 0x91, 0x99);
 }
 // Route inks and the map visibility flag are read by the single map surface
@@ -355,33 +339,19 @@ lv_color_t compensate_panel_color(lv_color_t c) {
 NavigationPalette navigation_palette(moto_nav_style_t style, bool night) {
     (void)night;
     NavigationPalette p{};
-    if(style == MOTO_NAV_STYLE_TILE_3D ||
-       style == MOTO_NAV_STYLE_TILE_3D_DAY) {
-        const bool day = style == MOTO_NAV_STYLE_TILE_3D_DAY;
-        p.background = day ? lv_color_hex(0xD8E7F6) : lv_color_hex(0x000000);
+    if(style == MOTO_NAV_STYLE_TILE_3D) {
+        // 3D 夜（17）：纯黑夜空 + 深蓝路线（按用户要求从 0x2F7BEF 压暗）。
+        p.background = lv_color_hex(0x000000);
         p.map_background = p.background;
-        p.land = day ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x000000);
-        p.road = day ? lv_color_hex(0xFAFAFA) : lv_color_hex(0x333F4C);
-        // 3D 夜路线蓝按用户要求加深变暗（原 0x2F7BEF）。
-        p.route = day ? lv_color_hex(0x1A73E8) : lv_color_hex(0x1F5BB0);
-        p.route_shadow = day ? lv_color_hex(0x0B4C97) : lv_color_hex(0x0F2E58);
-        p.ink = day ? lv_color_hex(0x1B2430) : lv_color_hex(0xF2F5F8);
-        p.ink_dim = day ? lv_color_hex(0x5A6673) : lv_color_hex(0x9AA6B2);
-        p.panel = day ? lv_color_hex(0xFFFFFF) : lv_color_hex(0x11161C);
-        return p;
-    }
-    if(style == MOTO_NAV_STYLE_CLASSIC_STREET) {
-        // 经典浅白（16）：墨黑的反相版本。HUD 布局与墨黑完全一致。
-        // 用户要求还原为纯白纸面（此前临时改过米黄）。
-        p.background = lv_color_hex(0xFFFFFF);      // 纸面（纯白）
-        p.map_background = p.background;
-        p.land = lv_color_hex(0xF1F1F1);            // 街块
-        p.road = lv_color_hex(0xDCDCDC);            // 路网
-        p.route = lv_color_hex(0x101318);           // 路线（墨黑的白线反相）
-        p.route_shadow = lv_color_hex(0xFFFFFF);
-        p.ink = lv_color_hex(0x11151A);
-        p.ink_dim = lv_color_hex(0x6B7075);
-        p.panel = lv_color_hex(0xFFFFFF);
+        p.land = lv_color_hex(0x000000);
+        p.road = lv_color_hex(0x333F4C);
+        // 12-18 用户「路径的颜色改浅色一点」：0x1F5BB0（亮度 41%）提到 0x4A8AD4
+        // （亮度 56%），阴影沿用原来的深蓝，保持「亮线 + 暗晕」的层次。
+        p.route = lv_color_hex(0x4A8AD4);
+        p.route_shadow = lv_color_hex(0x1F5BB0);
+        p.ink = lv_color_hex(0xF2F5F8);
+        p.ink_dim = lv_color_hex(0x9AA6B2);
+        p.panel = lv_color_hex(0x11161C);
         return p;
     }
     p.background = LV_COLOR_MAKE(0x00, 0x00, 0x00);
@@ -586,6 +556,7 @@ enum class MapGesture { Pending, Pan, Hold, Zoom, Rotate };
 
 struct Ui {
     lv_obj_t *screen = nullptr;
+    lv_obj_t *page_veil = nullptr;  // 非导航页的纯黑垫层
     lv_obj_t *pages[MOTO_UI_PAGE_COUNT]{};
     lv_obj_t *page_dots[MOTO_UI_PAGE_COUNT]{};
     lv_timer_t *page_dots_timer = nullptr;
@@ -747,7 +718,7 @@ struct Ui {
     bool navigation_route_request_in_flight = false;
 
     lv_obj_t *recording_dot = nullptr;
-    // 播放器页（ui设计/播放器-墨黑、播放器-街景）：屏幕只有边缘进度弧 r214、
+    // 播放器页（ui设计/播放器-墨黑）：屏幕只有边缘进度弧 r214、
     // 发丝轨 r203、游标和三行居中歌词，没有封面、曲名歌手、时间读数与按钮。
     lv_obj_t *music_rim = nullptr;        // 屏缘暗环 / 细环
     lv_obj_t *music_arc = nullptr;        // 边缘进度弧（MAIN 底轨 + INDICATOR 进度）
@@ -924,9 +895,10 @@ void draw_vehicle_marker(lv_event_t *event) {
                     static_cast<lv_value_precise_t>(cy + tl)};
         lv_draw_triangle(layer, &dsc);
     };
-    // A dark rim keeps the route-coloured arrow legible over light roads.
-    tri(half + px(2), tip + px(2), tail + px(2), nav_palette.map_background);
-    tri(half, tip, tail, nav_palette.route);
+    // 位置箭头统一成深灰外框 + 纯白芯（12-17 用户要求），和 classic HUD 那枚贴图
+    // 一样不再跟主题色；经典 HUD 存在时这枚三角标记是隐藏的，只有回退路径用得到。
+    tri(half + px(2), tip + px(2), tail + px(2), lv_color_hex(0x333333));
+    tri(half, tip, tail, lv_color_hex(0xFFFFFF));
 }
 
 /// Two sharp blades meeting at the centre, matching the reference compass:
@@ -1114,6 +1086,11 @@ void show_page(moto_ui_page_t page, bool reveal_on_same_page = false) {
             lv_obj_add_flag(ui.pages[i], LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_x(ui.pages[i], 0);
         }
+    }
+    // 只有导航页保留主题底色（地图/3D 夜都靠它），其余页面垫纯黑。
+    if(ui.page_veil != nullptr) {
+        lv_obj_set_flag(ui.page_veil, LV_OBJ_FLAG_HIDDEN,
+                        page == MOTO_UI_PAGE_NAVIGATION);
     }
     // The navigation page owns the panel through the compositor; every other
     // page is rendered by LVGL.
@@ -1399,8 +1376,7 @@ std::int16_t route_mask_max_x[kBandRows];
 // blitted through the board port flush, which applies the same correction, so
 // it must stay uncorrected here to avoid doing it twice.
 inline bool canvas_color_fix_active() {
-    // 两套白色主题严格按手机/主题色板原色输出，不做削红或灰阶抖动。
-    return !nav_light_theme && canvas_target.pixels != map_canvas.pixels;
+    return canvas_target.pixels != map_canvas.pixels;
 }
 
 inline std::uint16_t canvas_fix_wire(std::uint16_t wire, int x, int y) {
@@ -1467,28 +1443,6 @@ inline void canvas_put(int x, int y, std::uint16_t src, unsigned alpha) {
         const int dy = y - 226;
         if(dx * dx + dy * dy > 96 * 96) return;
     }
-    if(canvas_map_clip_r != 0 && canvas_target.mask == nullptr) {
-        // 圆盘裁剪按像素中心算覆盖度：整像素在圈内不动 alpha，跨界那一圈按比例
-        // 淡出。之前是 dx*dx+dy*dy>r*r 一刀切，街景地图外缘每行少一个像素，
-        // 圆周边上就是一圈肉眼可见的台阶（用户反馈「数字圆环都有锯齿」）。
-        const int dxi = x - 233;
-        const int dyi = y - 233;
-        const int r = canvas_map_clip_r;
-        const int d2 = dxi * dxi + dyi * dyi;
-        if(d2 >= (r + 2) * (r + 2)) return;
-        if(d2 > (r - 2) * (r - 2)) {
-            const float dx = static_cast<float>(x) + 0.5F - 233.0F;
-            const float dy = static_cast<float>(y) + 0.5F - 233.0F;
-            const float cov = static_cast<float>(r) + 0.5F -
-                              std::sqrt(dx * dx + dy * dy);
-            if(cov <= 0.0F) return;
-            if(cov < 1.0F) {
-                alpha = static_cast<unsigned>(static_cast<float>(alpha) * cov +
-                                              0.5F);
-                if(alpha == 0U) return;
-            }
-        }
-    }
     if(canvas_target.mask != nullptr) {
         if(alpha == 0U) return;
         const int r = y - canvas_target.origin_y;
@@ -1518,20 +1472,6 @@ inline void canvas_put(int x, int y, std::uint16_t src, unsigned alpha) {
     }
 }
 
-// 单个像素按 alpha 混到已有内容上（canvas_put 的收尾，供边界淡出复用）。
-inline void canvas_blend(int x, int y, std::uint16_t src, unsigned alpha) {
-    if(alpha == 0U) return;
-    std::uint16_t &pixel = canvas_row(y)[x];
-    if(alpha >= 255U) {
-        pixel = canvas_fix_wire(src, x, y);
-        return;
-    }
-    const std::uint16_t mixed =
-        canvas_mix(canvas_swapped(pixel), canvas_swapped(src), alpha);
-    pixel = canvas_swapped(canvas_color_fix_active()
-                               ? moto_color::fix565_at(mixed, x, y)
-                               : mixed);
-}
 
 inline void canvas_fill_span(int y, int first, int last, std::uint16_t src) {
     if((nav_style_effective & 3) == 3) {
@@ -1540,33 +1480,6 @@ inline void canvas_fill_span(int y, int first, int last, std::uint16_t src) {
         const int reach = static_cast<int>(std::sqrt(96 * 96 - dy * dy));
         first = std::max(first, 233 - reach);
         last = std::min(last, 233 + reach);
-    }
-    int solid_first = first;
-    int solid_last = last;
-    const bool clipped = canvas_map_clip_r != 0;
-    const float dy_f = static_cast<float>(y) + 0.5F - 233.0F;
-    const float r_f = static_cast<float>(canvas_map_clip_r);
-    if(clipped) {
-        const float ady = std::fabs(dy_f);
-        const float outer = r_f + 0.5F;
-        if(ady >= outer) return;
-        const float reach = std::sqrt(outer * outer - dy_f * dy_f);
-        first = std::max(first, static_cast<int>(std::ceil(232.5F - reach)));
-        last = std::min(last, static_cast<int>(std::floor(232.5F + reach)));
-        // 全覆盖的那一段直接铺，两侧各最多一格按覆盖度和底色混：圆盘外缘
-        // 因此是 1px 渐变而不是逐行取整的台阶。
-        const float inner_base = r_f - 0.5F;
-        const float inner = ady < inner_base
-            ? std::sqrt(inner_base * inner_base - dy_f * dy_f)
-            : 0.0F;
-        solid_first = std::max(
-            first, static_cast<int>(std::ceil(232.5F - inner)));
-        solid_last = std::min(
-            last, static_cast<int>(std::floor(232.5F + inner)));
-        if(solid_last < solid_first) {
-            solid_first = first;
-            solid_last = first - 1;  // 整行只剩淡出格
-        }
     }
     if(last < first) return;
     if(canvas_target.mask != nullptr) {
@@ -1583,26 +1496,11 @@ inline void canvas_fill_span(int y, int first, int last, std::uint16_t src) {
     }
     std::uint16_t *row = canvas_row(y);
     if(canvas_color_fix_active()) {
-        for(int x = solid_first; x <= solid_last; ++x) {
+        for(int x = first; x <= last; ++x) {
             row[x] = moto_color::fix565_wire_at(src, x, y);
         }
     } else {
-        for(int x = solid_first; x <= solid_last; ++x) row[x] = src;
-    }
-    if(!clipped) return;
-    const auto edge_alpha = [&](int x) -> unsigned {
-        const float dx = static_cast<float>(x) + 0.5F - 233.0F;
-        const float cov =
-            r_f + 0.5F - std::sqrt(dx * dx + dy_f * dy_f);
-        if(cov <= 0.0F) return 0U;
-        if(cov >= 1.0F) return 255U;
-        return static_cast<unsigned>(cov * 255.0F + 0.5F);
-    };
-    for(int x = first; x < solid_first; ++x) {
-        canvas_blend(x, y, src, edge_alpha(x));
-    }
-    for(int x = solid_last + 1; x <= last; ++x) {
-        canvas_blend(x, y, src, edge_alpha(x));
+        for(int x = first; x <= last; ++x) row[x] = src;
     }
 }
 
@@ -2155,12 +2053,17 @@ std::uint32_t map3d_static_key() {
     };
     mix(static_cast<std::uint32_t>(ui.map_pan_x));
     mix(static_cast<std::uint32_t>(ui.map_pan_y));
+    // map_ahead_y 是跟随相机随车速缓动的纵向偏移（follow_view 给到 0.085 屏高
+    // ≈40px），project_ground()/horizon_screen_y() 都吃它。之前漏进 key 会让
+    // 静态层在加减速期间判成「没变」而继续 memcpy 旧画面，等手机 1Hz 推新地图
+    // 时才整屏跳回去——就是「画面隔几秒跳一下再还原」的那一路。
+    mix(static_cast<std::uint32_t>(ui.map_ahead_y));
     std::uint32_t bits = 0;
     std::memcpy(&bits, &ui.map_cos, sizeof(bits));
     mix(bits);
     std::memcpy(&bits, &ui.map_sin, sizeof(bits));
     mix(bits);
-    mix(nav_tile_day ? 3U : 1U);
+    mix(1U);
     return hash;
 }
 
@@ -2259,21 +2162,6 @@ void canvas_3d_backdrop() {
     canvas_raw_fill_rows(canvas_min_y(), horizon, canvas_pixel(nav_map_sky));
     canvas_raw_fill_rows(horizon + 1, canvas_max_y(),
                          canvas_pixel(nav_map_ground));
-    if(nav_tile_day) {
-        // 白天：地平线上方 26 行由 #D8E7F6 渐变到 #EEF5FC，再用 1px
-        // #C9D4E2 收住地面。逐行写 32 位字，不走逐像素色彩补偿。
-        const lv_color_t sky_low = lv_color_hex(0xEEF5FC);
-        const int gradient_top = horizon - 26;
-        const int first = std::max(canvas_min_y(), gradient_top);
-        for(int y = first; y < horizon; ++y) {
-            const unsigned alpha = static_cast<unsigned>(
-                (y - gradient_top + 1) * 255 / 27);
-            canvas_raw_fill_rows(
-                y, y, canvas_pixel(mix_color_rgb(nav_map_sky, sky_low, alpha)));
-        }
-        canvas_raw_fill_rows(horizon, horizon, canvas_pixel(lv_color_hex(0xC9D4E2)));
-        return;
-    }
     canvas_raw_fill_rows(horizon, horizon, canvas_pixel(lv_color_mix(
                               nav_map_road, nav_map_ground, LV_OPA_30)));
 }
@@ -2429,6 +2317,9 @@ constexpr int kGeoSegmentCapacity = 320;
 GeoSegment geo_segments[kGeoSegmentCapacity];
 int geo_segment_count;
 int geo_route_start;
+// 路线里 casing（外圈投影）与线身的分界：没有 casing 时等于 geo_route_start。
+// 分带渲染要按这两段各混合一次，见 map_render_geometry 的 route_masked。
+int geo_route_casing_end;
 
 void geo_collect() {
     geo_segment_count = 0;
@@ -2480,6 +2371,7 @@ void geo_collect() {
     }
 
     geo_route_start = geo_segment_count;
+    geo_route_casing_end = geo_segment_count;
 
     if(ui.nav_route_point_count >= 2) {
         // 经典主题 casing 与线宽相同（10px），投影层完全被线身盖住，跳过省一遍。
@@ -2491,6 +2383,7 @@ void geo_collect() {
             geo_walk_filleted(ui.nav_route_points, ui.nav_route_point_count,
                               nav_route_shadow_offset_y, radius, shadow, push);
         }
+        geo_route_casing_end = geo_segment_count;
         const std::uint16_t ink = canvas_pixel(nav_route_ink);
         const float radius = static_cast<float>(nav_route_width) * 0.5F;
         geo_walk_filleted(ui.nav_route_points, ui.nav_route_point_count, 0.0F,
@@ -2498,12 +2391,27 @@ void geo_collect() {
     }
 }
 
-// 进度弧：顶部一段胶囊弧。描边中心 r217.5、胶囊半宽 5.5px（用户要求再细一点点），
-// 未走段那圈边框线半宽 2.2px（再细一档），外缘含抗锯齿约到 r225.7，离屏缘约 7px。
-//   · 已走段是实心胶囊，未走段只有一圈描边，环心必须是空的；
+// 进度弧：顶部一段胶囊弧。整条弧的边框线半宽 1.4px（2.8px 宽）常驻，与进度无关；
+// 里面的实心胶囊（半宽 4px，共 8px，浅灰）表示*剩余路程*。边框带心到中心线的距离是
+// kHalf + kLine，且按*无符号*距离算，于是它同时构成胶囊轮廓的上半边、下半边和两端
+// 的整圈——是一个闭合的药丸框，不是单侧描边（改成单侧会在端头留下开口钩子，12-17
+// 用户反馈「两端圆角错位」）。外缘含抗锯齿约到 r224.0，离屏缘约 9px；扫描窗口的内缘
+// 要和外缘一样收 band_outer（约 r206.7），只按填充外扩收会把下半边裁掉、上下粗细不一。
+//   · 出发时满填充 + 完整弧框；随路程推进端头从右端往左退，退掉的区段只剩空弧框；
+//     走完就是一条空框。环心始终是空的（12-17 用户第二轮纠正：「一开始就要有完整
+//     进度弧框和内容填充，填充随路程减少」，此前框只跟已走段走，出发时框是缺的）；
 //   · 不画辉光——外扩的柔和光晕会往环心弥散，把「空心」糊成一片，用户明确要求去掉；
-//   · 跨度 78°（以 12 点为中心左右各 39°），比上一版 70° 再长一点点；
-//   · 3D 夜弧白、3D 日弧黑，其余主题弧身跟调色盘；边框线一律纯白（暗主题）/纯黑（浅主题）。
+//   · 跨度 84°（以 12 点为中心左右各 42°），比上一版 78° 再加一点点（12-17 用户要求）；
+//   · 抗锯齿斜坡 1.4px（平台宽度不变，只把平台外的过渡拉长），且边框与填充叠着画
+//     而不是互斥，否则接合处会塌成一条虚线暗缝（用户反馈的「锯齿」）；
+//   · 每个像素按 ±0.25 取 4 个子点求平均（2x2 超采样）。1.4px 解析斜坡在 12 点那种
+//     近水平边上够用（边本身就是水平的，没有台阶可言），但弧的两端是 40° 以上的
+//     斜边：单点采样时边界像素只会落到 0.25 或 1.0 两档，中间没有过渡灰，斜边就
+//     直接啃成台阶——12-17 用户反馈「顶部没有锯齿 但是底部有」正是这个（顶部=水平段，
+//     底部=两端斜切段）。离线把 1x 与 8x 同公式真值对比过：1x 的 RMS 0.021、
+//     2x2 降到 0.004，3x3 只再降到 0.002 但要多花一倍算力，不值。整条弧每帧约
+//     2400 像素，4 倍采样约 2ms，在 16-25ms 的几何预算里吃得下。
+//   · 12-18 起弧身两主题统一浅灰 0xC4C8CC；边框线仍按 12-17 要求保持纯白满不透明度。
 //   · 胶囊帽必须坐在跨度*内侧*：路径端点按帽宽对应的角度回缩，圆帽正好顶到端点。
 //     之前端点不缩、圆帽判定又用「整圆」，两端各自往外多伸 8px 还套出一个空心圆环，
 //     看着就是「两端的圆角错位」（12-17 用户反馈）。
@@ -2513,21 +2421,26 @@ void geo_collect() {
 void canvas_progress_arc() {
     constexpr float kCx = 233.0F;
     constexpr float kCy = 233.0F;
-    constexpr float kMid = 217.5F;    // 胶囊变细后把中心顶高 1px，外缘仍贴着 r226.3
-    constexpr float kHalf = 5.5F;     // 11px 胶囊（上一版 13px）
-    constexpr float kOutline = 2.2F;  // 未走段描边半宽：1.1 → 3.3（×3）→ 2.2（再细）
+    constexpr float kMid = 216.5F;
+    constexpr float kHalf = 4.0F;      // 实心胶囊半宽（12-18 用户「整体细一点」5.0→4.0）
+    constexpr float kLine = 1.4F;      // 平台半宽 → 线宽 2.8（1.8→1.4）
+    constexpr float kRamp = 1.4F;    // 平台外的抗锯齿斜坡（原先隐含 1.0px，太短）
     constexpr float kRad = 0.0174532925199F;
-    constexpr float kStart = 309.0F;  // 右端点（12 点起顺时针 39°）
-    constexpr float kSpan = 78.0F;
-    const float anchor = kStart - kSpan;  // 231°：弧的左端
-    const float cap_deg = kHalf / kMid / kRad;  // 帽宽折算成的角度 ≈1.45°
+    constexpr float kStart = 312.0F;
+    constexpr float kSpan = 84.0F;
+    // 轨道中心线挪到实心段外侧。
+    constexpr float band_off = kHalf + kLine;
+    const float anchor = kStart - kSpan;  // 弧的左端
+    const float cap_deg = kHalf / kMid / kRad;  // 帽宽折算成的角度 ≈1.06°
     const float path_from = anchor + cap_deg;
     const float path_to = kStart - cap_deg;
+    // 实心段表示*剩余*路程：出发时铺满整条弧，之后端头 head 从右端往左退，退掉的
+    // 区段只剩常驻弧框（12-17 用户要求「一开始就有完整进度弧框和填充，随路程
+    // 推进内部填充减少」）。
     const float head =
         path_from + (path_to - path_from) *
-                        static_cast<float>(classic_arc_progress) / 100.0F;
+                        (100.0F - static_cast<float>(classic_arc_progress)) / 100.0F;
     const bool has_solid = head > path_from + 0.01F;
-    const bool has_remaining = head < path_to - 0.01F;
     auto ring_x = [&](float deg) {
         return kCx + kMid * std::cos(deg * kRad);
     };
@@ -2543,21 +2456,31 @@ void canvas_progress_arc() {
     const float atx = tan_x(path_from), aty = tan_y(path_from);
     const float btx = tan_x(path_to), bty = tan_y(path_to);
     const float htx = tan_x(head), hty = tan_y(head);
-    // 进度弧颜色：3D 主题（17 夜 / 18 日）固定白/黑，其余跟随主题调色盘。
-    // 手机端调色盘只有一个覆盖槽位，nav_theme_index() 只在浅色系才切槽，所以 3D
-    // 夜和经典夜共用同一份 progress_arc，跟着主题走永远拿不到用户要的黑白对比；
-    // 这里跟同函数里路网、建筑的写法一样按 3D 直接定色。
-    const std::uint16_t route_ink = canvas_pixel(nav_tile_3d
-        ? lv_color_hex(nav_light_theme ? 0x000000U : 0xFFFFFFU)
-        : theme_color(active_theme_style().progress_arc, nav_palette.route));
-    const unsigned route_opa = nav_light_theme ? 235U : 255U;
-    // 未走段那圈边框线不吃调色盘，暗主题纯白、浅主题纯黑（12-17 用户要求）。
-    // 用满不透明度：半透明白压黑出来的暗灰正是 565 下发紫/发绿的区段，纯黑纯白
+    // 进度弧颜色：12-18 先要「浅灰加细」，随后指定 HUD 统一 #F1E7D6，弧身（填充物）
+    // 跟着走这档暖象牙白。只剩墨黑 0 与 3D 夜 17 两个深色主题，不再按 nav_tile_3d
+    // 分支；手机端调色盘只有一个 progress_arc 覆盖槽、两主题共用，跟着主题走拿不到
+    // 确定色，所以这里和路网/建筑一样直接定色。设计色 #F1E7D6 也不能直出：565 取整
+    // 把 r=241 抬到 246、面板高亮度档再叠约 5 级红，moto_color_fix 又只管红蓝码相等的
+    // 中性像素，上屏就是发红的珊瑚色。这里和 classic HUD 共用 moto_hud_tone 的同一个旋钮。
+    constexpr std::uint32_t hud_ivory = moto_hud_tone(0xF1E7D6U);
+    const std::uint16_t route_ink = canvas_pixel(lv_color_hex(hud_ivory));
+    constexpr unsigned route_opa = 255U;
+    // 边框线不吃调色盘也不跟随弧身，保持纯白（12-17 用户要求「边框线也是纯黑或
+    // 纯白的」，12-18 两轮都只改弧身），空弧段靠它撑出轮廓。
+    // 用满不透明度：半透明白压黑出来的暗灰正是 565 下发紫/发绿的区段，纯白
     // 会被色彩校正直接跳过，观感才立得住。
-    const std::uint16_t ring_ink = canvas_pixel(
-        lv_color_hex(nav_light_theme ? 0x000000U : 0xFFFFFFU));
-    const float outer_radius = kMid + kHalf + kOutline;
-    const float hole_radius = kMid - kHalf - kOutline;
+    const std::uint16_t ring_ink = canvas_pixel(lv_color_hex(0xFFFFFFU));
+    // 环带最外缘 = 平台外沿 + 半个斜坡；扫描框按它算，否则两端圆帽最外那 0.2px
+    // 会被 y_last 切掉，看着就是帽形不圆。
+    const float band_outer = band_off + kLine + 0.5F * kRamp;
+    const float outer_radius = kMid + band_outer;
+    // 内缘必须和外缘对称地按 band_outer 收，不能只按填充的外扩（kHalf + kRamp）算。
+    // 边框带是无符号距离 |d-kMid| = kHalf+kLine，它在中心线两侧各出现一次，靠圆心
+    // 那一圈就是框的下半边，最内要到 kMid - band_outer。此前 hole_radius 取的是
+    // kMid - kHalf - kRamp（只到填充的外沿），于是下边框从 kMid-band_outer 到
+    // hole_radius 那 2.9px 根本没被扫描，画出来的下边线只剩不到半像素、上边线却有
+    // 1.8px——12-17 用户反馈「上弧线粗 下弧线细」。多留 0.5px 给子采样点。
+    const float hole_radius = kMid - band_outer - 0.5F;
     const float end_y = std::max(ay, by);  // 两端点关于竖直轴对称
 
     auto disc_dist = [](float px, float py, float ox, float oy) {
@@ -2573,7 +2496,7 @@ void canvas_progress_arc() {
         canvas_min_y(), static_cast<int>(std::floor(kCy - outer_radius)));
     const int y_last = std::min(
         canvas_max_y(),
-        static_cast<int>(std::ceil(end_y + kHalf + kOutline)));
+        static_cast<int>(std::ceil(end_y + band_outer)));
     for(int y = y_first; y <= y_last; ++y) {
         const float py = static_cast<float>(y) + 0.5F;
         const float dy = py - kCy;
@@ -2591,45 +2514,69 @@ void canvas_progress_arc() {
                 MOTO_UI_CANVAS_WIDTH - 1,
                 static_cast<int>(std::ceil(kCx + to_offset)));
             for(int x = x_first; x <= x_last; ++x) {
-                const float px = static_cast<float>(x) + 0.5F;
-                const float dx = px - kCx;
-                const float d = std::sqrt(dx * dx + dy * dy);
-                const float radial = std::fabs(d - kMid);
-                // 已走段：胶囊 [A, H]，区间外取端点距离 => 两端都是圆帽。
-                float d_solid = 1.0e6F;
-                if(has_solid) {
-                    const bool inside =
-                        (px - ax) * atx + (py - ay) * aty >= 0.0F &&
-                        (px - hx) * htx + (py - hy) * hty <= 0.0F;
-                    d_solid = inside
-                        ? radial
-                        : std::min(disc_dist(px, py, ax, ay),
-                                   disc_dist(px, py, hx, hy));
+                // 2x2 超采样：4 个子点各自算一遍覆盖度，再按均值落一次笔。
+                float ring_sum = 0.0F;
+                float solid_sum = 0.0F;
+                for(int sy = 0; sy < 2; ++sy) {
+                    const float qy = static_cast<float>(y) + (sy == 0 ? 0.25F : 0.75F);
+                    const float qdy = qy - kCy;
+                    for(int sx = 0; sx < 2; ++sx) {
+                        const float qx = static_cast<float>(x) + (sx == 0 ? 0.25F : 0.75F);
+                        const float qdx = qx - kCx;
+                        const float d = std::sqrt(qdx * qdx + qdy * qdy);
+                        const float radial = std::fabs(d - kMid);
+                        // 剩余段（实心）：胶囊 [A, H]，区间外取端点距离 => 两端都是圆帽。
+                        float d_solid = 1.0e6F;
+                        if(has_solid) {
+                            const bool inside =
+                                (qx - ax) * atx + (qy - ay) * aty >= 0.0F &&
+                                (qx - hx) * htx + (qy - hy) * hty <= 0.0F;
+                            d_solid = inside
+                                ? radial
+                                : std::min(disc_dist(qx, qy, ax, ay),
+                                           disc_dist(qx, qy, hx, hy));
+                        }
+                        // 边框是「整条弧常驻的轨道」：胶囊 [A, B] 的轮廓，与进度无关。
+                        // 之前它只覆盖已走段 [H, B]，于是出发时（H=B）整圈框消失，屏幕上
+                        // 只剩一根实心胶囊——用户要的是一开始就有完整弧框 + 满填充。
+                        // 带位置用的是到中心线的*无符号*距离 |d-kMid|，所以这条带在中心线
+                        // 两侧各有一次，两端再绕着圆帽转一整圈——合起来就是胶囊的*闭合*轮廓
+                        // （药丸形）。12-17 下一轮曾把它当成「空弧框变成两条同心细线」的缺陷
+                        // 改成只描外侧（有符号距离），结果端头绕到切线方向就断掉，留下一个
+                        // 开口的钩子，用户立刻反馈「两端圆角有点错位」。内侧那一圈不是多余的，
+                        // 它就是框的下半边，必须保留。
+                        const bool ring_inside =
+                            (qx - ax) * atx + (qy - ay) * aty >= 0.0F &&
+                            (qx - bx) * btx + (qy - by) * bty <= 0.0F;
+                        const float d_ring = ring_inside
+                            ? radial
+                            : std::min(disc_dist(qx, qy, ax, ay),
+                                       disc_dist(qx, qy, bx, by));
+                        solid_sum += has_solid
+                            ? clamp01((kHalf + kRamp - d_solid) / kRamp) : 0.0F;
+                        ring_sum += clamp01(
+                            (kLine + 0.5F * kRamp -
+                             std::fabs(d_ring - band_off)) /
+                            (0.5F + 0.5F * kRamp));
+                    }
                 }
-                // 未走段：胶囊 [H, B] 的轮廓，内部保持中空。
-                float d_rem = 1.0e6F;
-                if(has_remaining) {
-                    const bool inside =
-                        (px - hx) * htx + (py - hy) * hty >= 0.0F &&
-                        (px - bx) * btx + (py - by) * bty <= 0.0F;
-                    d_rem = inside
-                        ? radial
-                        : std::min(disc_dist(px, py, hx, hy),
-                                   disc_dist(px, py, bx, by));
+                // 先画常驻边框、再把实心填充压上去，两条都要落笔。之前是
+                // 「填充有覆盖就跳过边框」，而填充的平台只到 d=4.5、边框的平台从
+                // d=5.5 才开始，中间那一圈像素既拿不到边框（被 else 跳过）、填充
+                // 自己又只剩斜坡尾巴 —— 沿弧出一条 1px 的虚线暗缝，就是 12-17 用户
+                // 反馈的「进度弧有锯齿」。填充的平台外缘（d=5.0）与边框平台
+                // （d=5.5）重叠，canvas_put 本身是 alpha over，叠上去天然连续。
+                const unsigned ring_alpha =
+                    static_cast<unsigned>(ring_sum * 63.75F + 0.5F);
+                const unsigned solid_alpha =
+                    static_cast<unsigned>(solid_sum * 63.75F *
+                                              static_cast<float>(route_opa) / 255.0F +
+                                          0.5F);
+                if(ring_alpha > 0U) {
+                    canvas_put(x, y, ring_ink, ring_alpha);
                 }
-                const float solid_cov =
-                    has_solid ? clamp01(kHalf + 0.5F - d_solid) : 0.0F;
-                const float ring_cov =
-                    has_remaining
-                        ? clamp01(kOutline + 0.5F - std::fabs(d_rem - kHalf))
-                        : 0.0F;
-                if(solid_cov > 0.0F) {
-                    canvas_put(x, y, route_ink,
-                               static_cast<unsigned>(
-                                   solid_cov * route_opa + 0.5F));
-                } else if(ring_cov > 0.0F) {
-                    canvas_put(x, y, ring_ink,
-                               static_cast<unsigned>(ring_cov * 255.0F + 0.5F));
+                if(solid_alpha > 0U) {
+                    canvas_put(x, y, route_ink, solid_alpha);
                 }
             }
         };
@@ -2638,168 +2585,6 @@ void canvas_progress_arc() {
             paint_span(inner_x, outer_x);
         } else {
             paint_span(-outer_x, outer_x);
-        }
-    }
-}
-
-// 街景地图纸面：整带涂满，由 canvas_map_clip_r 裁成 kStreetMapClipR 圆盘。
-void canvas_street_map_disc() {
-    const std::uint16_t paper = canvas_pixel(lv_color_hex(kStreetPaperHex));
-    for(int y = canvas_min_y(); y <= canvas_max_y(); ++y) {
-        canvas_fill_span(y, 0, MOTO_UI_CANVAS_WIDTH - 1, paper);
-    }
-}
-
-// 街景外圈（gen.js wArc）：整组按 +11px 外扩（用户反馈环太靠内），r217 以外
-// 补黑边，r215 压一道 5px 暗环，r226 画 13px 橙环；开口从设计稿的 6 点 40°
-// 改成 12 点 20°（圆头收边），让顶部车速读数区不再被环切断。
-// 与墨黑的进度弧不同，这条环不随路线进度变化，只是把浅色地图托住。
-// `with_bezel` 为 false 时（用户自选纯色/照片底图）保留照片铺到屏缘，只画环。
-void canvas_street_frame_ring(bool with_bezel) {
-    canvas_map_clip_r = 0;  // 环画在纸面之外，不能被地图裁剪吃掉
-    constexpr float kCx = 233.0F;
-    constexpr float kCy = 233.0F;
-    constexpr float kScreenR = 233.0F;  // 圆屏物理半径，超出被面板遮罩裁掉
-    constexpr float kMapR = 217.0F;     // 纸面外缘
-    constexpr float kEdgeR = 215.0F;    // rgba(10,10,12,0.50)
-    constexpr float kEdgeHalf = 2.5F;
-    constexpr float kMid = 226.0F;      // 13px 橙环描边中心（219.5..232.5）
-    constexpr float kHalf = 6.5F;
-    constexpr float kRad = 0.0174532925199F;
-    // 开口居中在正上方（270°），半开口 10° → tan(10°)，用它代替 atan2。
-    constexpr float kGapTan = 0.1763269807F;
-    const std::uint16_t bezel = canvas_pixel(lv_color_hex(0x0A0A0C));
-    const std::uint16_t accent = canvas_pixel(lv_color_hex(0xC85D10));
-    const float cap_sx = kCx + kMid * std::cos(260.0F * kRad);
-    const float cap_sy = kCy + kMid * std::sin(260.0F * kRad);
-    const float cap_ex = kCx + kMid * std::cos(280.0F * kRad);
-    const float cap_ey = kCy + kMid * std::sin(280.0F * kRad);
-
-    auto disc_cov = [](float px, float py, float ox, float oy, float radius) {
-        const float dx = px - ox, dy = py - oy;
-        const float d2 = dx * dx + dy * dy;
-        const float r = radius + 0.5F;
-        if(d2 >= r * r) return 0.0F;
-        const float v = r - std::sqrt(d2);
-        return v >= 1.0F ? 1.0F : v;
-    };
-
-    // 1) 黑边环带：照片/纯色底图会盖满整屏，装饰环必须坐在黑边上。
-    //    内缘按覆盖度淡入（与 canvas_fill_span 的纸面裁剪同一套半径约定），
-    //    否则整数跨度会把刚做出来的 1px 纸面渐变重新啃出台阶。
-    const int screen_last = MOTO_UI_CANVAS_WIDTH - 1;
-    for(int y = canvas_min_y(); with_bezel && y <= canvas_max_y(); ++y) {
-        const float dy = static_cast<float>(y) + 0.5F - kCy;
-        const float ady = std::fabs(dy);
-        if(ady >= kScreenR) continue;
-        const float screen_x = std::sqrt(kScreenR * kScreenR - dy * dy);
-        const int lo = std::max(0, static_cast<int>(std::ceil(kCx - screen_x)));
-        const int hi = std::min(screen_last,
-                                static_cast<int>(std::floor(kCx + screen_x)));
-        if(ady < kMapR + 0.5F) {
-            const float outer_x =
-                std::sqrt((kMapR + 0.5F) * (kMapR + 0.5F) - dy * dy);
-            const float inner_base = kMapR - 0.5F;
-            const float inner_x = ady < inner_base
-                ? std::sqrt(inner_base * inner_base - dy * dy)
-                : 0.0F;
-            const int l_out = static_cast<int>(std::floor(232.5F - outer_x));
-            const int r_out = static_cast<int>(std::ceil(232.5F + outer_x));
-            const int l_in = static_cast<int>(std::ceil(232.5F - inner_x));
-            const int r_in = static_cast<int>(std::floor(232.5F + inner_x));
-            canvas_fill_span(y, lo, l_out, bezel);
-            canvas_fill_span(y, r_out, hi, bezel);
-            const auto bezel_cov = [&](int x) -> unsigned {
-                const float dx = static_cast<float>(x) + 0.5F - kCx;
-                const float d = std::sqrt(dx * dx + dy * dy);
-                const float cov = d - inner_base;
-                if(cov <= 0.0F) return 0U;
-                if(cov >= 1.0F) return 255U;
-                return static_cast<unsigned>(cov * 255.0F + 0.5F);
-            };
-            for(int x = l_out + 1; x < l_in && x <= hi; ++x) {
-                canvas_blend(x, y, bezel, bezel_cov(x));
-            }
-            for(int x = r_in + 1; x <= r_out - 1 && x >= lo; ++x) {
-                canvas_blend(x, y, bezel, bezel_cov(x));
-            }
-        } else {
-            canvas_fill_span(y, lo, hi, bezel);
-        }
-    }
-
-    // 2) 橙环 + 圆头：逐行只求两个径向区间，区间内一次 sqrt 判覆盖。
-    const float r_out = kMid + kHalf + 0.5F;
-    const float r_in = kMid - kHalf - 0.5F;
-    for(int y = canvas_min_y(); y <= canvas_max_y(); ++y) {
-        const float py = static_cast<float>(y) + 0.5F;
-        const float dy = py - kCy;
-        const float ady = std::fabs(dy);
-        if(ady >= r_out) continue;
-        const float xo = std::sqrt(r_out * r_out - dy * dy);
-        const float xi = ady < r_in ? std::sqrt(r_in * r_in - dy * dy) : 0.0F;
-        const bool above = dy < 0.0F;
-        for(int side = -1; side <= 1; side += 2) {
-            int first, last;
-            if(xi <= 0.0F) {
-                if(side > 0) continue;  // 跨心行只走一趟
-                first = static_cast<int>(kCx - xo);
-                last = static_cast<int>(kCx + xo);
-            } else {
-                first = side < 0 ? static_cast<int>(kCx - xo)
-                                 : static_cast<int>(kCx + xi);
-                last = side < 0 ? static_cast<int>(kCx - xi)
-                                : static_cast<int>(kCx + xo);
-            }
-            for(int x = first; x <= last; ++x) {
-                const float px = static_cast<float>(x) + 0.5F;
-                const float dx = px - kCx;
-                const float d = std::sqrt(dx * dx + dy * dy);
-                float cov = 0.0F;
-                if(!above || std::fabs(dx) >= ady * kGapTan) {
-                    const float v = kHalf + 0.5F - std::fabs(d - kMid);
-                    if(v > 0.0F) cov = v >= 1.0F ? 1.0F : v;
-                }
-                cov = std::max(cov, disc_cov(px, py, cap_ex, cap_ey, kHalf));
-                cov = std::max(cov, disc_cov(px, py, cap_sx, cap_sy, kHalf));
-                const unsigned alpha = static_cast<unsigned>(cov * 255.0F + 0.5F);
-                if(alpha != 0U) canvas_put(x, y, accent, alpha);
-            }
-        }
-    }
-
-    // 3) 暗环：压在纸面外缘，把裁剪硬边吃掉。
-    const float e_out = kEdgeR + kEdgeHalf + 0.5F;
-    const float e_in = kEdgeR - kEdgeHalf - 0.5F;
-    for(int y = canvas_min_y(); y <= canvas_max_y(); ++y) {
-        const float py = static_cast<float>(y) + 0.5F;
-        const float dy = py - kCy;
-        const float ady = std::fabs(dy);
-        if(ady >= e_out) continue;
-        const float xo = std::sqrt(e_out * e_out - dy * dy);
-        const float xi = ady < e_in ? std::sqrt(e_in * e_in - dy * dy) : 0.0F;
-        for(int side = -1; side <= 1; side += 2) {
-            int first, last;
-            if(xi <= 0.0F) {
-                if(side > 0) continue;
-                first = static_cast<int>(kCx - xo);
-                last = static_cast<int>(kCx + xo);
-            } else {
-                first = side < 0 ? static_cast<int>(kCx - xo)
-                                 : static_cast<int>(kCx + xi);
-                last = side < 0 ? static_cast<int>(kCx - xi)
-                                : static_cast<int>(kCx + xo);
-            }
-            for(int x = first; x <= last; ++x) {
-                const float px = static_cast<float>(x) + 0.5F;
-                const float dx = px - kCx;
-                const float d = std::sqrt(dx * dx + dy * dy);
-                const float v = kEdgeHalf + 0.5F - std::fabs(d - kEdgeR);
-                if(v <= 0.0F) continue;
-                const unsigned alpha = static_cast<unsigned>(
-                    (v >= 1.0F ? 1.0F : v) * 127.0F + 0.5F);
-                if(alpha != 0U) canvas_put(x, y, bezel, alpha);
-            }
         }
     }
 }
@@ -2831,29 +2616,19 @@ void render_3d_buildings() {
         ++count;
     }
 
-    const std::uint16_t shadow = canvas_pixel(lv_color_hex(0x141C24));
     for(int i = 0; i < count; ++i) {
         const std::uint8_t footprint = order[i];
         const MapPolyline &poly = ui.nav_building_lines[footprint];
         lv_color_t wall_ink = nav_map_building_wall;
         lv_color_t roof_ink = nav_map_building_roof;
-        if(nav_tile_day) {
-            const float haze = std::clamp(
-                (1.0F - building_view_scale(poly)) * 0.35F, 0.0F, 0.30F);
-            const unsigned alpha = static_cast<unsigned>(haze * 255.0F);
-            wall_ink = mix_color_rgb(wall_ink, nav_map_ground, alpha);
-            roof_ink = mix_color_rgb(roof_ink, nav_map_ground, alpha);
-            // 接触阴影使用地面轮廓，屏幕偏移固定为 (+6,+4)，8% 不透明度。
-            for(std::uint16_t t = 0; t < poly.triangle_index_count; t += 3) {
-                lv_point_precise_t triangle[3];
-                for(int corner = 0; corner < 3; ++corner) {
-                    triangle[corner] = poly.points[poly.triangles[t + corner]];
-                    triangle[corner].x += 6.0F;
-                    triangle[corner].y += 4.0F;
-                }
-                canvas_triangle(triangle, shadow, 20);
-            }
-        }
+        // 远景雾化：越远的楼越往地面色靠，把画面顶部那条被极度压缩的「楼墙」
+        // 拆出层次。12-17 用户嫌 3D 的路径/建筑关系不好，夜间也开，但上限压到
+        // 0.18，否则墨黑整屏发灰、对比没了。
+        const float haze = std::clamp(
+            (1.0F - building_view_scale(poly)) * 0.26F, 0.0F, 0.18F);
+        const unsigned alpha = static_cast<unsigned>(haze * 255.0F);
+        wall_ink = mix_color_rgb(wall_ink, nav_map_ground, alpha);
+        roof_ink = mix_color_rgb(roof_ink, nav_map_ground, alpha);
         const std::uint16_t wall = canvas_pixel(wall_ink);
         // 背光侧再压 7%（文档 §4.4），让四棱柱在平面上有体积感。
         const std::uint16_t wall_dark = canvas_pixel(
@@ -2911,10 +2686,7 @@ void map_render_geometry(bool opaque_land) {
         const std::uint16_t background =
             canvas_pixel(lv_obj_get_style_bg_color(ui.screen, LV_PART_MAIN));
         const std::uint16_t land = canvas_pixel(nav_map_land);
-        // 经典浅白：纸面 #F6F5F1 与街块 #E6E4DE 只差 16 级，混 140/255 就只剩
-        // 9 级差，整张地图像蒙了层雾；跟街景一样提到 235。墨黑维持原值。
-        const unsigned mix =
-            (nav_street_style || nav_paper_style) ? 235U : 140U;
+        const unsigned mix = 140U;
         const std::uint16_t fill = opaque_land
             ? canvas_swapped(canvas_mix(canvas_swapped(background),
                                         canvas_swapped(land), mix))
@@ -2937,8 +2709,7 @@ void map_render_geometry(bool opaque_land) {
 
     if(nav_tile_3d) {
         // 主干道中线虚线：3D 透视下给出明确的车道指向，次干道不画。
-        const std::uint16_t lane_ink = canvas_pixel(
-            nav_tile_day ? lv_color_hex(0xC9D4E2) : lv_color_hex(0x5A6878));
+        const std::uint16_t lane_ink = canvas_pixel(lv_color_hex(0x5A6878));
         for(int i = 0; i < geo_route_start; ++i) {
             const GeoSegment &segment = geo_segments[i];
             if(segment.radius < 4.5F) continue;
@@ -2959,46 +2730,61 @@ void map_render_geometry(bool opaque_land) {
     } else {
         draw_background_roads();
     }
-    // 路线按设计稿 65% 不透明度（比上一版 75% 再透一点）。相邻段圆头
-    // 重叠处若逐段混合会叠加出更亮的圆斑（折点越多越明显），所以先画进 8 位
-    // 覆盖掩码（重叠取 max），再整带统一混合一次。合成器按 16 行带状推送，掩码
-    // 也只占 16 行；整幅画布（非合成器回退路径）直接不透明绘制。
+    // 3D：建筑改到路线之前画（12-17 用户反馈「画面路径和建筑物的关系不好」）。
+    // 原来是建筑最后压上来，离线复现 map_render_geometry() 的绘制顺序实测有
+    // ~9% 的路线像素被楼体盖成断线，而那些楼几乎都在路线之后（更远）——遮挡
+    // 方向本身就不对。圆屏上路线是唯一必须连续可读的元素，所以让它压过楼体，
+    // 空间关系改由接触阴影、背光侧墙压暗和随距离收窄的路宽来表达。
+    if(nav_tile_3d && nav_buildings_visible &&
+       ui.nav_building_footprint_count != 0) {
+        render_3d_buildings();
+    }
+    // 路线整体按 nav_route_alpha 给定不透明度（12-18 用户「路径加 20% 透明度」
+    // -> 两主题都取 204/255）。相邻段圆头重叠处若逐段混合会叠加出更亮的圆斑
+    // （折点越多越明显），所以先画进 8 位覆盖掩码（重叠取 max），再整带统一混合
+    // 一次。casing 与线身是两个颜色，必须各清各的掩码分别混合，否则会退化成
+    // 单色；掩码只占 kBandRows 行，多清一次的成本比折点亮斑便宜。整幅画布
+    // （非合成器回退路径）仍直接不透明绘制。
     const bool route_masked = geo_route_start < geo_segment_count &&
-        nav_route_shadow_width <= nav_route_width &&
-        canvas_target.rows <= kBandRows;
+                              canvas_target.rows <= kBandRows;
     if(route_masked) {
         const int rows = canvas_target.rows;
-        std::memset(route_mask, 0,
-                    static_cast<std::size_t>(rows) * MOTO_UI_CANVAS_WIDTH);
-        for(int r = 0; r < rows; ++r) {
-            route_mask_min_x[r] = MOTO_UI_CANVAS_WIDTH;
-            route_mask_max_x[r] = -1;
-        }
-        canvas_target.mask = route_mask;
-        for(int i = geo_route_start; i < geo_segment_count; ++i) {
-            const GeoSegment &segment = geo_segments[i];
-            if(segment.y_max < band_min || segment.y_min > band_max) continue;
-            canvas_capsule(segment.x0, segment.y0, segment.x1, segment.y1,
-                           segment.radius, segment.color);
-        }
-        canvas_target.mask = nullptr;
-        const std::uint16_t ink = geo_segments[geo_route_start].color;
-        for(int r = 0; r < rows; ++r) {
-            const int lo = route_mask_min_x[r];
-            const int hi = route_mask_max_x[r];
-            if(hi < lo) continue;
-            const std::uint8_t *const mask_row =
-                route_mask + static_cast<std::size_t>(r) * MOTO_UI_CANVAS_WIDTH;
-            const int y = band_min + r;
-            for(int x = lo; x <= hi; ++x) {
-                const unsigned m = mask_row[x];
-                if(m != 0U) {
-                    // 墨黑设计稿 stroke-opacity 0.8；街景为不透明品红路线（见
-                    // nav_route_alpha 赋值），这里按主题给定 alpha。
-                    canvas_put(x, y, ink,
-                               (m * static_cast<unsigned>(nav_route_alpha) +
-                                127U) /
-                                   255U);
+        const int bounds[3] = {geo_route_start, geo_route_casing_end,
+                               geo_segment_count};
+        for(int pass = 0; pass + 1 < 3; ++pass) {
+            const int from = bounds[pass];
+            const int to = bounds[pass + 1];
+            if(from >= to) continue;
+            std::memset(route_mask, 0,
+                        static_cast<std::size_t>(rows) * MOTO_UI_CANVAS_WIDTH);
+            for(int r = 0; r < rows; ++r) {
+                route_mask_min_x[r] = MOTO_UI_CANVAS_WIDTH;
+                route_mask_max_x[r] = -1;
+            }
+            canvas_target.mask = route_mask;
+            for(int i = from; i < to; ++i) {
+                const GeoSegment &segment = geo_segments[i];
+                if(segment.y_max < band_min || segment.y_min > band_max) continue;
+                canvas_capsule(segment.x0, segment.y0, segment.x1, segment.y1,
+                               segment.radius, segment.color);
+            }
+            canvas_target.mask = nullptr;
+            const std::uint16_t ink = geo_segments[from].color;
+            for(int r = 0; r < rows; ++r) {
+                const int lo = route_mask_min_x[r];
+                const int hi = route_mask_max_x[r];
+                if(hi < lo) continue;
+                const std::uint8_t *const mask_row =
+                    route_mask + static_cast<std::size_t>(r) * MOTO_UI_CANVAS_WIDTH;
+                const int y = band_min + r;
+                for(int x = lo; x <= hi; ++x) {
+                    const unsigned m = mask_row[x];
+                    if(m != 0U) {
+                        canvas_put(x, y, ink,
+                                   (m * static_cast<unsigned>(nav_route_alpha) +
+                                    127U) /
+                                       255U);
+                    }
                 }
             }
         }
@@ -3011,12 +2797,6 @@ void map_render_geometry(bool opaque_land) {
         }
     }
 
-    // 3D：建筑最后画，压在道路与路线上，路线只在建筑根部露出——
-    // 这样才有「路径贴着地面、建筑立在路侧」的空间关系。
-    if(nav_tile_3d && nav_buildings_visible &&
-       ui.nav_building_footprint_count != 0) {
-        render_3d_buildings();
-    }
     // In compositor mode the rings are part of the background fill, which
     // already visits every pixel.
     if(!opaque_land) canvas_rings();
@@ -3138,21 +2918,7 @@ void draw_map_surface(lv_event_t *event) {
         lv_area_t ground{object_area.x1, horizon + 1, object_area.x2,
                          object_area.y2};
         if(ground.y2 >= ground.y1) lv_draw_rect(layer, &band, &ground);
-        if(nav_tile_day) {
-            const lv_color_t sky_low = lv_color_hex(0xEEF5FC);
-            const int gradient_top = horizon - 26;
-            const int first = std::max<int>(object_area.y1, gradient_top);
-            for(int y = first; y < horizon; ++y) {
-                const unsigned alpha = static_cast<unsigned>(
-                    (y - gradient_top + 1) * 255 / 27);
-                band.bg_color = mix_color_rgb(nav_map_sky, sky_low, alpha);
-                lv_area_t row{object_area.x1, y, object_area.x2, y};
-                lv_draw_rect(layer, &band, &row);
-            }
-            band.bg_color = lv_color_hex(0xC9D4E2);
-        } else {
-            band.bg_color = lv_color_mix(nav_map_road, nav_map_ground, LV_OPA_30);
-        }
+        band.bg_color = lv_color_mix(nav_map_road, nav_map_ground, LV_OPA_30);
         lv_area_t line{object_area.x1, horizon, object_area.x2, horizon};
         lv_draw_rect(layer, &band, &line);
     }
@@ -3173,24 +2939,6 @@ void draw_map_surface(lv_event_t *event) {
             if(nav_tile_3d) {
                 lv_color_t wall_color = nav_map_building_wall;
                 lv_color_t roof_color = nav_map_building_roof;
-                if(nav_tile_day) {
-                    const float haze = std::clamp(
-                        (1.0F - building_view_scale(poly)) * 0.35F,
-                        0.0F, 0.30F);
-                    const unsigned alpha = static_cast<unsigned>(haze * 255.0F);
-                    wall_color = mix_color_rgb(wall_color, nav_map_ground, alpha);
-                    roof_color = mix_color_rgb(roof_color, nav_map_ground, alpha);
-                    fill.color = lv_color_hex(0x141C24);
-                    fill.opa = 20;
-                    for(std::uint16_t t = 0; t < poly.triangle_index_count; t += 3) {
-                        for(int corner = 0; corner < 3; ++corner) {
-                            fill.p[corner] = poly.points[poly.triangles[t + corner]];
-                            fill.p[corner].x += object_area.x1 + 6.0F;
-                            fill.p[corner].y += object_area.y1 + 4.0F;
-                        }
-                        lv_draw_triangle(layer, &fill);
-                    }
-                }
                 const lv_color_t wall_dark = mix_color_rgb(
                     wall_color, LV_COLOR_MAKE(0x00, 0x00, 0x00), 18);
                 fill.opa = LV_OPA_COVER;
@@ -3347,7 +3095,7 @@ void set_map_polyline_points(lv_obj_t *object, const lv_point_precise_t *points,
     lv_obj_invalidate(object);
 }
 
-// The classic HUD (shared/nav_classic, 墨黑/街景 references) draws the rider
+// The classic HUD (shared/nav_classic, 墨黑/3D 夜 references) draws the rider
 // arrow at native (233, 308). The presenter still projects geometry into the
 // legacy 360-unit frame (rider at px(196) = 253.7), so re-anchor the whole
 // scene onto the classic arrow; otherwise the route floats ~54px above it.
@@ -5106,8 +4854,7 @@ void draw_connection_symbol(lv_event_t *event) {
             {static_cast<lv_value_precise_t>(area.x1 + px(111)),
              static_cast<lv_value_precise_t>(area.y1 + px(48))},
         };
-        // 深底主题统一石墨外套 + 白芯；雾白主题已删除，街景不能再沿用
-        // 白外套，否则黑底上会看成一条过粗的白折线。
+        // 深底主题统一石墨外套 + 白芯：黑底上若用白外套会看成一条过粗的白折线。
         const lv_color_t path_casing = kGraphite;
         const lv_color_t path_ink = page_ink();
         draw_segment(layer, path_casing, px(12), LV_OPA_COVER, route, 4);
@@ -5233,6 +4980,11 @@ struct NavCompositor {
     std::uint16_t *map_static = nullptr;
     std::uint32_t map_static_key = 0;
     bool map_static_valid = false;
+    // 上一帧的视角/几何签名。转弯时每帧签名都变，把整屏 434KB 抄进 PSRAM 的
+    // 那一帧必然用不上（下一帧画面又不一样），纯亏带宽；所以只有「这一帧和上
+    // 一帧签名完全相同」= 画面已经稳住，才值得缓存。代价是停住后多光栅化一帧。
+    std::uint32_t map_static_prev_key = 0;
+    bool map_static_prev_valid = false;
 };
 
 NavCompositor compositor;
@@ -5345,8 +5097,7 @@ void compositor_blend_overlay(std::uint16_t *target, int band_y, int band_rows) 
                     ? source565
                     : blend565(canvas_swapped(dst_row[x]), source565, alpha + 1U);
                 dst_row[x] = canvas_swapped(
-                    nav_light_theme ? native
-                                    : moto_color::fix565_at(native, x, y));
+                    moto_color::fix565_at(native, x, y));
             }
             bx = run_end;
         }
@@ -5354,7 +5105,7 @@ void compositor_blend_overlay(std::uint16_t *target, int band_y, int band_rows) 
 }
 
 // ---------------------------------------------------------------------------
-// 车速页（ui设计/车速-墨黑、车速时钟-街景）。背景纸面/纹理按主题烘焙成整屏
+// 车速页（ui设计/车速-墨黑）。背景按主题烘焙成整屏 RGB565，每帧按 kBandRows
 // RGB565，每帧按 kBandRows 行带 memcpy；6°/30° 刻度环随帧旋转、逐帧绘制。
 // ---------------------------------------------------------------------------
 struct SpeedFace {
@@ -5370,13 +5121,6 @@ struct SpeedFace {
     lv_obj_t *clock_dot_a = nullptr;
     lv_obj_t *clock_dot_b = nullptr;
     lv_timer_t *clock_timer = nullptr;
-    // 街景车速页复用墨黑的环形骨架，只换配色与底纹，另加时钟刻度与顶部时间。
-    lv_obj_t *street_time = nullptr;
-    lv_obj_t *street_date = nullptr;
-    lv_obj_t *street_footer = nullptr;
-    // 街景限速牌（欧规白底红环 ⌀44），墨黑车速页没有这一层。
-    lv_obj_t *limit_disc = nullptr;
-    lv_obj_t *limit_value = nullptr;
     std::int64_t epoch_us = 0;
     bool ready = false;
 };
@@ -5388,12 +5132,6 @@ bool speed_full_refresh_pending = true;
 // 一帧内所有分带共用同一旋转角：逐带取时刻会让相邻带角度不同，
 // 圆环在带边界处错位，看起来断断续续。
 float speed_frame_rot_t = 0.0F;
-
-// IMU-estimated speed (km/h) posted by the phone bridge. The speed page shows
-// max(phone speed, this) so shaking the display moves the needle; when both
-// are zero it shows the wall clock instead.
-float motion_speed_kph = 0.0F;
-bool motion_speed_valid = false;
 
 // 手机可配置的车速页风格：显示车速的门槛、变色门槛与颜色（RGB565，0=主题色）。
 std::uint8_t speed_show_kph = 15;
@@ -5438,7 +5176,6 @@ void speed_segment(float x0, float y0, float x1, float y1, float half,
 }
 
 bool speed_build_bake() {
-    const bool street = nav_light_theme;
     const lv_color_t bg_color =
         lv_obj_get_style_bg_color(ui.screen, LV_PART_MAIN);
     const ThemeBackgroundOverride &custom_bg = active_theme_background();
@@ -5446,7 +5183,7 @@ bool speed_build_bake() {
         custom_bg.mode == 2 && custom_bg.pixels != nullptr;
     const std::uint32_t key =
         (static_cast<std::uint32_t>(lv_color_to_u16(bg_color)) << 2U) |
-        (street ? 1U : 0U) | (bg_photo ? 2U : 0U) |
+        (bg_photo ? 2U : 0U) |
         (static_cast<std::uint32_t>(theme_bg_revision) << 8U);
     if(speed_face.bake == nullptr) {
         speed_face.bake = static_cast<std::uint16_t *>(heap_caps_malloc(
@@ -5457,10 +5194,8 @@ bool speed_build_bake() {
     }
     if(speed_face.bake_theme == static_cast<int>(key)) return true;
 
-    // 车速页背景跟随当前主题：自定义照片优先，其次主题底色；街景默认底色按用户
-    // 要求铺米黄（原先叠的那层街区/道路底纹只有两三阶亮度，铺满整屏看上去就是
-    // 灰底）。纯色底由用户选定时同样不叠底纹。
-    const bool paper = street && !bg_photo && custom_bg.mode == 0U;
+    // 车速页背景：12-17 用户要求除导航页外一律纯黑，主题底色（含手机自定义纯色）
+    // 不再参与；只有手机推的自定义照片底仍然铺照片。
     // 烘焙期间借用 canvas_target，必须先存后还：speed_fill_band 是在分带循环
     // 里调它的，不还的话同一帧随后的 speed_draw 会把光迹画进底图而不是画带，
     // 那条弧就被烘进静态底、每帧 memcpy 出来，圆屏上留下一段永远不动的残迹。
@@ -5479,10 +5214,7 @@ bool speed_build_bake() {
                 sizeof(std::uint16_t) * MOTO_UI_CANVAS_WIDTH);
         }
     } else {
-        const std::uint16_t background =
-            paper ? canvas_pixel(lv_color_hex(kStreetWhiteBgHex))
-                  : canvas_pixel(bg_color);
-        canvas_fill(background);
+        canvas_fill(canvas_pixel(lv_color_black()));
     }
     // 静态底只剩背景本身：设计稿里那两条「光迹细轨」是整圈常亮的细环，上机
     // 看成一条不会动的轨迹，按用户反馈删掉；6°/30° 刻度环改成逐帧旋转，也不
@@ -5511,17 +5243,12 @@ void speed_draw(bool show_dial) {
     (void)show_dial;
     // 旋转彗星光迹（外圈主光弧 + 内圈回声弧 + 光头柔光）按用户反馈整块删除，
     // 车速页只保留纸面底纹、随帧旋转的刻度环和 LVGL 数字层。
-    const bool street = nav_light_theme;
     const float rot_t = speed_frame_rot_t;
 
     // 6°/30° 刻度环随帧旋转（20s 一圈）。每带都会调一次 speed_draw，因此按带
-    // 的 y 范围先剔除，避免整环重算。街景与墨黑共用同一套刻度几何，街景只是
-    // 换成纸面上的深墨刻度（设计稿 tick 0.18 / tickMajor 0.40）。
-    const std::uint16_t tick_ink = canvas_pixel(
-        street ? lv_color_hex(kStreetInkHex) : lv_color_hex(0xFFFFFF));
-    const std::uint16_t tick_hot = canvas_pixel(
-        street ? lv_color_hex(nav_tile_day ? 0x2F7BEF : kStreetAccentHex)
-               : lv_color_hex(0xFFFFFF));
+    // 的 y 范围先剔除，避免整环重算。
+    const std::uint16_t tick_ink = canvas_pixel(lv_color_hex(0xFFFFFF));
+    const std::uint16_t tick_hot = canvas_pixel(lv_color_hex(0xFFFFFF));
     const int band_top = canvas_min_y();
     const int band_bottom = canvas_max_y();
     for(int deg = 0; deg < 360; deg += 6) {
@@ -5551,9 +5278,7 @@ void speed_draw(bool show_dial) {
         const float wave = 0.5F + 0.5F * std::cos(rad);
         // 按用户反馈把刻度整体提亮、加粗（原 major 87 / minor 46|41、0.8/0.5px
         // 在圆屏上几乎看不清）。高光带也抬到 65%→100%，只保留最暗那侧的起伏。
-        // 纸面反色：同样的数值换成深墨笔画后视觉重量更低，街景给更高一档。
-        const unsigned base = street ? (major ? 150U : 86U)
-                                     : (major ? 165U : 100U);
+        const unsigned base = major ? 165U : 100U;
         const float half = hour_cell ? 1.4F : major ? 1.05F : 0.72F;
         const unsigned alpha = hour_cell
             ? 255U
@@ -5636,22 +5361,26 @@ void compositor_frame() {
     std::uint32_t capture_key = 0;
     if(static_3d) {
         const std::uint32_t key = map3d_static_key();
+        // 画面是否已经稳住：本帧签名与上一帧完全一致。
+        const bool settled = compositor.map_static_prev_valid &&
+                             key == compositor.map_static_prev_key;
+        compositor.map_static_prev_key = key;
+        compositor.map_static_prev_valid = true;
         if(compositor.map_static_valid && key == compositor.map_static_key) {
             // 静态层与当前画面一致：直接逐带 memcpy。
         } else {
             static_3d = false;
-            capture_3d = true;
+            // 只在画面稳住的那一帧缓存：连续变化说明正在转弯/缩放，抄进 PSRAM
+            // 的 434KB 下一帧就作废，纯属白烧带宽。
+            capture_3d = settled;
             capture_key = key;
         }
     }
     if(!static_3d && !speed_mode) {
         geo_collect();
     }
-    const bool street_guidance =
-        nav_street_style && classic_root != nullptr && classic_guidance_had;
-    // 进度弧：所有主题都画（含 3D 夜 / 3D 日），颜色跟随主题（见
-    // canvas_progress_arc）；3D 的弧不进静态层，逐带在 memcpy 之后压上去，
-    // 进度变化无需重建地图。
+    // 进度弧：深色主题都画（含 3D 夜）；3D 的弧不进静态层，逐带在 memcpy 之后
+    // 压上去，进度变化无需重建地图。
     const bool arc_visible = classic_root != nullptr && classic_guidance_had;
     int band_index = 0;
     for(int band_y = 0; band_y < MOTO_UI_CANVAS_HEIGHT;
@@ -5680,9 +5409,7 @@ void compositor_frame() {
             if(arc_visible) canvas_progress_arc();
         } else {
             // 墨黑：整屏铺平底色，靠面板圆形遮罩收边（用户反馈删掉外圈黑边）。
-            // 街景：导航中地图矢量按 kStreetMapClipR(217) 裁剪，外圈留给黑边
-            // 橙环；等待导航时按用户反馈去掉橙环，纸面与地图铺满整屏。
-            canvas_map_clip_r = street_guidance ? kStreetMapClipR : 0;
+            // 3D 夜：天空/地面两段底色本身就铺满整屏，不需要先 canvas_fill。
             if(bg_photo != nullptr) {
                 std::memcpy(band,
                             bg_photo +
@@ -5691,16 +5418,10 @@ void compositor_frame() {
                             sizeof(std::uint16_t) *
                                 static_cast<std::size_t>(MOTO_UI_CANVAS_WIDTH) *
                                 static_cast<std::size_t>(band_rows));
+            } else if(nav_tile_3d && theme_bg.mode == 0U) {
+                canvas_3d_backdrop();
             } else {
-                // 3D 主题的天空/地面两段底色本身就铺满整屏，不需要先 canvas_fill。
-                if(nav_tile_3d && theme_bg.mode == 0U) {
-                    canvas_3d_backdrop();
-                } else {
-                    canvas_fill(background);
-                    if(nav_street_style && theme_bg.mode == 0U) {
-                        canvas_street_map_disc();
-                    }
-                }
+                canvas_fill(background);
             }
         }
         const std::int64_t t1 = esp_timer_get_time();
@@ -5721,17 +5442,10 @@ void compositor_frame() {
                                 static_cast<std::size_t>(MOTO_UI_CANVAS_WIDTH) *
                                 static_cast<std::size_t>(band_rows));
             }
-            if(nav_street_style) {
-                // 等待导航（无引导）不画橙环与黑边，让纸面铺满整屏。
-                if(street_guidance) {
-                    canvas_street_frame_ring(bg_photo == nullptr &&
-                                             theme_bg.mode == 0U);
-                }
-            } else if(arc_visible) {
+            if(arc_visible) {
                 // 进度弧只在导航引导存在时绘制；等待页只留主题背景。
                 canvas_progress_arc();
             }
-            canvas_map_clip_r = 0;
         }
         const std::int64_t t2 = esp_timer_get_time();
         compositor_blend_overlay(band, band_y, band_rows);
@@ -5951,6 +5665,9 @@ void compositor_start(moto_ui_page_t page) {
     // 若本次画面签名恰好相同，第一帧就会把那份残缺缓冲整屏搬上屏，表现为
     // 「进入导航页是横条花，退出再进又正常」。
     compositor.map_static_valid = false;
+    // 上一帧签名也要作废，否则跨会话残留的签名会让切页后第一帧被误判成「已稳住」
+    // 而缓存一份只画了一半的画面。
+    compositor.map_static_prev_valid = false;
     const bool speed = page == MOTO_UI_PAGE_SPEED;
     if(speed) {
         if(classic_root != nullptr) {
@@ -6620,7 +6337,7 @@ void apply_lifecycle_content(LifecycleVisual visual) {
     }
     lv_label_set_text(ui.nav_lifecycle_title, title);
     lv_label_set_text(ui.nav_lifecycle_subtitle, subtitle);
-    // 街景主题下等待页是浅纸面，标题必须换成深墨字；连接成功保持绿色。
+    // 等待页标题跟页面前景色同色；连接成功保持绿色。
     lv_obj_set_style_text_color(ui.nav_lifecycle_title,
                                 green_title ? kGreen : page_ink(), 0);
     lv_obj_set_style_text_color(ui.nav_lifecycle_subtitle,
@@ -6903,10 +6620,8 @@ void update_nav_status(const moto_ui_state_t *state) {
 }
 
 moto_nav_style_t effective_navigation_style(moto_nav_style_t style) {
-    // 经典主题：墨黑（0/其余旧索引）、街景（16）、3D 夜（17）、3D 日（18）。
-    if(style == MOTO_NAV_STYLE_CLASSIC_STREET ||
-       style == MOTO_NAV_STYLE_TILE_3D ||
-       style == MOTO_NAV_STYLE_TILE_3D_DAY) {
+    // 只剩两个经典主题：墨黑（0/其余旧索引）与 3D 夜（17）。
+    if(style == MOTO_NAV_STYLE_TILE_3D) {
         return style;
     }
     return MOTO_NAV_STYLE_NIGHT_MINIMAL;
@@ -7063,77 +6778,44 @@ void apply_navigation_theme(moto_nav_style_t style, bool night) {
         nav_map_land = nav_palette.land;
         nav_route_ink = nav_palette.route;
         nav_route_shadow_ink = nav_palette.route_shadow;
-        // 墨黑：12px 纯白路线 alpha 1.0，无描边；街景：主干道 #2E2545 13px /
-        // 次干 #463A63 7px，10px 品红路线压在 14px 深紫描边上。两套都比原来粗
-        // 一档（用户反馈路径太细）。
-        nav_paper_style =
-            style_value == static_cast<int>(MOTO_NAV_STYLE_CLASSIC_STREET);
-        // 街景主题已下线：16 号槽位改由「经典浅白」占用，街景专属绘制全关。
-        nav_street_style = false;
-        nav_tile_day =
-            style_value == static_cast<int>(MOTO_NAV_STYLE_TILE_3D_DAY);
-        nav_tile_3d = style_value == static_cast<int>(MOTO_NAV_STYLE_TILE_3D) ||
-                      nav_tile_day;
-        nav_light_theme = nav_paper_style || nav_tile_day;
+        nav_tile_3d = style_value == static_cast<int>(MOTO_NAV_STYLE_TILE_3D);
         nav_buildings_visible = true;
         nav_road_minor_px = 4.0F;
         if(nav_tile_3d) {
+            // 3D 夜：主干道比次干道亮一档，楼体顶面/侧墙各取一档深灰。
             nav_map_sky = nav_palette.map_background;
             nav_map_ground = nav_palette.land;
-            if(nav_tile_day) {
-                nav_map_road_major = lv_color_hex(0xFAFAFA);
-                nav_map_building_roof = lv_color_hex(0xE8E8E8);
-                nav_map_building_wall = lv_color_hex(0xC8C8C8);
-            } else {
-                nav_map_road_major = lv_color_hex(0x3C4959);
-                nav_map_building_roof = lv_color_hex(0x242E39);
-                nav_map_building_wall = lv_color_hex(0x141C24);
-            }
+            nav_map_road_major = lv_color_hex(0x3C4959);
+            nav_map_building_roof = lv_color_hex(0x242E39);
+            nav_map_building_wall = lv_color_hex(0x141C24);
             nav_map_road = nav_palette.road;
-            nav_road_major_px = nav_tile_day ? 12.0F : 11.0F;
-            nav_road_minor_px = nav_tile_day ? 6.0F : 5.5F;
-            nav_route_alpha = 255;
+            nav_road_major_px = 11.0F;
+            nav_road_minor_px = 5.5F;
+            nav_route_alpha = 204;
             nav_route_width = 9;
             nav_route_shadow_width = 15;
             nav_route_shadow_offset_y = 0.0F;
-        } else if(nav_paper_style) {
-            // 经典浅白：墨黑的几何（9/4px 路网 + 12px 路线）配浅纸面，
-            // 主干道比次干道再压一档灰，路线用墨黑反相后的近黑。
-            nav_map_road_major = lv_color_hex(0xC8C8C8);
-            nav_map_road = lv_color_hex(0xDCDCDC);
-            nav_road_major_px = 9.0F;
-            nav_road_minor_px = 4.0F;
-            nav_route_alpha = 255;
-            nav_route_width = 12;
-            nav_route_shadow_width = 12;
-            nav_route_shadow_offset_y = 0.0F;
         } else {
+            // 墨黑：12px 纯白路线加 20% 透明（alpha 204），无描边；主干道 9px、次干 4px。
             nav_map_road_major = LV_COLOR_MAKE(0x31, 0x36, 0x3D);
             nav_map_road = LV_COLOR_MAKE(0x27, 0x2B, 0x31);
             nav_road_major_px = 9.0F;
-            nav_route_alpha = 255;
+            nav_route_alpha = 204;
             nav_route_width = 12;
             nav_route_shadow_width = 12;
             nav_route_shadow_offset_y = 0.0F;
         }
         if(classic_root != nullptr) {
-            // 3D 主题按设计稿用卡片 HUD：2 = 夜卡（深底白字），3 = 日卡
-            // （纯白卡 + 深字，文档 §4.4）；4 = 经典浅白（墨黑布局 + 浅底深字）。
-            classic_screen_set_theme3(
-                classic_root,
-                nav_tile_day ? 3
-                             : (nav_tile_3d ? 2 : (nav_paper_style ? 4 : 0)));
+            // 3D 夜按设计稿用卡片 HUD（深底白字，索引 2）；墨黑用经典布局（0）。
+            classic_screen_set_theme3(classic_root, nav_tile_3d ? 2 : 0);
         }
 #if defined(ESP_PLATFORM)
         if(speed_face.root != nullptr) {
-            // 车速页底是纸面，主文字用深墨；KM/H 单位在街景单独用青色（墨黑随正文）。
-            const lv_color_t speed_ink = lv_color_hex(
-                nav_light_theme ? kStreetInkHex : 0xF2F5F8);
+            // 车速页底恒定纯黑（12-17 用户要求），主文字一律用亮灰。
+            const lv_color_t speed_ink = lv_color_hex(0xF2F5F8);
             lv_obj_set_style_text_color(speed_face.value, speed_ink, 0);
-            lv_obj_set_style_text_color(
-                speed_face.unit,
-                nav_street_style ? lv_color_hex(kStreetCyanHex) : speed_ink, 0);
-            speed_value_color_hex = nav_light_theme ? kStreetInkHex : 0xF2F5F8;
+            lv_obj_set_style_text_color(speed_face.unit, speed_ink, 0);
+            speed_value_color_hex = 0xF2F5F8;
             speed_value_color_valid = true;
             if(speed_face.clock_hour != nullptr) {
                 lv_obj_set_style_text_color(speed_face.clock_hour, speed_ink, 0);
@@ -7141,22 +6823,8 @@ void apply_navigation_theme(moto_nav_style_t style, bool night) {
                 lv_obj_set_style_bg_color(speed_face.clock_dot_a, speed_ink, 0);
                 lv_obj_set_style_bg_color(speed_face.clock_dot_b, speed_ink, 0);
             }
-            // 设计稿把限速牌放在 KM/H 与均速行之间（圆心 233,366），墨黑没有这一层，
-            // 单位就要贴到数字下面（基线 362）。
-            lv_obj_set_pos(speed_face.unit, 0,
-                           (nav_street_style ? 330 : 362) - (15 - 3));
-            if(speed_face.limit_disc != nullptr) {
-                lv_obj_set_style_bg_color(speed_face.limit_disc, kWhite, 0);
-                lv_obj_set_style_border_color(
-                    speed_face.limit_disc, lv_color_hex(kStreetAlertHex), 0);
-                lv_obj_set_style_text_color(
-                    speed_face.limit_value, lv_color_hex(kStreetInkHex), 0);
-                lv_obj_set_flag(speed_face.limit_disc, LV_OBJ_FLAG_HIDDEN,
-                                !nav_street_style);
-                if(!nav_street_style) {
-                    lv_obj_add_flag(speed_face.limit_value, LV_OBJ_FLAG_HIDDEN);
-                }
-            }
+            // 深色主题车速页没有欧规限速牌那一层，单位直接贴到数字下面（基线 362）。
+            lv_obj_set_pos(speed_face.unit, 0, 362 - (15 - 3));
             // 主题切换后重建车速页静态底。
             speed_face.bake_theme = -1;
             speed_full_refresh_pending = true;
@@ -7189,24 +6857,17 @@ void apply_navigation_theme(moto_nav_style_t style, bool night) {
             lv_obj_set_style_text_color(label, nav_palette.ink, 0);
             lv_obj_set_style_text_outline_stroke_width(label, 0, 0);
         }
-        // 街景路名改纯黑不透明（用户要求，之前跟路径同色在浅纸面上发灰），
-        // 墨黑仍跟路径同色半透明白。
+        // 3D 夜景路名按用户要求纯白、不透明；墨黑跟路径同色半透明白。
         for(lv_obj_t *label : ui.nav_road_name_labels) {
             if(label == nullptr) continue;
-            // 3D 夜景路名按用户要求纯白、不透明；其余主题保持原规则。
-            if(nav_tile_3d && !nav_tile_day) {
+            if(nav_tile_3d) {
                 lv_obj_set_style_text_color(
                     label, lv_color_hex(0xFFFFFF), 0);
                 lv_obj_set_style_text_opa(label, LV_OPA_COVER, 0);
-                continue;
+            } else {
+                lv_obj_set_style_text_color(label, nav_palette.route, 0);
+                lv_obj_set_style_text_opa(label, LV_OPA_60, 0);
             }
-            lv_obj_set_style_text_color(
-                label,
-                nav_street_style ? lv_color_hex(0x000000)
-                                 : (nav_tile_day ? nav_palette.ink_dim : nav_palette.route),
-                0);
-            lv_obj_set_style_text_opa(
-                label, nav_light_theme ? LV_OPA_COVER : LV_OPA_60, 0);
         }
         for(lv_obj_t *label : {ui.nav_speed_unit, ui.nav_remaining_caption,
                                ui.nav_limit_caption, ui.nav_speed_caption,
@@ -7527,7 +7188,11 @@ void update_navigation(const moto_ui_state_t *state) {
                     case MOTO_UI_LANE_UTURN: cd.lane_turns[i] = 1; break;
                     case MOTO_UI_LANE_RIGHT:
                     case MOTO_UI_LANE_SLIGHT_RIGHT: cd.lane_turns[i] = 2; break;
-                    default: cd.lane_turns[i] = 0; break;
+                    case MOTO_UI_LANE_STRAIGHT: cd.lane_turns[i] = 0; break;
+                    /* 12-18 用户要求 HUD 只能显示导航下发的数据：未知车道原先
+                       落进 default 被画成直行箭头，等于替司机编了一个转向。现在
+                       用 3 表示「没有这个信息」，classic 层收到 3 就不画箭头。 */
+                    default: cd.lane_turns[i] = 3; break;
                 }
                 if(state->lane_recommended_mask & (1u << i))
                     cd.lane_avail_mask =
@@ -7750,12 +7415,12 @@ static void speed_clock_apply_blink() {
     }
 }
 
-static void speed_street_refresh_clock();
+static void speed_refresh_frame_hour();
 
 static void speed_clock_tick(lv_timer_t *) {
     speed_clock_refresh_text();
     speed_clock_apply_blink();
-    speed_street_refresh_clock();
+    speed_refresh_frame_hour();
 }
 
 static void speed_clock_set_visible(bool visible) {
@@ -7778,42 +7443,14 @@ static void speed_value_set_visible(bool visible) {
     }
 }
 
-// 街景顶部时间、日期与底部均速行。空闲时让位给居中大时钟，同一屏不出现两个时间。
-static void speed_street_set_visible(bool visible) {
-    lv_obj_t *objects[] = {speed_face.street_time, speed_face.street_date,
-                           speed_face.street_footer, speed_face.limit_disc,
-                           speed_face.limit_value};
-    for(lv_obj_t *object : objects) {
-        if(object == nullptr) continue;
-        if(visible) lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
-    }
-}
 
-// 与空闲大时钟同一个 500ms 定时器刷新：文本没变就不重设，避免每帧弄脏标签。
-static void speed_street_refresh_clock() {
-    if(speed_face.street_time == nullptr) return;
-    char time_text[8] = "--:--";
-    char date_text[32] = "--月--日";
-    const std::time_t now = std::time(nullptr);
+// 与空闲大时钟同一个 500ms 定时器刷新：只用本地时间点亮刻度环上的当前小时格。
+static void speed_refresh_frame_hour() {
     speed_frame_hour = -1;  // 手机同步时间之前不点亮任何一格
-    if(now >= 1600000000) {  // 手机同步时间之前一律显示占位符
-        if(const std::tm *local = std::localtime(&now)) {
-            static const char *const kWeek[] = {"周日", "周一", "周二", "周三",
-                                                "周四", "周五", "周六"};
-            std::snprintf(time_text, sizeof(time_text), "%02d:%02d",
-                          local->tm_hour, local->tm_min);
-            std::snprintf(date_text, sizeof(date_text), "%d月%d日 %s",
-                          local->tm_mon + 1, local->tm_mday,
-                          kWeek[local->tm_wday % 7]);
-            speed_frame_hour = local->tm_hour % 12;
-        }
-    }
-    if(std::strcmp(lv_label_get_text(speed_face.street_time), time_text) != 0) {
-        lv_label_set_text(speed_face.street_time, time_text);
-    }
-    if(std::strcmp(lv_label_get_text(speed_face.street_date), date_text) != 0) {
-        lv_label_set_text(speed_face.street_date, date_text);
+    const std::time_t now = std::time(nullptr);
+    if(now < 1600000000) return;  // 手机同步时间之前一律不亮
+    if(const std::tm *local = std::localtime(&now)) {
+        speed_frame_hour = local->tm_hour % 12;
     }
 }
 
@@ -7825,50 +7462,14 @@ static std::uint32_t rgb565_to_hex(std::uint16_t color) {
            (b * 255U / 31U);
 }
 
-// 街景限速牌只在有限速时出现；120 这类三位数缩到 0.69 才塞得进 ⌀44 的内容区。
-static void speed_street_refresh_limit(const moto_ui_state_t *state) {
-    if(speed_face.limit_value == nullptr || speed_face.limit_disc == nullptr) {
-        return;
-    }
-    const int limit_kph = state->speed_limit_kph;
-    if(limit_kph <= 0) {
-        lv_obj_add_flag(speed_face.limit_disc, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(speed_face.limit_value, LV_OBJ_FLAG_HIDDEN);
-        return;
-    }
-    char limit[8];
-    std::snprintf(limit, sizeof(limit), "%d", limit_kph);
-    if(std::strcmp(lv_label_get_text(speed_face.limit_value), limit) != 0) {
-        lv_label_set_text(speed_face.limit_value, limit);
-        lv_obj_set_style_transform_scale(speed_face.limit_value,
-                                        limit_kph >= 100 ? 176 : 256, 0);
-    }
-    lv_obj_remove_flag(speed_face.limit_disc, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(speed_face.limit_value, LV_OBJ_FLAG_HIDDEN);
-}
 
-// 底部「均速 · 本次」：协议目前只下发均速，本次行程里程没有字段，先留占位。
-static void speed_street_refresh_footer() {
-    if(speed_face.street_footer == nullptr) return;
-    char foot[48];
-    const char *text = "均速 -- · 本次 --";
-    if((classic_zone.flags & 1U) != 0U) {
-        std::snprintf(foot, sizeof(foot), "均速 %u · 本次 --",
-                      static_cast<unsigned>(classic_zone.avg_kph));
-        text = foot;
-    }
-    if(std::strcmp(lv_label_get_text(speed_face.street_footer), text) != 0) {
-        lv_label_set_text(speed_face.street_footer, text);
-    }
-}
 
 void update_speedometer(const moto_ui_state_t *state) {    // 主题在导航页刷新时生效；停在车速页时也要跟随主题切换。
     apply_navigation_theme(state->nav_style, state->night_mode);
-    // 手机导航速度与圆屏自身 IMU 估计取大者，晃动圆屏时数字也会变化。
-    float speed_kph = static_cast<float>(state->speed_kph);
-    if(motion_speed_valid && motion_speed_kph > speed_kph) {
-        speed_kph = motion_speed_kph;
-    }
+    // 12-18 用户要求「车速必须来自导航数据」：原先与圆屏 IMU 自算速度取大者，
+    // 晃动圆屏数字就会涨（|a|-1G 积分，与车辆真实速度无关）。现在只用手机下发的
+    // 速度——真实投屏链路里那是高德 naviInfo 的车速，内置演示里那是演示快照的值。
+    const float speed_kph = static_cast<float>(state->speed_kph);
     // 低于手机设定的门槛（默认 15 km/h）只显示居中的当前时间。
     const bool idle = speed_kph < static_cast<float>(speed_show_kph);
     const int shown_kph =
@@ -7876,10 +7477,6 @@ void update_speedometer(const moto_ui_state_t *state) {    // 主题在导航页
     char value[12];
     std::snprintf(value, sizeof(value), "%d", shown_kph);
 #if defined(ESP_PLATFORM)
-    // 街景与墨黑共用同一套环形骨架和数字控件，街景只多出顶部时间/日期与底部
-    // 均速行；空闲时同样让位给居中大时钟。
-    const bool street_extras = nav_street_style && !idle;
-    speed_street_set_visible(street_extras);
     if(speed_face.value != nullptr) {
         speed_clock_set_visible(idle);
         speed_value_set_visible(!idle);
@@ -7891,24 +7488,17 @@ void update_speedometer(const moto_ui_state_t *state) {    // 主题在导航页
         if(std::strcmp(lv_label_get_text(speed_face.value), value) != 0) {
             lv_label_set_text(speed_face.value, value);
         }
-        // 超过变色门槛后使用手机选定的颜色；否则街景按限速牌红/深墨，墨黑用近白。
-        const bool over = nav_street_style && state->speed_limit_kph > 0 &&
-                          shown_kph > state->speed_limit_kph;
+        // 超过手机设定的变色门槛就用手机选定的颜色，否则一律近白。
         const std::uint32_t wanted =
             (speed_color_rgb565 != 0 &&
              shown_kph >= static_cast<int>(speed_color_kph))
                 ? rgb565_to_hex(speed_color_rgb565)
-                : over ? kStreetAlertHex
-                       : (nav_light_theme ? kStreetInkHex : 0xF2F5F8);
+                : 0xF2F5F8U;
         if(!speed_value_color_valid || wanted != speed_value_color_hex) {
             speed_value_color_hex = wanted;
             speed_value_color_valid = true;
             lv_obj_set_style_text_color(speed_face.value,
                                         lv_color_hex(wanted), 0);
-        }
-        if(street_extras) {
-            speed_street_refresh_limit(state);
-            speed_street_refresh_footer();
         }
         return;
     }
@@ -7925,7 +7515,6 @@ constexpr float kMusicRimRadius = 214.0F;
 constexpr int kMusicArcSize = 434;
 constexpr int kMusicHairSize = 407;   // 1px 边框贴在对象外缘 → 环心 r203
 constexpr int kMusicRimInkSize = 464; // 墨黑 1px 白细环 @r231.5
-constexpr int kMusicRimStreetSize = 466;  // 街景 3px 暗环 @r231.5
 constexpr int kMusicLineWidth = 400;  // 圆内视觉可用宽度
 // LVGL 256 = 1 倍。上一版 512（2 倍）偏大，按用户要求缩 30% → 1.4 倍。
 constexpr int kMusicTextZoom = 358;
@@ -7941,39 +7530,37 @@ constexpr int kMusicBoldOffset = 1;   // 当前行假粗层向右下各偏 1px
 // 重画频率从手机推送频率（约 1 次/秒）压到 2 秒一次以下。
 constexpr int kMusicProgressStep = 10;  // 弧量程 0..1000
 
-// 音乐页四层字色整体压深一档（用户反馈纸上字太淡）：街景往 #241E38 正文色靠，
-// 墨黑往纯白靠；层级差靠透明度折成实色的老办法保留，只是把整组提亮/压暗。
+// 音乐页四层字色：只剩深色主题，一律取亮色系；层级差靠透明度折成实色的
+// 老办法保留。
 lv_color_t music_text_color() {  // 进度弧/游标/当前行（播放态）
-    return nav_light_theme ? lv_color_hex(kStreetInkHex) : lv_color_hex(0xFFFFFF);
+    return lv_color_hex(0xFFFFFF);
 }
-lv_color_t music_accent_color() {  // 白天 3D 用文档强调蓝，街景仍用橙色
-    if(nav_tile_day) return lv_color_hex(0x2F7BEF);
-    return nav_street_style ? lv_color_hex(kStreetAccentHex) : lv_color_hex(0xF2F5F8);
+lv_color_t music_accent_color() {  // 强调色
+    return lv_color_hex(0xF2F5F8);
 }
 lv_color_t music_dim_color() {  // 上下行/暂停当前行/NO SOURCE
-    return nav_light_theme ? lv_color_hex(0x3A3450) : lv_color_hex(0xB9C3CC);
+    return lv_color_hex(0xB9C3CC);
 }
 // 设计稿上下行是 dim 再乘 0.80 透明度、未连接提示行是 dim 0.60 透明度，圆屏
-// 底色固定（纸面/纯黑），这里直接把透明度折成实色，省掉 LVGL 的文本透明处理。
+// 底色固定（纯黑），这里直接把透明度折成实色，省掉 LVGL 的文本透明处理。
 lv_color_t music_side_color() {
-    return nav_light_theme ? lv_color_hex(0x504A68) : lv_color_hex(0x93A0AA);
+    return lv_color_hex(0x93A0AA);
 }
 lv_color_t music_faint_color() {
-    return nav_light_theme ? lv_color_hex(0x6B6480) : lv_color_hex(0x767F88);
+    return lv_color_hex(0x767F88);
 }
-// 当前歌词高亮：墨黑底用亮绿，街景纸上用深绿保证对比度。
+// 当前歌词高亮：纯黑底用亮绿。
 lv_color_t music_lyric_highlight_color() {
-    return nav_light_theme ? lv_color_hex(0x1E8E4E) : lv_color_hex(0x3DDC6A);
+    return lv_color_hex(0x3DDC6A);
 }
 lv_color_t music_surface_color() {  // 游标转空心时露出的页面底色
-    return nav_light_theme ? lv_color_hex(kStreetWhiteBgHex)
-                           : lv_color_hex(0x000000);
+    return lv_color_hex(0x000000);
 }
 
 // 设计稿当前行 25px/700、上下行 17px/600，固件里最接近的两档是烘焙好的
 // moto_font_cjk_24 / moto_font_cjk_20。字库只有 Source Han Sans Normal 一个字重，
 // 而且 app 分区只剩 0.6MB，再烧一档 30px 全字库放不下，所以「加粗」用同文字右下
-// 1px 的假粗层叠出来（和街景车速读数同一招）。ghost 传 nullptr 即不叠。
+// 1px 的假粗层叠出来（和车速读数同一招）。ghost 传 nullptr 即不叠。
 // 按最长行自适应：大字号放得下就用大字号，超宽降一档，小字仍放不下就让这一行
 // 循环滚动 —— 一句歌词常有二十来字，截成省略号等于没有歌词。
 // 绝不换行——换行会把以圆心为基准的三行居中块顶歪。
@@ -8027,7 +7614,6 @@ void update_music_view() {
     if(ui.music_arc == nullptr || ui.music_head == nullptr) return;
     const bool connected = ui.music.connected != 0;
     const bool playing = ui.music.playing != 0;
-    const bool street = nav_light_theme;
     int progress = 0;
     if(connected && ui.music.duration_s != 0U) {
         const std::uint16_t position =
@@ -8037,12 +7623,12 @@ void update_music_view() {
     }
     progress = progress / kMusicProgressStep * kMusicProgressStep;
     const bool live = connected && progress > 0;
-    const int head_size = street ? 18 : 17;
+    const int head_size = 17;
     // 当前行有歌词时显示上一行 / 当前行 / 下一行；否则保留真实元数据。
     const bool has_lyrics = connected && ui.music.current_lyric != nullptr &&
                             ui.music.current_lyric[0] != '\0';
     // 主题/连接/播放/游标尺寸/有无歌词任一变化都要重写样式，其余只动进度。
-    const int key = (street ? 1 : 0) | (connected ? 2 : 0) | (playing ? 4 : 0) |
+    const int key = (connected ? 2 : 0) | (playing ? 4 : 0) |
                     (live ? 8 : 0) | (head_size << 4) | (has_lyrics ? 512 : 0);
     const bool state_changed = key != ui.music_applied_key;
     const bool progress_changed = progress != ui.music_applied_progress;
@@ -8070,11 +7656,11 @@ void update_music_view() {
         lv_obj_set_style_bg_color(ui.music_head,
                                   playing ? music_accent_color()
                                           : music_surface_color(), 0);
-        // 播放态描边：街景白环、墨黑与填充同色（看上去是实心盘）；暂停态一律
+        // 播放态描边与填充同色（看上去是实心盘）；暂停态一律
         // 转成「空心 + 弧同色描边」，即设计说明 §5 状态 02。
         lv_obj_set_style_border_color(ui.music_head,
                                       playing
-                                          ? lv_color_hex(street ? 0xFFFFFF : 0xF2F5F8)
+                                          ? lv_color_hex(0xF2F5F8)
                                           : music_accent_color(), 0);
     }
     const char *previous = connected
@@ -8265,14 +7851,10 @@ void create_navigation_page() {
     for(std::uint8_t i = 0; i < 3; ++i) {
         ui.nav_road_name_labels[i] =
             make_label(page, ensure_nav_road_label_font(), kWhite, "");
-        // 创建时即按当前主题取色：街景路名纯黑（用户要求，压在浅纸面上），
-        // 墨黑沿用路径色（半透明白）。
-        lv_obj_set_style_text_color(
-            ui.nav_road_name_labels[i],
-            nav_street_style ? lv_color_hex(0x000000)
-                             : (nav_tile_day ? nav_palette.ink_dim : nav_palette.route), 0);
-        lv_obj_set_style_text_opa(ui.nav_road_name_labels[i],
-                                  nav_light_theme ? LV_OPA_90 : LV_OPA_60, 0);
+        // 创建时即按当前主题取色：路名沿用路径色（半透明白）。
+        lv_obj_set_style_text_color(ui.nav_road_name_labels[i],
+                                    nav_palette.route, 0);
+        lv_obj_set_style_text_opa(ui.nav_road_name_labels[i], LV_OPA_60, 0);
         lv_obj_add_flag(ui.nav_road_name_labels[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(ui.nav_road_name_labels[i], LV_OBJ_FLAG_CLICKABLE);
     }
@@ -8615,109 +8197,42 @@ void create_speed_page() {
         speed_face.clock_dot_b = make_clock_dot(245);
         speed_face.clock_timer = lv_timer_create(speed_clock_tick, 500, nullptr);
 
-        // 街景车速页（ui设计/车速时钟-街景）：四层环形骨架与墨黑共用，只换配色，
-        // 另外把 60 格刻度圈读作时钟——顶部叠时间与日期，底部叠均速与本次行程。
-        // 时间用 102px 圆角体按 128 缩放：LVGL 的文字变换是最近邻采样，按设计稿
-        // 缩到 40px 需要 100/256，笔画已经开始成片丢失，128 是还能保住笔画的档。
-        speed_face.street_time = make_label(
-            speed_face.root, &moto_font_distance_102,
-            lv_color_hex(kStreetInkHex), "--:--");
-        lv_obj_set_width(speed_face.street_time, MOTO_UI_CANVAS_WIDTH);
-        lv_obj_set_style_text_align(speed_face.street_time,
-                                    LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_transform_scale(speed_face.street_time, 128, 0);
-        lv_obj_set_style_transform_pivot_x(speed_face.street_time, 233, 0);
-        lv_obj_set_style_transform_pivot_y(speed_face.street_time, 59, 0);
-        lv_obj_set_pos(speed_face.street_time, 0, 45);
-        lv_obj_add_flag(speed_face.street_time, LV_OBJ_FLAG_HIDDEN);
-
-        speed_face.street_date = make_label(
-            speed_face.root, &moto_font_cjk_16, lv_color_hex(kStreetDimHex),
-            "--月--日");
-        lv_obj_set_width(speed_face.street_date, MOTO_UI_CANVAS_WIDTH);
-        lv_obj_set_style_text_align(speed_face.street_date,
-                                    LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_letter_space(speed_face.street_date, 2, 0);
-        lv_obj_set_pos(speed_face.street_date, 0, 138);
-        lv_obj_add_flag(speed_face.street_date, LV_OBJ_FLAG_HIDDEN);
-
-        speed_face.street_footer = make_label(
-            speed_face.root, &moto_font_cjk_16, lv_color_hex(kStreetDimHex),
-            "均速 -- · 本次 --");
-        lv_obj_set_width(speed_face.street_footer, MOTO_UI_CANVAS_WIDTH);
-        lv_obj_set_style_text_align(speed_face.street_footer,
-                                    LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(speed_face.street_footer, 0, 398);
-        lv_obj_add_flag(speed_face.street_footer, LV_OBJ_FLAG_HIDDEN);
-
-        // 欧规限速牌：白底 + 暗红环 + 限速数字，圆心 (233,366)、⌀44。数字挂在
-        // 内容区里居中，所以缩放要围绕内容区中心，否则三位数会往左上偏。
-        speed_face.limit_disc = lv_obj_create(speed_face.root);
-        lv_obj_remove_style_all(speed_face.limit_disc);
-        lv_obj_set_size(speed_face.limit_disc, 44, 44);
-        lv_obj_set_pos(speed_face.limit_disc, 211, 344);
-        lv_obj_set_style_radius(speed_face.limit_disc, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(speed_face.limit_disc, kWhite, 0);
-        lv_obj_set_style_bg_opa(speed_face.limit_disc, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(speed_face.limit_disc, 5, 0);
-        lv_obj_set_style_border_color(speed_face.limit_disc,
-                                      lv_color_hex(kStreetAlertHex), 0);
-        lv_obj_set_style_border_opa(speed_face.limit_disc, LV_OPA_COVER, 0);
-        lv_obj_add_flag(speed_face.limit_disc, LV_OBJ_FLAG_HIDDEN);
-
-        speed_face.limit_value = make_label(
-            speed_face.limit_disc, &moto_font_limit_26,
-            lv_color_hex(kStreetInkHex), "--");
-        lv_obj_set_width(speed_face.limit_value, 34);
-        lv_obj_set_style_text_align(speed_face.limit_value,
-                                    LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_transform_pivot_x(speed_face.limit_value, 17, 0);
-        lv_obj_set_style_transform_pivot_y(speed_face.limit_value, 9, 0);
-        lv_obj_center(speed_face.limit_value);
-        lv_obj_add_flag(speed_face.limit_value, LV_OBJ_FLAG_HIDDEN);
-        speed_street_set_visible(false);
         return;
     }
 #endif
 }
 
-// 播放器页（ui设计/播放器-墨黑、播放器-街景 §3/§5）：屏幕上只有边缘进度弧 r214、
+// 播放器页（ui设计/播放器-墨黑 §3/§5）：屏幕上只有边缘进度弧 r214、
 // 发丝轨 r203、游标和三行居中歌词。封面、曲名/歌手标题行、时分秒读数与可见播控键
 // 按设计稿全部删掉，播控只留底部三块隐形热区。
-// 原先街景要烘一张 466×466 街区底纹贴图当纸面，每帧从 PSRAM 全屏搬运是切页掉帧的
-// 主要来源；浅色播放页改米黄之后这张图已无内容，整块删除（连 434KB 缓冲）。
+// 浅色主题时代烘的那张 466×466 街区底纹贴图已随主题一起删除（连 434KB 缓冲），
+// 播放器页从此只有纯黑底，不再有全屏 PSRAM 搬运。
 void music_page_apply_theme() {
     lv_obj_t *page = ui.pages[MOTO_UI_PAGE_MUSIC];
     if(page == nullptr || ui.music_arc == nullptr) return;
-    const bool street = nav_light_theme;
-    lv_obj_set_style_bg_color(page,
-        street ? lv_color_hex(kStreetWhiteBgHex) : lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_color(page, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
 
-    // 屏缘环：街景 3px 暗环（rgba(10,10,12,0.30)），墨黑 1px 白细环（0.06）。
-    const int rim_size = street ? kMusicRimStreetSize : kMusicRimInkSize;
-    lv_obj_set_size(ui.music_rim, rim_size, rim_size);
+    // 屏缘环：1px 白细环（0.06）。
+    lv_obj_set_size(ui.music_rim, kMusicRimInkSize, kMusicRimInkSize);
     lv_obj_align(ui.music_rim, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_border_width(ui.music_rim, street ? 3 : 1, 0);
-    lv_obj_set_style_border_color(ui.music_rim,
-        street ? lv_color_hex(0x0A0A0C) : lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(ui.music_rim, street ? 77 : 15, 0);
+    lv_obj_set_style_border_width(ui.music_rim, 1, 0);
+    lv_obj_set_style_border_color(ui.music_rim, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(ui.music_rim, 15, 0);
 
-    // 底轨整圈 rgba(…,0.12) 6.5/6px（拖动 9px 这一态做不了：协议没有 seek）。
-    const int arc_width = street ? 7 : 6;
-    lv_obj_set_style_arc_width(ui.music_arc, arc_width, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(ui.music_arc, arc_width, LV_PART_INDICATOR);
+    // 底轨整圈 rgba(…,0.12) 6px（拖动 9px 这一态做不了：协议没有 seek）。
+    lv_obj_set_style_arc_width(ui.music_arc, 6, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(ui.music_arc, 6, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(ui.music_arc,
-        street ? lv_color_hex(kStreetInkHex) : lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+                               lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_arc_opa(ui.music_arc, kMusicTrackOpa, LV_PART_MAIN);
     lv_obj_set_style_arc_color(ui.music_arc, music_accent_color(), LV_PART_INDICATOR);
     lv_obj_set_size(ui.music_hair, kMusicHairSize, kMusicHairSize);
     lv_obj_align(ui.music_hair, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_border_color(ui.music_hair,
-        street ? lv_color_hex(kStreetInkHex) : lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(ui.music_hair, street ? 15 : 13, 0);
+    lv_obj_set_style_border_color(ui.music_hair, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_border_opa(ui.music_hair, 13, 0);
 
-    lv_obj_set_size(ui.music_head, street ? 18 : 17, street ? 18 : 17);
+    lv_obj_set_size(ui.music_head, 17, 17);
     lv_obj_set_style_border_width(ui.music_head, 3, 0);
 
     // 三行歌词基线固定 192/238/283：上下行提到 20px（cjk_20）、当前行仍是最大档
@@ -9132,14 +8647,12 @@ NoticeCard *notice_card_for(bool overlay_surface) {
 void notice_apply_card(NoticeCard *card) {
     if(card == nullptr || card->root == nullptr) return;
     const PendingNotice &notice = notice_state.current;
-    // 墨黑用半透明白底黑字；街景用半透明深色卡片压在浅地图上，文字取纸面色。
-    const bool street = nav_light_theme;
-    const lv_color_t primary = lv_color_hex(street ? kStreetPaperHex : 0x000000);
-    lv_obj_set_style_bg_color(card->root,
-                              lv_color_hex(street ? 0x17191C : 0xFFFFFF), 0);
+    // 只剩深色主题：半透明白底 + 黑字卡片。
+    const lv_color_t primary = lv_color_hex(0x000000);
+    lv_obj_set_style_bg_color(card->root, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_bg_opa(card->root, LV_OPA_80, 0);
     lv_obj_set_style_border_color(card->root, primary, 0);
-    lv_obj_set_style_border_opa(card->root, street ? LV_OPA_20 : LV_OPA_30, 0);
+    lv_obj_set_style_border_opa(card->root, LV_OPA_30, 0);
     lv_obj_set_style_text_color(card->root, primary, 0);
     lv_obj_set_style_text_opa(card->root, LV_OPA_COVER, 0);
 
@@ -9159,7 +8672,7 @@ void notice_apply_card(NoticeCard *card) {
         std::snprintf(text, sizeof(text), "%s\n%s", app, title);
     }
     lv_label_set_text(card->root, text);
-    ESP_LOGI("notify_ui", "card street=%d text='%s'", street ? 1 : 0, text);
+    ESP_LOGI("notify_ui", "card text='%s'", text);
 
     // 图标悬在卡片正上方居中；只有与当前通知 token 匹配时才显示。
     if(card->icon != nullptr) {
@@ -9827,7 +9340,8 @@ void create_carousel_page();
 void create_carousel_page() {
     lv_obj_t *page = ui.pages[MOTO_UI_PAGE_CAROUSEL];
     if(page == nullptr) return;
-    lv_obj_set_style_bg_color(page, kBlack, 0);
+    // 轮播页底用真纯黑，不是 kBlack 那档 0x050607（12-17 用户要求其余页面纯黑）。
+    lv_obj_set_style_bg_color(page, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
     lv_obj_t *image = lv_image_create(page);
     lv_obj_center(image);
@@ -9884,7 +9398,7 @@ const SettingsOption kRebootOptions[] = {
     {1, "确认重启"}, {0, "取消"},
 };
 const SettingsOption kThemeOptions[] = {
-    {0, "经典夜"}, {16, "经典白"}, {17, "3D 夜"}, {18, "3D 白"},
+    {0, "经典夜"}, {17, "3D 夜"},
 };
 const SettingsOption kTravelOptions[] = {
     {0, "驾车"}, {1, "步行"}, {2, "骑行"},
@@ -9905,7 +9419,7 @@ SettingsOptionSet settings_options(int row) {
         case kSettingsAmapMirror: return {kMirrorOptions, 2};
         case kSettingsBootLogo: return {kBootLogoOptions, 6};
         case kSettingsReboot: return {kRebootOptions, 2};
-        case kSettingsTheme: return {kThemeOptions, 4};
+        case kSettingsTheme: return {kThemeOptions, 2};
         case kSettingsTravelMode: return {kTravelOptions, 3};
         case kSettingsChannel: return {kChannelOptions, 2};
         default: return {nullptr, 0};
@@ -9971,9 +9485,7 @@ const char *settings_value_text(int row) {
         case kSettingsReboot: return "点击重启";
         case kSettingsTheme:
             switch(ui.settings_theme) {
-                case MOTO_NAV_STYLE_CLASSIC_STREET: return "经典白";
                 case MOTO_NAV_STYLE_TILE_3D: return "3D 夜";
-                case MOTO_NAV_STYLE_TILE_3D_DAY: return "3D 白";
                 default: return "经典夜";
             }
         default:
@@ -9992,37 +9504,21 @@ struct SettingsColors {
     uint32_t sub;
 };
 
-// 设置页底色跟主题走：墨黑黑底、浅色主题米黄（与车速/音乐/表情页同一取值），手机
-// 另外挑了自定义纯色底（mode==1）时以它为准。卡片按这个底预混，两种主题都不会
-// 出现卡片比页面还暗。
-lv_color_t settings_surface_color() {
-    const ThemeBackgroundOverride &bg = active_theme_background();
-    if(bg.mode == 1) {
-        const std::uint32_t c = bg.color;
-        return lv_color_hex(((c >> 11U) & 0x1FU) << 3U |
-                            ((c >> 5U) & 0x3FU) << 2U |
-                            (c & 0x1FU) << 3U);
-    }
-    return music_surface_color();
-}
+// 设置页底色恒定纯黑（12-17 用户要求：除导航页外其余页面全部纯黑背景）。手机自
+// 定义纯色底只作用于导航页，不再渗到设置页；卡片仍然按浅灰压在黑底上，两种主题
+// 下都是「亮卡 + 深字」，不会出现卡片比页面还暗。
+lv_color_t settings_surface_color() { return lv_color_black(); }
 
-// 设置页卡片：墨黑用冷灰，街景用设计稿的街区紫，都压在各自页面底色上。
+// 设置页卡片：只剩深色主题，一律浅灰卡片压在纯黑页面上。
 SettingsColors settings_colors() {
-    if(nav_tile_day) {
-        return {0xE8E8E8, 0xD0D0D0, 0x1B2430, 0x5A6673};
-    }
-    if(nav_street_style) {
-        return {0xE7E0EE, 0xD3CCDE, kStreetInkHex, kStreetDimHex};
-    }
     return {0xEDF0F3, 0xD3D8DE, 0x14171A, 0x5A636B};
 }
 
 lv_color_t settings_accent() {
     if(nav_tile_3d) {
-        return lv_color_hex(nav_tile_day ? 0x1A73E8 : 0x1F5BB0);
+        return lv_color_hex(0x1F5BB0);
     }
-    return nav_street_style ? lv_color_hex(kStreetAccentHex)
-                            : lv_color_hex(0x2E7CB8);
+    return lv_color_hex(0x2E7CB8);
 }
 
 lv_color_t settings_value_color(int row) {
@@ -10032,14 +9528,8 @@ lv_color_t settings_value_color(int row) {
             return ui.amap_mirror_enabled ? lv_color_hex(0x2E9E5B)
                                           : lv_color_hex(colors.sub);
         case kSettingsTheme:
-            if(ui.settings_theme == MOTO_NAV_STYLE_CLASSIC_STREET) {
-                return lv_color_hex(kStreetAccentHex);
-            }
             if(ui.settings_theme == MOTO_NAV_STYLE_TILE_3D) {
                 return lv_color_hex(0x1F5BB0);  // 3D 夜深蓝
-            }
-            if(ui.settings_theme == MOTO_NAV_STYLE_TILE_3D_DAY) {
-                return lv_color_hex(0x1A73E8);
             }
             return lv_color_hex(colors.text);
         case kSettingsReboot:
@@ -10107,9 +9597,11 @@ void settings_page_refresh() {
         lv_obj_set_style_bg_color(obj, surface, 0);
         lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
     }
+    /* 标题直接画在纯黑页面底上，必须用亮灰；colors.text 是卡片里的深墨字色，
+       用它会把「设置」两个字压成黑底黑字（12-17 之前就是这样看不见）。 */
     for(lv_obj_t *label : {ui.settings_title, ui.settings_detail_title}) {
         if(label == nullptr) continue;
-        lv_obj_set_style_text_color(label, lv_color_hex(colors.text), 0);
+        lv_obj_set_style_text_color(label, lv_color_hex(0xF2F5F8), 0);
     }
     for(int i = 0; i < kSettingsRowCount; ++i) {
         settings_style_row(ui.settings_rows[i], false);
@@ -10878,7 +10370,7 @@ extern "C" void moto_nav_ui_update_charge_screen(int percent, bool charging, boo
     if(std::strcmp(icon, lv_label_get_text(ui.charge_icon))) lv_label_set_text(ui.charge_icon, icon);
 }
 
-// 表情页底色与线稿随主题反色：街景浅纸底 + 深墨线，墨黑纯黑底 + 白线。
+// 表情页底色与线稿固定纯黑底 + 白线（浅色主题已整体删除）。
 // 墨黑这里必须用真正的 #000000：全局 kBlack 是 0x050607，在 AMOLED 上会和
 // 表情的纯黑设计底色对不上。必须留在匿名命名空间里：148 行的前向声明在
 // `namespace {` 内，定义放到全局作用域会让两处调用变成重载二义性。
@@ -10886,10 +10378,11 @@ namespace {
 void apply_face_theme() {
     lv_obj_t *const page = ui.pages[MOTO_UI_PAGE_FACE];
     if(page == nullptr) return;
-    lv_obj_set_style_bg_color(
-        page, lv_color_hex(nav_light_theme ? kStreetWhiteBgHex : 0x000000), 0);
+    // 表情页不属于导航页：12-17 用户要求除导航页外一律纯黑底，描边取色也跟着
+    // 固定在暗底那一档，否则浅主题下会把深色线条画在黑底上看不见。
+    lv_obj_set_style_bg_color(page, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
-    nova_face_set_theme(nav_light_theme);
+    nova_face_set_theme(false);
 }
 }  // namespace
 
@@ -10920,6 +10413,14 @@ extern "C" void moto_nav_ui_create(void) {
     lv_obj_remove_flag(ui.screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(ui.screen, kBlack, 0);
     lv_obj_set_style_bg_opa(ui.screen, LV_OPA_COVER, 0);
+    // 除导航页外所有页面一律纯黑底（12-17 用户要求）：这层不透明黑垫在 ui.screen 的
+    // 主题底色之上、所有页面层之下，show_page() 只在导航页把它藏起来。必须建在页面层
+    // 之前，LVGL 的兄弟顺序才保证它永远压在下面。
+    ui.page_veil = make_layer(ui.screen);
+    lv_obj_set_style_bg_color(ui.page_veil, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(ui.page_veil, LV_OPA_COVER, 0);
+    lv_obj_add_flag(ui.page_veil, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(ui.page_veil, LV_OBJ_FLAG_HIDDEN);
     for(int i = 0; i < MOTO_UI_PAGE_COUNT; ++i) {
         ui.pages[i] = make_layer(ui.screen);
         lv_obj_add_flag(ui.pages[i], LV_OBJ_FLAG_GESTURE_BUBBLE);
@@ -11037,12 +10538,6 @@ extern "C" void moto_nav_ui_set_speed_style(std::uint8_t show_kph,
     speed_value_color_valid = false;  // 下一帧按新配置重涂
 }
 
-extern "C" void moto_nav_ui_set_motion_speed(float speed_kph) {
-    if(!(speed_kph >= 0.0F)) speed_kph = 0.0F;  // NaN guard
-    motion_speed_kph = std::min(speed_kph, 199.0F);
-    motion_speed_valid = true;
-}
-
 extern "C" void moto_nav_ui_set_phone_connection(
     moto_ui_phone_connection_t connection) {
     if(ui.screen == nullptr || connection < MOTO_UI_PHONE_OFFLINE ||
@@ -11121,11 +10616,9 @@ extern "C" void moto_nav_ui_set_device_settings_ex(
     uint8_t brightness_percent, uint16_t notice_hold_ms, uint8_t travel_mode,
     uint8_t settings_page_enabled) {
     ui.amap_mirror_enabled = amap_mirror_enabled != 0;
-    ui.settings_theme =
-        (theme == MOTO_NAV_STYLE_CLASSIC_STREET || theme == MOTO_NAV_STYLE_TILE_3D ||
-         theme == MOTO_NAV_STYLE_TILE_3D_DAY)
-            ? theme
-            : MOTO_NAV_STYLE_NIGHT_MINIMAL;
+    ui.settings_theme = theme == MOTO_NAV_STYLE_TILE_3D
+                            ? theme
+                            : MOTO_NAV_STYLE_NIGHT_MINIMAL;
     ui.page_swipe_mode = page_swipe_mode <= 1 ? page_swipe_mode : 0;
     ui.settings_brightness = brightness_percent < 5 ? 5
         : (brightness_percent > 100 ? 100 : brightness_percent);
@@ -11227,7 +10720,7 @@ extern "C" void moto_nav_ui_set_display_order(uint16_t order) {
     reveal_page_dots();
 }
 
-// 设计稿播放器页没有封面层（ui设计/播放器-{墨黑,街景} §3：屏幕只有边缘弧与三行
+// 设计稿播放器页没有封面层（ui设计/播放器-墨黑 §3：屏幕只有边缘弧与三行
 // 歌词），所以封面帧直接丢弃。导出保留：phone_nav_bridge 每帧渲染都会调它。
 extern "C" void moto_nav_ui_set_artwork(const uint8_t *rgb565_le) {
     (void)rgb565_le;

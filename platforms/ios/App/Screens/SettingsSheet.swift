@@ -49,7 +49,7 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    // 四张独立主题整合为两组日夜主题对。
+                    // 白色主题已删除，只剩墨黑与 3D 夜两个入口。
                     LazyVGrid(
                         columns: [
                             GridItem(.flexible(), spacing: 10),
@@ -58,94 +58,23 @@ struct HomeSettingsCards: View {
                         spacing: 10
                     ) {
                         ThemeOptionCard(
-                            title: "经典夜-白",
-                            isSelected: model.displayThemePair == 0
+                            title: "墨黑",
+                            isSelected: model.displayTheme == 0
                         ) {
-                            ZStack {
-                                ClassicFacePreview(theme: .ink, side: 54)
-                                    .offset(x: -8, y: -4)
-                                ClassicFacePreview(theme: .street, side: 54)
-                                    .offset(x: 8, y: 4)
-                            }
+                            ClassicFacePreview(theme: .ink, side: 54)
                         }
-                        .onTapGesture { model.setDisplayThemePair(0) }
-                        .accessibilityIdentifier("home-theme-classic-pair")
+                        .onTapGesture { model.setDisplayTheme(0) }
+                        .accessibilityIdentifier("home-theme-ink")
                         ThemeOptionCard(
-                            title: "3D夜-白",
-                            isSelected: model.displayThemePair == 1
+                            title: "3D 夜",
+                            isSelected: model.displayTheme == 17
                         ) {
-                            ZStack {
-                                Tile3DFacePreview(side: 54)
-                                    .offset(x: -8, y: -4)
-                                Tile3DFacePreview(side: 54, day: true)
-                                    .offset(x: 8, y: 4)
-                            }
+                            Tile3DFacePreview(side: 54)
                         }
-                        .onTapGesture { model.setDisplayThemePair(1) }
-                        .accessibilityIdentifier("home-theme-tile3d-pair")
+                        .onTapGesture { model.setDisplayTheme(17) }
+                        .accessibilityIdentifier("home-theme-tile3d")
                     }
-                    Toggle("按时段自动切换夜 / 白", isOn: Binding(
-                        get: { model.themeAutoSwitchEnabled },
-                        set: { model.setThemeAutoSwitchEnabled($0) }
-                    ))
-                    .accessibilityIdentifier("theme-auto-switch")
-                    if model.themeAutoSwitchEnabled {
-                        DatePicker(
-                            "夜间开始",
-                            selection: Binding(
-                                get: {
-                                    Calendar.current.date(
-                                        bySettingHour: model.nightStartMinutes / 60,
-                                        minute: model.nightStartMinutes % 60,
-                                        second: 0, of: Date()
-                                    ) ?? Date()
-                                },
-                                set: { date in
-                                    let parts = Calendar.current.dateComponents(
-                                        [.hour, .minute], from: date
-                                    )
-                                    model.setNightStartMinutes(
-                                        (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-                                    )
-                                }
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
-                        DatePicker(
-                            "白天开始",
-                            selection: Binding(
-                                get: {
-                                    Calendar.current.date(
-                                        bySettingHour: model.nightEndMinutes / 60,
-                                        minute: model.nightEndMinutes % 60,
-                                        second: 0, of: Date()
-                                    ) ?? Date()
-                                },
-                                set: { date in
-                                    let parts = Calendar.current.dateComponents(
-                                        [.hour, .minute], from: date
-                                    )
-                                    model.setNightEndMinutes(
-                                        (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-                                    )
-                                }
-                            ),
-                            displayedComponents: .hourAndMinute
-                        )
-                        Text("每天 \(timeText(model.nightStartMinutes)) 至 \(timeText(model.nightEndMinutes)) 使用夜景，其余时间使用白景；当前为\(model.displayThemeIsNight ? "夜" : "白")景。")
-                            .font(.footnote)
-                            .foregroundStyle(Moto.inkSecondary)
-                    } else {
-                        Picker("手动显示", selection: Binding(
-                            get: { model.displayThemeIsNight },
-                            set: { model.setDisplayThemeNight($0) }
-                        )) {
-                            Text("夜").tag(true)
-                            Text("白").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                    Text("每组主题共用同一套布局与几何，只切换夜/白色板。3D 夜使用纯黑背景；自动切换由手机按时间执行，连接圆屏后立即同步。")
+                    Text("两个主题共用同一套布局与几何，只切换色板；均为深色背景。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -255,7 +184,7 @@ struct HomeSettingsCards: View {
 
     private var pagesSummary: String {
         let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
-        return "\(model.displayThemePairName) · \(visible.count + 1) 页"
+        return "\(model.displayThemeName) · \(visible.count + 1) 页"
     }
 
     private func timeText(_ minutes: Int) -> String {
@@ -372,7 +301,7 @@ struct ThemeOptionCard<Preview: View>: View {
     }
 }
 
-/// 3D 夜（17）与 3D 日（18）主题缩略图：同一套 45° 透视路网，仅切换日夜配色。
+/// 3D 夜（17）主题缩略图：45° 透视路网，深色配色。
 struct Tile3DFacePreview: View {
     var side: CGFloat = 76
     var day: Bool = false
@@ -619,29 +548,16 @@ enum ThemeStyleStore {
     static func defaultValues(for theme: Int) -> ThemeStyleValues {
         var value = ThemeStyleValues()
         value.followTheme = false
-        if theme == 1 {
-            value.progressArc = 0xC8_5D10
-            value.roadName = 0x000000
-            value.route = 0xC8_5D10
-            value.roadNet = 0x46_3A63
-            value.maneuver = 0xC8_5D10
-            value.remainDistance = 0xC8_5D10
-            value.positionMarker = 0xFFFFFF
-            value.positionBorder = 0x24_1E38
-            value.speed = 0x1E_93B4
-            value.speedBorder = 0x24_1E38
-        } else {
-            value.progressArc = 0xF5_F7FA
-            value.roadName = 0xF5_F7FA
-            value.route = 0xF5_F7FA
-            value.roadNet = 0x27_2B31
-            value.maneuver = 0xFFFFFF
-            value.remainDistance = 0xF5_F7FA
-            value.positionMarker = 0xFFFFFF
-            value.positionBorder = 0xFFFFFF
-            value.speed = 0xF2_F5F8
-            value.speedBorder = 0xFFFFFF
-        }
+        value.progressArc = 0xF5_F7FA
+        value.roadName = 0xF5_F7FA
+        value.route = 0xF5_F7FA
+        value.roadNet = 0x27_2B31
+        value.maneuver = 0xFFFFFF
+        value.remainDistance = 0xF5_F7FA
+        value.positionMarker = 0xFFFFFF
+        value.positionBorder = 0xFFFFFF
+        value.speed = 0xF2_F5F8
+        value.speedBorder = 0xFFFFFF
         return value
     }
 
@@ -724,15 +640,15 @@ struct ThemeBackgroundOption: Equatable {
 enum ThemeBackgroundStore {
     static let side = 466
     static let photoBytes = side * side * 2
-    /// 固件主题索引：0 墨黑，1 经典浅白（2 为已下线的 GTA）。
-    static let themes = [0, 1]
+    /// 白色主题删除后固件只读 0 号槽，调色盘也只提供这一项。
+    static let themes = [0]
 
     static func title(for theme: Int) -> String {
-        theme == 1 ? "经典白" : "经典夜"
+        "墨黑"
     }
 
     static func defaultColor(for theme: Int) -> Int {
-        theme == 1 ? 0xF6F5F1 : 0x050607
+        0x050607
     }
 
     private static var root: URL? {

@@ -180,8 +180,8 @@ struct ActiveNavigationScreen: View {
                 get: { model.displayThemePair },
                 set: { model.setDisplayThemePair($0) }
             )) {
-                Text("经典夜-白").tag(0)
-                Text("3D夜-白").tag(1)
+                Text("墨黑").tag(0)
+                Text("3D 夜").tag(1)
             }
             .pickerStyle(.menu)
             .tint(Moto.ink)

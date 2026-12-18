@@ -485,46 +485,21 @@ struct RoundFaceView: View {
     }
 }
 
-// MARK: Themes (design sheets §2: 墨黑 / 街景)
+// MARK: Themes
 
-/// 圆屏主题与固件线值一致：墨黑 0、街景 16、3D 夜 17、3D 日 18。
+/// 圆屏主题与固件线值一致：墨黑 0、3D 夜 17。经典白 16、3D 白 18、
+/// 暗夜象牙 19 已随固件一起删除，浅色板与日间布局开关恒为关闭。
 enum FaceTheme: Int, CaseIterable, Identifiable {
     case ink = 0
-    case street = 16
     case tile3D = 17
-    case tile3DDay = 18
 
     var id: Int { rawValue }
-    var is3D: Bool { self == .tile3D || self == .tile3DDay }
-    var isLight: Bool { self == .street || self == .tile3DDay }
-    /// 街景布局已下线：16 号槽位改由「经典浅白」占用，沿用墨黑布局 + 反相色板，
-    /// 与固件 classic_screen theme3=4 一一对应。保留这个开关只是为了保留旧布局
-    /// 代码的引用，运行时恒为 false。
+    var is3D: Bool { self == .tile3D }
+    var isLight: Bool { false }
     var usesStreetLayout: Bool { false }
-    var title: String {
-        switch self {
-        case .ink: return "经典夜"
-        case .street: return "经典白"
-        case .tile3D: return "3D 夜"
-        case .tile3DDay: return "3D 白"
-        }
-    }
-    var shortTitle: String {
-        switch self {
-        case .ink: return "经典夜"
-        case .street: return "经典白"
-        case .tile3D: return "3D 夜"
-        case .tile3DDay: return "3D 白"
-        }
-    }
-    var palette: FacePalette {
-        switch self {
-        case .ink: return .ink
-        case .street: return .paper
-        case .tile3D: return .tile3D
-        case .tile3DDay: return .tile3DDay
-        }
-    }
+    var title: String { self == .tile3D ? "3D 夜" : "墨黑" }
+    var shortTitle: String { title }
+    var palette: FacePalette { self == .tile3D ? .tile3D : .ink }
     var metrics: FaceMetrics {
         if is3D {
             var value = FaceMetrics.ink
@@ -658,48 +633,6 @@ struct FacePalette {
         bezel: nil
     )
 
-    /// 经典浅白：纯白纸面、深墨路线与字、浅灰路网。
-    /// 与固件 navigation_palette(CLASSIC_STREET) 的取值保持一致。
-    static let paper = FacePalette(
-        bg0: faceColor(0xFFFFFF),
-        bg1: faceColor(0xFFFFFF),
-        bgCenter: UnitPoint(x: 0.5, y: 0.42), bgRadius: 0.70,
-        block: faceColor(0xF1F1F1),
-        blockEdge: faceColor(0xE6E6E6),
-        road: faceColor(0xDCDCDC),
-        roadMajor: faceColor(0xC8C8C8),
-        route: Color(red: 0x10 / 255, green: 0x13 / 255, blue: 0x18 / 255),
-        routeOpacity: 0.92,
-        routeShadow: nil,
-        routeTail: Color(red: 0x4A / 255, green: 0x4F / 255, blue: 0x55 / 255),
-        arrow: .white,
-        arrowEdge: Color(red: 0x10 / 255, green: 0x13 / 255, blue: 0x18 / 255),
-        text: Color(red: 0x11 / 255, green: 0x15 / 255, blue: 0x1A / 255),
-        dim: Color(red: 0x5F / 255, green: 0x64 / 255, blue: 0x69 / 255),
-        red: Color(red: 0xB3 / 255, green: 0x27 / 255, blue: 0x1F / 255),
-        signalYellow: Color(red: 0xC7 / 255, green: 0x9A / 255, blue: 0x2A / 255),
-        signalGreen: Color(red: 0x2F / 255, green: 0x8F / 255, blue: 0x57 / 255),
-        green: Color(red: 0x1E / 255, green: 0x8E / 255, blue: 0x4E / 255),
-        limitRing: Color(red: 0xA6 / 255, green: 0x2B / 255, blue: 0x22 / 255),
-        limitBg: Color(red: 0xFF / 255, green: 0xFF / 255, blue: 0xFF / 255),
-        limitText: Color(red: 0x1A / 255, green: 0x1D / 255, blue: 0x21 / 255),
-        ring: Color.black.opacity(0.06),
-        laneOff: Color(red: 0x11 / 255, green: 0x15 / 255, blue: 0x1A / 255).opacity(0.28),
-        signalFace: Color(red: 8 / 255, green: 10 / 255, blue: 12 / 255).opacity(0.42),
-        chipFill: Color.black.opacity(0.08),
-        barTrack: Color.black.opacity(0.12),
-        speedFace: Color.black.opacity(0.10),
-        speedRing: Color.black.opacity(0.16),
-        arcTrack: Color.black.opacity(0.18),
-        arcSolid: Color(red: 0x11 / 255, green: 0x15 / 255, blue: 0x1A / 255),
-        arcDot: nil,
-        zoneFill: Color.black.opacity(0.06),
-        zoneEdge: Color.black.opacity(0.14),
-        zoneDivider: Color.black.opacity(0.20),
-        cardFill: Color.black.opacity(0.08),
-        bezel: nil
-    )
-
     static let tile3D: FacePalette = {
         var p = FacePalette.ink
         p.bg0 = .black
@@ -734,46 +667,6 @@ struct FacePalette {
         p.zoneDivider = faceColor(0xFFFFFF, opacity: 0.20)
         p.cardFill = faceColor(0x11161C)
         p.ring = faceColor(0x2A3444)   // 3D 卡片 1px 描边
-        p.bezel = nil                  // 3D 地图铺满，无墨黑内圈
-        return p
-    }()
-
-    static let tile3DDay: FacePalette = {
-        var p = FacePalette.ink
-        p.bg0 = faceColor(0xFFFFFF)
-        p.bg1 = p.bg0
-        p.block = faceColor(0xE8E8E8)
-        p.blockEdge = faceColor(0xC8C8C8)
-        p.road = faceColor(0xFAFAFA)
-        p.roadMajor = faceColor(0xFAFAFA)
-        p.route = faceColor(0x1A73E8)
-        p.routeOpacity = 1
-        p.routeShadow = faceColor(0x0B4C97)
-        p.routeTail = faceColor(0x0B4C97)
-        p.arrow = faceColor(0xFFFFFF)
-        p.arrowEdge = faceColor(0x1B2430)   // 白天位置箭头去蓝边，改深墨细边
-        p.text = faceColor(0x1B2430)
-        p.dim = faceColor(0x5A6673)
-        p.red = faceColor(0xD93A2B)
-        p.signalYellow = faceColor(0xC2892B)
-        p.signalGreen = faceColor(0x1E8E4E)
-        p.green = faceColor(0x1E8E4E)
-        p.limitRing = faceColor(0xA62B22)   // 限速牌与墨黑一致：白盘红环
-        p.limitBg = faceColor(0xFFFFFF)
-        p.limitText = faceColor(0x1B2430)
-        p.ring = faceColor(0xCED7E3)
-        p.laneOff = faceColor(0x1B2430, opacity: 0.18)
-        p.signalFace = faceColor(0x080A0C, opacity: 0.42)
-        p.chipFill = faceColor(0x000000, opacity: 0.08)
-        p.barTrack = faceColor(0x1B2430, opacity: 0.12)
-        p.speedFace = faceColor(0x000000, opacity: 0.10)
-        p.speedRing = faceColor(0x1B2430, opacity: 0.16)
-        p.arcTrack = faceColor(0x1B2430, opacity: 0.15)
-        p.arcSolid = faceColor(0x1A73E8)
-        p.zoneFill = faceColor(0x000000, opacity: 0.06)
-        p.zoneEdge = faceColor(0x1B2430, opacity: 0.14)
-        p.zoneDivider = faceColor(0x1B2430, opacity: 0.20)
-        p.cardFill = faceColor(0xFFFFFF)
         p.bezel = nil                  // 3D 地图铺满，无墨黑内圈
         return p
     }()
@@ -1036,7 +929,7 @@ struct RoundFaceCanvas: View {
     @ViewBuilder
     private func mapUnderlay(_ ride: RoundFace.Ride) -> some View {
         if theme.is3D {
-            Navigation3DMapView(ride: ride, day: theme == .tile3DDay)
+            Navigation3DMapView(ride: ride)
         } else if theme.usesStreetLayout {
             ZStack {
                 P.bg0
@@ -1188,8 +1081,7 @@ struct RoundFaceCanvas: View {
     /// 3D 导航 HUD：按 ui 设计稿的两块卡——顶部 282×100 信息卡（蓝色转向箭头、
     /// 大号剩余距离、下沿路名）与底部 175×33 车速胶囊，其余仪表整组收起。
     private func navigation3DCardHUD(_ ride: RoundFace.Ride) -> some View {
-        let day = theme == .tile3DDay
-        let panelOpacity = day ? 0.91 : 0.82
+        let panelOpacity = 0.82
         return ZStack {
             RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(P.cardFill.opacity(panelOpacity))
@@ -1216,7 +1108,7 @@ struct RoundFaceCanvas: View {
             .position(x: 233, y: 96)
             Text(ride.roadName)
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(day ? Color.black : Color.white)
+                .foregroundStyle(Color.white)
                 .lineLimit(1)
                 .frame(width: 282, alignment: .center)
                 .position(x: 233, y: 128)
@@ -2010,7 +1902,8 @@ struct RoundFaceCanvas: View {
 /// orthographic points become ground-plane coordinates for the shared 45° camera.
 private struct Navigation3DMapView: View {
     let ride: RoundFace.Ride
-    let day: Bool
+    /// 3D 白已删除，白天地图配色分支保留但恒不触发。
+    private let day = false
 
     private static let cosPitch: CGFloat = 0.7071068   // cos 45°
     private static let sinPitch: CGFloat = 0.7071068   // sin 45°
