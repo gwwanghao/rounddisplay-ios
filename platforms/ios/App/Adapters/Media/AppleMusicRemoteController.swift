@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import MediaPlayer
 import UIKit
@@ -33,42 +34,48 @@ private struct MusicLyricLine: Sendable {
 @MainActor
 private final class MusicLyricsService {
     var onUpdate: (() -> Void)?
-    private var trackToken: UInt32 = 0
+    /// 认曲用「歌名+歌手」而不是 trackToken：网易云、汽水这类第三方播放器的镜像
+    /// 曲目每次读到的 persistentID 都可能变，token 一变就等于重新联网匹配，圆屏
+    /// 于是每隔一会闪一次「正在匹配歌词」。
+    private var identity = ""
     private var lines: [MusicLyricLine] = []
     private var emptyText = ""
     private var fetchTask: Task<Void, Never>?
+    /// 上一帧真正送出去的三行，用来在镜像读空的那一两拍上顶住，不让画面跳回第一句。
+    private var lastShown = ("", "", "")
+    /// 连续读不到曲目的拍数，超过阈值才认定真的停了，别把切歌的抖动当停播。
+    private var blankSamples = 0
 
     func apply(to input: PhoneMediaState) -> PhoneMediaState {
         var state = input
-        guard state.connected, state.trackToken != 0,
-              !state.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            trackToken = 0
-            lines = []
-            emptyText = ""
-            fetchTask?.cancel()
-            fetchTask = nil
-            state.previousLyric = ""
-            state.currentLyric = ""
-            state.nextLyric = ""
+        let title = state.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = state.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usable = state.connected && state.trackToken != 0 && !title.isEmpty
+            && title != "尚未播放"
+        guard usable else {
+            blankSamples += 1
+            if !state.connected || blankSamples >= 8 { reset() }
+            state.previousLyric = lastShown.0
+            state.currentLyric = lastShown.1
+            state.nextLyric = lastShown.2
             return state
         }
-        if trackToken != state.trackToken {
-            trackToken = state.trackToken
+        blankSamples = 0
+        let key = Self.normalize("\(title)\u{1f}\(artist)")
+        if key != identity {
+            identity = key
             lines = []
             emptyText = "正在匹配歌词"
+            lastShown = ("", "", "")
             fetchTask?.cancel()
-            let title = state.trackTitle
-            let artist = state.artistName
             let duration = state.durationSeconds
-            let token = state.trackToken
             fetchTask = Task { [weak self] in
                 let fetched = await Self.fetch(title: title, artist: artist,
                                                durationSeconds: duration)
-                guard !Task.isCancelled, let self, self.trackToken == token else { return }
+                guard !Task.isCancelled, let self, self.identity == key else { return }
                 self.lines = fetched
                 self.emptyText = fetched.isEmpty ? "暂无匹配歌词" : ""
-                Diag.log("lyrics track=\(token) lines=\(fetched.count) title=\(title)")
+                Diag.log("lyrics lines=\(fetched.count) title=\(title)")
                 self.onUpdate?()
             }
         }
@@ -78,10 +85,24 @@ private final class MusicLyricsService {
         guard !lines.isEmpty else { return state }
         let position = Double(state.positionSeconds) + 0.15
         let index = lines.lastIndex { $0.seconds <= position } ?? 0
-        state.previousLyric = index > 0 ? lines[index - 1].text : ""
-        state.currentLyric = lines[index].text
-        state.nextLyric = index + 1 < lines.count ? lines[index + 1].text : ""
+        let shown = (index > 0 ? lines[index - 1].text : "",
+                     lines[index].text,
+                     index + 1 < lines.count ? lines[index + 1].text : "")
+        lastShown = shown
+        state.previousLyric = shown.0
+        state.currentLyric = shown.1
+        state.nextLyric = shown.2
         return state
+    }
+
+    private func reset() {
+        blankSamples = 0
+        identity = ""
+        lines = []
+        emptyText = ""
+        lastShown = ("", "", "")
+        fetchTask?.cancel()
+        fetchTask = nil
     }
 
     private static func fetch(title: String, artist: String,
@@ -285,7 +306,7 @@ final class AppleMusicRemoteController: NSObject {
     private let lyricsService = MusicLyricsService()
     private var thirdPartyTask: Task<Void, Never>?
     private var thirdPartySample: (state: PhoneMediaState, updatedUptime: TimeInterval)?
-    private var positionToken: UInt32 = 0
+    private var positionIdentity = ""
     private var positionSampled: Double = -1
     private var positionUptime: TimeInterval = 0
 
@@ -403,18 +424,23 @@ final class AppleMusicRemoteController: NSObject {
         }
 
         let item = player.nowPlayingItem
-        let playing = isActivelyPlaying(player.playbackState)
+        let playing = isPlaybackLive(player.playbackState, item: item)
         let title = item?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let artist = item?.artist?.trimmingCharacters(in: .whitespacesAndNewlines)
         let duration = item?.playbackDuration ?? 0
         let token = Self.trackToken(for: item)
+        // 位置外推的基准按歌名+歌手认曲，不能按 trackToken：镜像曲目的
+        // persistentID 会变，token 一变就把挂钟基准重置回冻结的系统位置，
+        // 歌词永远停在第一句。
+        let identity = token == 0 ? ""
+            : "\(title ?? "")\u{1f}\(artist ?? "")"
         emit(PhoneMediaState(
             connected: true,
             playing: playing,
             trackToken: token,
             positionSeconds: Self.clampedSeconds(
                 resolvedPosition(player.currentPlaybackTime, duration: duration,
-                                 token: token, playing: playing)
+                                 identity: identity, playing: playing)
             ),
             durationSeconds: Self.clampedSeconds(duration),
             sourceName: "APPLE MUSIC",
@@ -522,22 +548,32 @@ final class AppleMusicRemoteController: NSObject {
         state == .playing || state == .seekingForward || state == .seekingBackward
     }
 
+    /// 第三方播放器只把曲目镜像进「正在播放」，systemMusicPlayer 自己的
+    /// playbackState 往往还停在 stopped/interrupted。判成没播就不再外推位置，
+    /// 歌词于是冻在第一句。本机的 Apple Music 曲目 playbackState 是可信的，
+    /// 只有镜像曲目（persistentID == 0）才借「系统里有别的 App 在出声」兜底。
+    private func isPlaybackLive(_ state: MPMusicPlaybackState, item: MPMediaItem?) -> Bool {
+        if isActivelyPlaying(state) { return true }
+        guard let item, item.persistentID == 0 else { return false }
+        return AVAudioSession.sharedInstance().otherAudioPlaying
+    }
+
     /// 网易云、汽水这类第三方播放器是通过系统「正在播放」镜像读到标题和时长的，
     /// 但它们的 currentPlaybackTime 经常不往前走。位置一旦固定在 0，歌词就永远停在
     /// 第一句（而第一句通常是制作名单），圆屏看起来就是「只有作词作曲、没有歌词」。
     /// 系统位置有变化时以系统为准；连续不变且确实在播放时按挂钟外推，上限是时长。
     private func resolvedPosition(_ systemSeconds: Double, duration: Double,
-                                  token: UInt32, playing: Bool) -> Double {
+                                  identity: String, playing: Bool) -> Double {
         guard systemSeconds.isFinite else { return 0 }
         let now = ProcessInfo.processInfo.systemUptime
-        guard playing, token != 0 else {
-            positionToken = token
+        guard playing, !identity.isEmpty else {
+            positionIdentity = identity
             positionSampled = systemSeconds
             positionUptime = now
             return systemSeconds
         }
-        if token != positionToken || systemSeconds != positionSampled {
-            positionToken = token
+        if identity != positionIdentity || systemSeconds != positionSampled {
+            positionIdentity = identity
             positionSampled = systemSeconds
             positionUptime = now
             return systemSeconds
