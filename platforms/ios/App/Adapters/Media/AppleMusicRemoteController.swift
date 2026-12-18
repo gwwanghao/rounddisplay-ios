@@ -205,10 +205,17 @@ private final class MusicLyricsService {
     ]
 
     private static func isCreditLine(_ text: String) -> Bool {
-        guard let colon = text.firstIndex(of: ":") ?? text.firstIndex(of: "：") else {
-            return false
+        var head: [Character] = []
+        var colon = false
+        for character in text {
+            if character == ":" || character == "：" {
+                colon = true
+                break
+            }
+            head.append(character)
         }
-        let key = normalize(text[text.startIndex..<colon])
+        guard colon else { return false }
+        let key = normalize(String(head))
         return !key.isEmpty && key.count <= 12 && creditKeys.contains(key)
     }
 
