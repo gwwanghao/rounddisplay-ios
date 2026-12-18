@@ -670,8 +670,9 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100)
     return Error::OutOfRange;
-  // 只剩 0 = 经典夜、17 = 3D 夜；16/18/19 已删除，收到即视为非法。
-  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U)
+  // 0 = 经典夜、17 = 3D 夜、19 = 暗夜象牙；16/18 已删除，收到即视为非法。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U &&
+      value.nav_style != 19U)
     return Error::InvalidEnum;
   // 0 品牌 / 1 Citroen 字标 / 2 雪铁龙车标 / 3 自定义 / 4 C5X 车模 / 5 镂空车模。
   if (value.has_boot_logo && value.boot_logo > 5U) return Error::InvalidEnum;

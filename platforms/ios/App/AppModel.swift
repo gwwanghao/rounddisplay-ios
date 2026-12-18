@@ -150,8 +150,10 @@ final class AppModel: ObservableObject {
         AppModel.normalizedTheme(
             AppModel.restoredPreference("DisplayTheme", valid: 0...20, fallback: 0)
         )
-    /// 页面沿用 0/1 两档：0 = 墨黑，1 = 3D 夜。白色主题对已删除。
-    var displayThemePair: Int { displayTheme == 17 ? 1 : 0 }
+    /// 页面沿用序号选择：0 = 墨黑，1 = 3D 夜，2 = 暗夜象牙。
+    var displayThemePair: Int {
+        displayTheme == 17 ? 1 : (displayTheme == 19 ? 2 : 0)
+    }
     /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
         UserDefaults.standard.bool(forKey: "rounddisplay.NightDimEnabled")
@@ -1269,13 +1271,13 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    /// 线值白名单：只有 3D 夜 17 保留，其余（含旧 16/18/19/20）归到墨黑。
+    /// 线值白名单：只有 3D 夜 17、暗夜象牙 19 保留，其余（含旧 16/18/20）归到墨黑。
     private static func normalizedTheme(_ raw: Int) -> Int {
-        raw == 17 ? 17 : 0
+        raw == 17 ? 17 : (raw == 19 ? 19 : 0)
     }
 
     var displayThemeName: String {
-        displayTheme == 17 ? "3D 夜" : "墨黑"
+        displayTheme == 17 ? "3D 夜" : (displayTheme == 19 ? "暗夜象牙" : "墨黑")
     }
 
     var displaySupportsNotificationPage: Bool { false }

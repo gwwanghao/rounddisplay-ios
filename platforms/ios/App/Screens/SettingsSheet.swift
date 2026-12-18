@@ -49,13 +49,14 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    // 白色主题已删除，只剩墨黑与 3D 夜两个入口。
+                    // 白色主题已删除；墨黑、3D 夜、暗夜象牙三档均为深色背景。
                     LazyVGrid(
                         columns: [
-                            GridItem(.flexible(), spacing: 10),
-                            GridItem(.flexible(), spacing: 10)
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8),
+                            GridItem(.flexible(), spacing: 8)
                         ],
-                        spacing: 10
+                        spacing: 8
                     ) {
                         ThemeOptionCard(
                             title: "墨黑",
@@ -73,8 +74,16 @@ struct HomeSettingsCards: View {
                         }
                         .onTapGesture { model.setDisplayTheme(17) }
                         .accessibilityIdentifier("home-theme-tile3d")
+                        ThemeOptionCard(
+                            title: "暗夜象牙",
+                            isSelected: model.displayTheme == 19
+                        ) {
+                            IvoryFacePreview(side: 54)
+                        }
+                        .onTapGesture { model.setDisplayTheme(19) }
+                        .accessibilityIdentifier("home-theme-ivory")
                     }
-                    Text("两个主题共用同一套布局与几何，只切换色板；均为深色背景。")
+                    Text("三个主题共用同一套导航数据；暗夜象牙是整屏设计稿画面，由圆屏自绘路网与渐变底。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -451,6 +460,64 @@ struct Tile3DFacePreview: View {
                 with: .color(routeColor),
                 style: StrokeStyle(lineWidth: side * 0.043, lineCap: .round, lineJoin: .round)
             )
+        }
+        .frame(width: side, height: side)
+        .clipShape(Circle())
+    }
+
+    private static func rgb(_ value: Int) -> Color {
+        Color(
+            red: Double((value >> 16) & 0xFF) / 255.0,
+            green: Double((value >> 8) & 0xFF) / 255.0,
+            blue: Double(value & 0xFF) / 255.0
+        )
+    }
+}
+
+/// 暗夜象牙（19）主题缩略图：靛蓝径向底 + 象牙进度弧 + 路线带 + 信号灯图钉。
+/// 几何按设计稿 466 画布等比缩放（弧 r199、开口在 320°~400°，clock 从 12 点顺时针）。
+struct IvoryFacePreview: View {
+    var side: CGFloat = 76
+
+    var body: some View {
+        Canvas { context, size in
+            let r = size.width / 2
+            let c = CGPoint(x: r, y: r)
+            context.fill(
+                Path(ellipseIn: CGRect(origin: .zero, size: size)),
+                with: .radialGradient(
+                    Gradient(colors: [Self.rgb(0x141830), Self.rgb(0x0C0E1C),
+                                      Self.rgb(0x070810)]),
+                    center: c, startRadius: 0, endRadius: r))
+            let arcR = r * (199.0 / 231.0)
+            let scale = r / 233.0
+            let begin = Angle.degrees(320.0 - 90.0)
+            context.stroke(
+                Path { $0.addArc(center: c, radius: arcR, startAngle: begin,
+                                 endAngle: .degrees(400.0 - 90.0), clockwise: false) },
+                with: .color(Self.rgb(0xF1E7D6).opacity(0.25)),
+                style: StrokeStyle(lineWidth: 21.0 * scale, lineCap: .round))
+            context.stroke(
+                Path { $0.addArc(center: c, radius: arcR, startAngle: begin,
+                                 endAngle: .degrees(372.0 - 90.0), clockwise: false) },
+                with: .color(Self.rgb(0xF1E7D6)),
+                style: StrokeStyle(lineWidth: 13.0 * scale, lineCap: .round))
+            let ribbon = Path { p in
+                p.move(to: CGPoint(x: c.x + 8.0 * scale, y: c.y + 36.0 * scale))
+                p.addLine(to: CGPoint(x: c.x - 12.0 * scale, y: c.y - 26.0 * scale))
+                p.addLine(to: CGPoint(x: c.x + 26.0 * scale, y: c.y - 84.0 * scale))
+            }
+            context.stroke(ribbon, with: .color(Self.rgb(0xF1E7D6).opacity(0.92)),
+                           style: StrokeStyle(lineWidth: 15.0 * scale,
+                                              lineCap: .round, lineJoin: .round))
+            context.fill(
+                Path(ellipseIn: CGRect(x: c.x - 84.0 * scale, y: c.y - 5.0 * scale,
+                                       width: 30.0 * scale, height: 30.0 * scale)),
+                with: .color(Self.rgb(0xDE3A2E)))
+            context.stroke(
+                Path(ellipseIn: CGRect(x: c.x + 43.0 * scale, y: c.y + 27.0 * scale,
+                                       width: 36.0 * scale, height: 36.0 * scale)),
+                with: .color(Self.rgb(0xFBF7F1)), lineWidth: 2.0 * scale)
         }
         .frame(width: side, height: side)
         .clipShape(Circle())
