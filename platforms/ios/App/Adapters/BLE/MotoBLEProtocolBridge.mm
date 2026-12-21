@@ -1111,6 +1111,30 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                        moto::ble::AckRequested, error);
 }
 
+- (NSArray<NSData *> *)encodeWeatherInfoCond:(uint8_t)cond
+                                       tempC:(int8_t)tempC
+                                      feelsC:(int8_t)feelsC
+                                       highC:(int8_t)highC
+                                        lowC:(int8_t)lowC
+                                 pageEnabled:(uint8_t)pageEnabled
+                                        ageS:(uint32_t)ageS
+                                        city:(NSString *)city
+                                       error:(NSError **)error {
+  moto::ble::WeatherInfo info;
+  info.cond = cond > moto::ble::kWeatherCondMax ? 0 : cond;
+  info.temp_c = tempC;
+  info.feels_c = feelsC;
+  info.high_c = highC;
+  info.low_c = lowC;
+  info.page_enabled = pageEnabled != 0 ? 1 : 0;
+  info.age_s = ageS;
+  const char *cityBytes = city.UTF8String;
+  info.city.assign(cityBytes != nullptr ? cityBytes : "");
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(info)},
+                       moto::ble::AckRequested, error);
+}
+
 - (NSArray<NSData *> *)encodeMapScene:(MotoBLEMapSceneInput *)input
                                  error:(NSError **)error {
   auto *storage = static_cast<CodecStorage *>(_storage);

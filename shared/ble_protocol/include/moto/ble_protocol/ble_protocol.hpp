@@ -146,6 +146,8 @@ enum class MessageType : std::uint8_t {
   MediaLyrics = 0x24,
   // 手机→圆屏：主题设置调色盘（每个主题一套颜色覆盖）。
   ThemeStyle = 0x25,
+  // 手机→圆屏：天气页快照（天气码 + 四个温度 + 城市名 + 数据年龄）。
+  WeatherInfo = 0x26,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -926,6 +928,36 @@ struct FaceSettings {
   }
 };
 
+// 手机→圆屏：一页天气。天气码沿用固件侧 weather_cond_t：
+// 0 未知 / 1 晴 / 2 多云 / 3 阴 / 4 雨 / 5 雪 / 6 雷。
+// 温度是摄氏度（有符号，直接按 u8 传，-128..127 原样往返）；>=120 表示手机
+// 侧没有这个值，固件据此留空。city 是 UTF-8，和 weather_data_t 的 24 字节
+// 缓冲对齐（23 可见字节 + 结尾 0）。
+constexpr std::size_t kMaxWeatherCityBytes = 23;
+constexpr std::uint8_t kWeatherCondMax = 6;
+// 天气缺失值的哨兵，和固件/手机端一致。
+constexpr std::int8_t kWeatherNoValue = 127;
+struct WeatherInfo {
+  std::uint8_t cond = 0;
+  std::int8_t temp_c = 0;
+  std::int8_t feels_c = kWeatherNoValue;
+  std::int8_t high_c = kWeatherNoValue;
+  std::int8_t low_c = kWeatherNoValue;
+  // 手机端「首页设置 → 天气」的勾选：0 时固件把天气页从页序里摘掉。
+  std::uint8_t page_enabled = 1;
+  // 距手机侧抓取成功的秒数。圆屏没有可靠挂钟基准去减手机时间戳，所以由
+  // 手机算好下发，固件收到后本地按分钟累加顶上断连的情况。
+  std::uint32_t age_s = 0;
+  std::string city;
+
+  bool operator==(const WeatherInfo& rhs) const noexcept {
+    return cond == rhs.cond && temp_c == rhs.temp_c &&
+           feels_c == rhs.feels_c && high_c == rhs.high_c &&
+           low_c == rhs.low_c && page_enabled == rhs.page_enabled &&
+           age_s == rhs.age_s && city == rhs.city;
+  }
+};
+
 // Banner notification captured by the phone-side hook. `token` identifies the
 // bulletin so repeated presentations can be deduplicated; call kinds replace
 // an existing call card in place instead of queueing.
@@ -1142,7 +1174,8 @@ using Message = std::variant<ConnectionStatus,
                              DeviceCommand,
                              TouchGesture,
                              TransportModeCommand,
-                             FaceSettings>;
+                             FaceSettings,
+                             WeatherInfo>;
 
 using MessageResult = Result<Message>;
 

@@ -609,10 +609,29 @@ struct HomePagesSettingsView: View {
                     }
                 }
                 .disabled(model.deviceReady && !model.device.supportsSettingsPage)
+                // 天气页和设置页一样不占首页那 4 个可拖动槽位：圆屏页序的 3bit 槽位
+                // 已经排满，固件按 WeatherInfo 里的 page_enabled 把它追加到末尾。
+                Toggle(isOn: deferred(Binding(
+                    get: { model.weatherPageEnabled },
+                    set: { model.setWeatherPageEnabled($0) }
+                ))) {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "cloud.sun")
+                        Text("天气").foregroundStyle(Moto.ink)
+                        Spacer(minLength: 8)
+                        if let weather = model.weatherSnapshot {
+                            Text(weather.tempC == RoundWeatherSnapshot.noValue
+                                 ? weather.city
+                                 : "\(weather.city) \(weather.tempC)°")
+                                .font(.subheadline)
+                                .foregroundStyle(Moto.inkSecondary)
+                        }
+                    }
+                }
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。")
+                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。")
             }
 
             if !model.deviceReady {

@@ -181,6 +181,13 @@ final class AppModel: ObservableObject {
     /// 圆屏设置页是否显示，由「首页展示项」里的「设置」开关控制，默认开启。
     @Published private(set) var displaySettingsPageEnabled: Bool =
         (UserDefaults.standard.object(forKey: "rounddisplay.SettingsPageEnabled") as? Bool) ?? true
+    /// 圆屏天气页是否显示，同样由「首页展示项」里的独立开关控制，默认开启。
+    /// 页序的 3bit 槽位（id 0..7）已经排满，天气页和设置页一样不占槽位，
+    /// 由固件按这条通道上的勾选追加到页序末尾。
+    @Published private(set) var weatherPageEnabled: Bool =
+        (UserDefaults.standard.object(forKey: "rounddisplay.WeatherPageEnabled") as? Bool) ?? true
+    /// 最近一次抓到的天气快照。连上圆屏时直接推这份缓存，不用干等下一个定时。
+    @Published private(set) var weatherSnapshot: RoundWeatherSnapshot?
     /// 表情页参与轮播的 9 种表情（bit0..8，顺序与固件设计一致），默认全选。
     @Published private(set) var faceExpressionMask: Int = AppModel.restoredFaceMask()
     /// 9 种 NOMI 表情的名称，下标即掩码位与固件轮播顺序。
@@ -238,6 +245,11 @@ final class AppModel: ObservableObject {
     /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
     /// 亮度自动切换。
     private var nightDimTimer: Timer?
+    /// 天气定时补推 + 单次抓取互斥：高德按 Key 计配额，别让一次慢响应叠出并发请求。
+    private var weatherTimer: Timer?
+    private var weatherFetching = false
+    /// 本轮连接是否已经把天气推过去了，掉线复位、重连再推一次。
+    private var weatherPushedForSession = false
 
     /// Reads a display preference and carries over the pre-rename key once so
     /// an app update keeps the rider's brightness and boot mark.
@@ -301,6 +313,8 @@ final class AppModel: ObservableObject {
     private let touchGestureForwarder = RemoteTouchGestureForwarder()
     private let liveLocation = CoreLocationNavigationSource()
     private let searchLocation = SearchLocationBiasSource()
+    /// 圆屏天气页的数据源，和高德算路/搜索共用同一个 Web 服务 Key。
+    private var weatherService: WeatherService?
     private let deviceHeading = DeviceHeadingSource()
     private var liveRouteProvider: AmapDirectRouteProvider
     private var placeProvider: AmapDirectPlaceProvider
@@ -353,6 +367,7 @@ final class AppModel: ObservableObject {
         travelMode = storedTravelMode
         liveRouteProvider.updateTravelMode(storedTravelMode)
         placeProvider = AmapDirectPlaceProvider(apiKey: configuredKey ?? "")
+        weatherService = WeatherService(apiKey: configuredKey ?? "")
         let mapGateway = AppConfiguration.gatewayBaseURL
         mapGatewayBaseURL = mapGateway
         surroundingMap = SurroundingMapStore(baseURL: mapGateway)
@@ -360,6 +375,7 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
         bluetooth.updateFaceSettings(mask: UInt16(faceExpressionMask & 0x1FF))
         startNightDimClock()
+        startWeatherClock()
         actionCamera.onUpdate = { [weak self] state in
             self?.bluetooth.sendActionCameraState(state)
         }
@@ -643,6 +659,7 @@ final class AppModel: ObservableObject {
         clearDestination()
         liveRouteProvider.updateKey(normalized)
         placeProvider.updateKey(normalized)
+        weatherService?.updateKey(normalized)
         amapAPIKey = normalized
     }
 
@@ -1551,6 +1568,7 @@ final class AppModel: ObservableObject {
         device = snapshot
         handleCarouselConnection(snapshot)
         handleThemeBackgroundConnection(snapshot)
+        handleWeatherConnection()
         syncMirrorKeepAlive()
     }
 
@@ -1885,6 +1903,65 @@ final class AppModel: ObservableObject {
         displaySettingsPageEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "rounddisplay.SettingsPageEnabled")
         synchronizeDisplaySettings()
+    }
+
+    /// 首页展示项里的「天气」开关。关掉也要真的下发一条：圆屏是按 WeatherInfo 里的
+    /// page_enabled 决定天气页进不进页序，不发它上一页就一直留在屏上。
+    func setWeatherPageEnabled(_ enabled: Bool) {
+        guard enabled != weatherPageEnabled else { return }
+        weatherPageEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rounddisplay.WeatherPageEnabled")
+        if enabled, weatherSnapshot == nil { refreshWeather() }
+        pushWeather()
+    }
+
+    /// 圆屏没有天气源，靠手机补推：连上推一份缓存，之后每 15 分钟抓一次实况。
+    private func startWeatherClock() {
+        guard weatherTimer == nil else { return }
+        let timer = Timer(timeInterval: WeatherService.refreshInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshWeather() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        weatherTimer = timer
+    }
+
+    /// 圆屏刚变成可用时推一次天气；缓存还新鲜就直接用缓存，免得白跑一次网络。
+    private func handleWeatherConnection() {
+        guard deviceReady else {
+            weatherPushedForSession = false
+            return
+        }
+        guard !weatherPushedForSession else { return }
+        weatherPushedForSession = true
+        if let snapshot = weatherSnapshot,
+           snapshot.ageSeconds < Int(WeatherService.refreshInterval * 2) {
+            pushWeather()
+        } else {
+            refreshWeather()
+        }
+    }
+
+    /// 抓一次天气。定位优先用导航的实时定位，其次用搜索那份粗定位；两个都没有就催
+    /// 一次定位、等下一个定时周期，绝不在这里干等。
+    func refreshWeather() {
+        guard weatherPageEnabled, let service = weatherService, !weatherFetching else { return }
+        guard let point = liveFix ?? searchLocation.latestPoint else {
+            searchLocation.refresh()
+            return
+        }
+        weatherFetching = true
+        Task { @MainActor [weak self] in
+            defer { self?.weatherFetching = false }
+            guard let snapshot = try? await service.fetch(near: point) else { return }
+            self?.weatherSnapshot = snapshot
+            self?.pushWeather()
+        }
+    }
+
+    /// 下发天气快照。开关状态跟着一起走，圆屏据此把天气页加进或摘出页序。
+    private func pushWeather() {
+        guard let snapshot = weatherSnapshot else { return }
+        bluetooth.sendWeather(snapshot, pageEnabled: weatherPageEnabled)
     }
 
     /// 导航方式的线路值：0 驾车 / 1 步行 / 2 骑行，需与固件 setting_id=7 保持一致。

@@ -520,6 +520,20 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 - (nullable NSArray<NSData *> *)encodeFaceSettingsMask:(uint16_t)mask
                                                  error:(NSError **)error;
 
+/// 天气页快照（0x26）。cond 沿用固件侧 weather_cond_t：0 未知 / 1 晴 / 2 多云 /
+/// 3 阴 / 4 雨 / 5 雪 / 6 雷；温度是摄氏度，127 表示手机侧没有这个值、圆屏留空。
+/// pageEnabled 带「首页设置 → 天气」的勾选，固件据此把天气页加进或摘出页序。
+/// ageSeconds 是距手机抓取成功的秒数，圆屏按分钟本地累加顶上断连的情况。
+- (nullable NSArray<NSData *> *)encodeWeatherInfoCond:(uint8_t)cond
+                                                tempC:(int8_t)tempC
+                                               feelsC:(int8_t)feelsC
+                                                highC:(int8_t)highC
+                                                 lowC:(int8_t)lowC
+                                          pageEnabled:(uint8_t)pageEnabled
+                                                ageS:(uint32_t)ageS
+                                                 city:(NSString *)city
+                                                error:(NSError **)error;
+
 /// Exposes the shared payload encoder only for the bundled golden-vector check.
 - (nullable NSData *)encodeNavigationPayloadForGoldenCheck:(MotoBLENavigationSnapshotInput *)snapshot
                                                       error:(NSError **)error;

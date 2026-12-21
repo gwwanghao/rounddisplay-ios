@@ -1384,6 +1384,9 @@ final class ESP32BLECentral: NSObject {
     private var sentCameraState: ActionCameraDisplayState?
     private var pendingMapScene: OfflineMapSceneWindow?
     private var pendingAheadGuidance: PhoneAheadGuidance?
+    /// 天气快照整体覆盖，断连时只留最新一份；开关单独存，勾选变化也要能重推。
+    private var pendingWeather: RoundWeatherSnapshot?
+    private var weatherPageEnabled = true
     private var lastDemoAheadGuidance: PhoneAheadGuidance?
     private var mapSceneDelivery = BLEMapSceneDelivery()
     private var mapSceneFinalFrame: Data?
@@ -1933,6 +1936,15 @@ final class ESP32BLECentral: NSObject {
     func sendAheadGuidance(_ guidance: PhoneAheadGuidance) {
         pendingAheadGuidance = guidance
         flushPendingAheadGuidance()
+    }
+
+    /// 天气页快照（0x26）：圆屏自己没有天气源，靠手机连上即推 + 15 分钟补一次。
+    /// pageEnabled 带首页设置里「天气」的勾选，固件据此把天气页加进或摘出页序，
+    /// 所以关掉时也要真的发一条，不能直接 return。
+    func sendWeather(_ snapshot: RoundWeatherSnapshot, pageEnabled: Bool) {
+        pendingWeather = snapshot
+        weatherPageEnabled = pageEnabled
+        flushPendingWeather()
     }
 
     /// Average-speed (区间测速) zone overlay for the round display's classic
@@ -2499,6 +2511,7 @@ final class ESP32BLECentral: NSObject {
                 flushActionCameraState()
                 flushPendingMapScene()
                 flushPendingAheadGuidance()
+                flushPendingWeather()
             }
         } catch {
             recoverFromTransportError(error.localizedDescription)
@@ -2595,6 +2608,7 @@ final class ESP32BLECentral: NSObject {
         mapSceneDelivery = BLEMapSceneDelivery()
         mapSceneFinalFrame = nil
         pendingAheadGuidance = nil
+        pendingWeather = nil
         phoneToDeviceCharacteristic = nil
         deviceToPhoneCharacteristic = nil
         codec = nil
@@ -3035,6 +3049,35 @@ final class ESP32BLECentral: NSObject {
         } catch {
             // Keep the newest overlay for the next healthy session.
             pendingAheadGuidance = guidance
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    /// BLE 里温度是 i8、127 是「手机侧没有这个值」的哨兵；越界值钳到 -60..119，
+    /// 免得补码转换后翻成另一个数，也不会和哨兵撞车。
+    private static func weatherCelsius(_ value: Int) -> Int8 {
+        if value == RoundWeatherSnapshot.noValue { return Int8(value) }
+        return Int8(min(119, max(-60, value)))
+    }
+
+    private func flushPendingWeather() {
+        guard protocolReady, let codec, let snapshot = pendingWeather else { return }
+
+        pendingWeather = nil
+        do {
+            try send(codec.encodeWeatherInfoCond(
+                UInt8(clamping: min(6, max(0, snapshot.cond))),
+                tempC: Self.weatherCelsius(snapshot.tempC),
+                feelsC: Self.weatherCelsius(snapshot.feelsC),
+                highC: Self.weatherCelsius(snapshot.highC),
+                lowC: Self.weatherCelsius(snapshot.lowC),
+                pageEnabled: weatherPageEnabled ? 1 : 0,
+                ageS: UInt32(clamping: max(0, snapshot.ageSeconds)),
+                city: snapshot.city
+            ))
+        } catch {
+            // 推失败就留到下一次 ready / 下一个定时周期再试。
+            pendingWeather = snapshot
             recoverFromTransportError(error.localizedDescription)
         }
     }

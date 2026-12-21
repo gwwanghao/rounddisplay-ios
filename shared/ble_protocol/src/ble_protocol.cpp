@@ -827,6 +827,21 @@ Error validate(const TransportModeCommand& value) {
   return Error::None;
 }
 
+Error validate(const WeatherInfo& value) {
+  // 天气码只到 6（雷），越界按未知处理比画错图标好，但宁可在协议层就挡住。
+  if (value.cond > kWeatherCondMax) {
+    return Error::OutOfRange;
+  }
+  if (value.city.size() > kMaxWeatherCityBytes) {
+    return Error::StringTooLong;
+  }
+  // 年龄超过 7 天说明手机端算错了，宁可按 0 新鲜处理也不要显示"几百小时前"。
+  if (value.age_s > 7U * 24U * 3600U) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const FaceSettings& value) {
   // 9 种表情占低 9 位；全 0 由固件按「全部」处理，不视为错误。
   return (value.mask & ~0x1FFU) != 0U ? Error::OutOfRange : Error::None;
@@ -1115,6 +1130,16 @@ BytesResult encode_payload(const T& value) {
     writer.string_u8(value.password);
   } else if constexpr (std::is_same_v<T, FaceSettings>) {
     writer.u16(value.mask);
+  } else if constexpr (std::is_same_v<T, WeatherInfo>) {
+    // 有符号温度按 u8 原样收发：-128..127 补码往返，不需要额外偏移。
+    writer.u8(value.cond);
+    writer.u8(static_cast<std::uint8_t>(value.temp_c));
+    writer.u8(static_cast<std::uint8_t>(value.feels_c));
+    writer.u8(static_cast<std::uint8_t>(value.high_c));
+    writer.u8(static_cast<std::uint8_t>(value.low_c));
+    writer.u8(value.page_enabled);
+    writer.u32(value.age_s);
+    writer.string_u8(value.city);
   }
   return {writer.take(), Error::None, 0};
 }
@@ -1652,6 +1677,23 @@ MessageResult decode_face_settings(ByteView payload) {
   FaceSettings value;
   if (begin_payload(reader)) {
     value.mask = reader.u16();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_weather_info(ByteView payload) {
+  Reader reader(payload);
+  WeatherInfo value;
+  if (begin_payload(reader)) {
+    value.cond = reader.u8();
+    value.temp_c = static_cast<std::int8_t>(reader.u8());
+    value.feels_c = static_cast<std::int8_t>(reader.u8());
+    value.high_c = static_cast<std::int8_t>(reader.u8());
+    value.low_c = static_cast<std::int8_t>(reader.u8());
+    value.page_enabled = reader.u8();
+    value.age_s = reader.u32();
+    value.city = reader.string_u8(kMaxWeatherCityBytes);
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2360,6 +2402,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::TransportMode;
         } else if constexpr (std::is_same_v<T, FaceSettings>) {
           return MessageType::FaceSettings;
+        } else if constexpr (std::is_same_v<T, WeatherInfo>) {
+          return MessageType::WeatherInfo;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -2413,6 +2457,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_face_settings(payload);
     case MessageType::ThemeStyle:
       return decode_theme_style(payload);
+    case MessageType::WeatherInfo:
+      return decode_weather_info(payload);
   }
   return {{}, Error::UnknownMessageType, 0};
 }
