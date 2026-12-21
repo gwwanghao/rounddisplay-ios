@@ -8,6 +8,33 @@ struct HomeSettingsCards: View {
     @ObservedObject var model: AppModel
     let present: (MotoSheet) -> Void
 
+    /// 主题卡片 + 右上角「设置」入口：点卡片切换主题，点齿轮进入该主题的
+    /// 背景与逐项配色设置页。
+    private func themeCard<Preview: View>(title: String, theme: Int,
+                                          isSelected: Bool,
+                                          @ViewBuilder preview: () -> Preview)
+        -> some View {
+        ThemeOptionCard(title: title, isSelected: isSelected) { preview() }
+            .onTapGesture { model.setDisplayTheme(theme) }
+            .overlay(alignment: .topTrailing) {
+                NavigationLink {
+                    ThemeSettingsView(model: model, focusTheme: theme)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "gearshape.fill")
+                        Text("设置")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(.regularMaterial))
+                    .foregroundStyle(Moto.ink)
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+            }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
@@ -26,18 +53,18 @@ struct HomeSettingsCards: View {
                 }
                 .accessibilityIdentifier("speed-settings")
                 NavigationLink {
+                    TimeSettingsView(model: model)
+                } label: {
+                    entryRow("车速页时间", systemImage: "clock",
+                             value: model.timeSettings.format == 1 ? "12 小时制" : "24 小时制")
+                }
+                .accessibilityIdentifier("time-settings")
+                NavigationLink {
                     BootLogoView(model: model)
                 } label: {
                     entryRow("开机画面", systemImage: "power")
                 }
                 .accessibilityIdentifier("boot-logo-settings")
-                NavigationLink {
-                    ChannelSettingsView(model: model)
-                } label: {
-                    entryRow("通道设置", systemImage: "arrow.triangle.2.circlepath",
-                             value: model.wifiMirrorEnabled ? "Wi-Fi" : "蓝牙")
-                }
-                .accessibilityIdentifier("transport-channel-settings")
                 NavigationLink {
                     BrightnessSettingsView(model: model)
                 } label: {
@@ -49,70 +76,32 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    // 白色主题已删除；墨黑、3D 夜、暗夜象牙三档均为深色背景。
+                    // 白色主题与暗夜象牙均已删除；墨黑、3D 夜两档均为深色背景。
+                    // 主题设置入口挂在每张主题卡片右上角，点击进入该主题的
+                    // 背景与逐项配色设置。
                     LazyVGrid(
                         columns: [
-                            GridItem(.flexible(), spacing: 8),
                             GridItem(.flexible(), spacing: 8),
                             GridItem(.flexible(), spacing: 8)
                         ],
                         spacing: 8
                     ) {
-                        ThemeOptionCard(
-                            title: "墨黑",
-                            isSelected: model.displayTheme == 0
-                        ) {
+                        themeCard(title: "墨黑", theme: 0,
+                                  isSelected: model.displayTheme == 0) {
                             ClassicFacePreview(theme: .ink, side: 54)
                         }
-                        .onTapGesture { model.setDisplayTheme(0) }
                         .accessibilityIdentifier("home-theme-ink")
-                        ThemeOptionCard(
-                            title: "3D 夜",
-                            isSelected: model.displayTheme == 17
-                        ) {
+                        themeCard(title: "3D 夜", theme: 17,
+                                  isSelected: model.displayTheme == 17) {
                             Tile3DFacePreview(side: 54)
                         }
-                        .onTapGesture { model.setDisplayTheme(17) }
                         .accessibilityIdentifier("home-theme-tile3d")
-                        ThemeOptionCard(
-                            title: "暗夜象牙",
-                            isSelected: model.displayTheme == 19
-                        ) {
-                            IvoryFacePreview(side: 54)
-                        }
-                        .onTapGesture { model.setDisplayTheme(19) }
-                        .accessibilityIdentifier("home-theme-ivory")
                     }
-                    Text("三个主题共用同一套导航数据；暗夜象牙是整屏设计稿画面，由圆屏自绘路网与渐变底。")
+                    Text("两个主题共用同一套导航数据，只是配色与底图不同。点卡片右上角「设置」可自定义该主题的背景与配色。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 6)
-                    Divider()
-                    NavigationLink {
-                        ThemeSettingsView(model: model)
-                    } label: {
-                        HStack(spacing: 14) {
-                            MotoRowIcon(systemImage: "paintpalette")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("主题设置")
-                                    .foregroundStyle(Moto.ink)
-                                Text("每个主题单独设置背景与配色")
-                                    .font(.caption)
-                                    .foregroundStyle(Moto.inkSecondary)
-                            }
-                            Spacer(minLength: 8)
-                            Text(model.themeBackgroundsSummary)
-                                .font(.subheadline)
-                                .foregroundStyle(Moto.inkSecondary)
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.bold))
-                                .foregroundStyle(Moto.inkTertiary)
-                        }
-                        .padding(.horizontal, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("theme-background-settings")
                 }
                 .padding(16)
                 .motoCard()
@@ -474,64 +463,6 @@ struct Tile3DFacePreview: View {
     }
 }
 
-/// 暗夜象牙（19）主题缩略图：靛蓝径向底 + 象牙进度弧 + 路线带 + 信号灯图钉。
-/// 几何按设计稿 466 画布等比缩放（弧 r199、开口在 320°~400°，clock 从 12 点顺时针）。
-struct IvoryFacePreview: View {
-    var side: CGFloat = 76
-
-    var body: some View {
-        Canvas { context, size in
-            let r = size.width / 2
-            let c = CGPoint(x: r, y: r)
-            context.fill(
-                Path(ellipseIn: CGRect(origin: .zero, size: size)),
-                with: .radialGradient(
-                    Gradient(colors: [Self.rgb(0x141830), Self.rgb(0x0C0E1C),
-                                      Self.rgb(0x070810)]),
-                    center: c, startRadius: 0, endRadius: r))
-            let arcR = r * (199.0 / 231.0)
-            let scale = r / 233.0
-            let begin = Angle.degrees(320.0 - 90.0)
-            context.stroke(
-                Path { $0.addArc(center: c, radius: arcR, startAngle: begin,
-                                 endAngle: .degrees(400.0 - 90.0), clockwise: false) },
-                with: .color(Self.rgb(0xF1E7D6).opacity(0.25)),
-                style: StrokeStyle(lineWidth: 21.0 * scale, lineCap: .round))
-            context.stroke(
-                Path { $0.addArc(center: c, radius: arcR, startAngle: begin,
-                                 endAngle: .degrees(372.0 - 90.0), clockwise: false) },
-                with: .color(Self.rgb(0xF1E7D6)),
-                style: StrokeStyle(lineWidth: 13.0 * scale, lineCap: .round))
-            let ribbon = Path { p in
-                p.move(to: CGPoint(x: c.x + 8.0 * scale, y: c.y + 36.0 * scale))
-                p.addLine(to: CGPoint(x: c.x - 12.0 * scale, y: c.y - 26.0 * scale))
-                p.addLine(to: CGPoint(x: c.x + 26.0 * scale, y: c.y - 84.0 * scale))
-            }
-            context.stroke(ribbon, with: .color(Self.rgb(0xF1E7D6).opacity(0.92)),
-                           style: StrokeStyle(lineWidth: 15.0 * scale,
-                                              lineCap: .round, lineJoin: .round))
-            context.fill(
-                Path(ellipseIn: CGRect(x: c.x - 84.0 * scale, y: c.y - 5.0 * scale,
-                                       width: 30.0 * scale, height: 30.0 * scale)),
-                with: .color(Self.rgb(0xDE3A2E)))
-            context.stroke(
-                Path(ellipseIn: CGRect(x: c.x + 43.0 * scale, y: c.y + 27.0 * scale,
-                                       width: 36.0 * scale, height: 36.0 * scale)),
-                with: .color(Self.rgb(0xFBF7F1)), lineWidth: 2.0 * scale)
-        }
-        .frame(width: side, height: side)
-        .clipShape(Circle())
-    }
-
-    private static func rgb(_ value: Int) -> Color {
-        Color(
-            red: Double((value >> 16) & 0xFF) / 255.0,
-            green: Double((value >> 8) & 0xFF) / 255.0,
-            blue: Double(value & 0xFF) / 255.0
-        )
-    }
-}
-
 /// 导航方式选择：图标 + 名称，选中态填充描边，与主题选择卡同一套观感。
 struct TravelModeChip: View {    let mode: NavigationTravelMode
     let isSelected: Bool
@@ -585,6 +516,16 @@ struct ThemeStyleValues: Equatable {
     var speedBorder = 0
     var speedBorderPx = 0
     var speedBorderEnabled = false
+    // v2 扩展：0 = 跟随固件默认。粗细按像素，缩放按百分比。
+    var progressArcPx = 0
+    var progressBorderPx = 0
+    var progressBorder = 0
+    var maneuverSize = 0
+    var remainSize = 0
+    // v3 扩展：车速页时间显示。0 = 跟随固件默认。
+    var timeFormat = 0  // 0 = 24 小时制；1 = 12 小时制
+    var timeSize = 0    // 字号缩放百分比 50..200
+    var timeColor = 0   // 0xRRGGBB
 
     /// 全部清零：固件按主题默认色渲染。
     var cleared: ThemeStyleValues {
@@ -603,7 +544,45 @@ struct ThemeStyleValues: Equatable {
         value.speedBorder = 0
         value.speedBorderPx = 0
         value.speedBorderEnabled = false
+        value.progressArcPx = 0
+        value.progressBorderPx = 0
+        value.progressBorder = 0
+        value.maneuverSize = 0
+        value.remainSize = 0
+        value.timeFormat = 0
+        value.timeSize = 0
+        value.timeColor = 0
         return value
+    }
+}
+
+/// 车速页时间设置（12-20 起为系统级，不属于任何单个主题）。
+struct TimeSettings: Equatable {
+    var format = 0   // 0 = 24 小时制；1 = 12 小时制
+    var size = 0     // 字号缩放百分比 50..200（0 = 默认 100）
+    var color = 0    // 0xRRGGBB（0 = 跟随默认亮灰）
+}
+
+enum TimeSettingsStore {
+    private static let key = "rounddisplay.TimeSettings"
+
+    static func load() -> TimeSettings {
+        guard let raw = UserDefaults.standard.dictionary(forKey: key) else {
+            return TimeSettings()
+        }
+        var value = TimeSettings()
+        value.format = raw["format"] as? Int ?? 0
+        value.size = raw["size"] as? Int ?? 0
+        value.color = raw["color"] as? Int ?? 0
+        return value
+    }
+
+    static func save(_ value: TimeSettings) {
+        UserDefaults.standard.set([
+            "format": value.format,
+            "size": value.size,
+            "color": value.color,
+        ], forKey: key)
     }
 }
 
@@ -657,6 +636,14 @@ enum ThemeStyleStore {
         value.speedBorder = raw["speedBorder"] as? Int ?? 0
         value.speedBorderPx = raw["speedBorderPx"] as? Int ?? 0
         value.speedBorderEnabled = raw["speedBorderOn"] as? Bool ?? false
+        value.progressArcPx = raw["arcPx"] as? Int ?? 0
+        value.progressBorderPx = raw["arcBorderPx"] as? Int ?? 0
+        value.progressBorder = raw["arcBorder"] as? Int ?? 0
+        value.maneuverSize = raw["maneuverSize"] as? Int ?? 0
+        value.remainSize = raw["remainSize"] as? Int ?? 0
+        value.timeFormat = raw["timeFormat"] as? Int ?? 0
+        value.timeSize = raw["timeSize"] as? Int ?? 0
+        value.timeColor = raw["timeColor"] as? Int ?? 0
         return value
     }
 
@@ -676,6 +663,14 @@ enum ThemeStyleStore {
             "speedBorder": value.speedBorder,
             "speedBorderPx": value.speedBorderPx,
             "speedBorderOn": value.speedBorderEnabled,
+            "arcPx": value.progressArcPx,
+            "arcBorderPx": value.progressBorderPx,
+            "arcBorder": value.progressBorder,
+            "maneuverSize": value.maneuverSize,
+            "remainSize": value.remainSize,
+            "timeFormat": value.timeFormat,
+            "timeSize": value.timeSize,
+            "timeColor": value.timeColor,
         ], forKey: key(theme))
     }
 }
@@ -707,11 +702,11 @@ struct ThemeBackgroundOption: Equatable {
 enum ThemeBackgroundStore {
     static let side = 466
     static let photoBytes = side * side * 2
-    /// 白色主题删除后固件只读 0 号槽，调色盘也只提供这一项。
-    static let themes = [0]
+    /// 当前可选主题：经典墨黑与 3D 夜各占一个调色盘槽位。
+    static let themes = [0, 1]
 
     static func title(for theme: Int) -> String {
-        "墨黑"
+        theme == 1 ? "3D 夜" : "墨黑"
     }
 
     static func defaultColor(for theme: Int) -> Int {
@@ -832,22 +827,29 @@ enum ThemeBackgroundStore {
 
 /// 主题设置：每个主题单独设置背景（默认 / 纯色 / 照片）与调色盘参数，
 /// 并支持一键恢复默认。保存后立即经蓝牙下发到固件（固件落 NVS，重启仍在）。
+/// focusTheme 非 nil 时为单主题模式（主题卡片右上角的「设置」入口）。
 struct ThemeSettingsView: View {
     @ObservedObject var model: AppModel
+    var focusTheme: Int? = nil
     @State private var isPhotoPickerPresented = false
     @State private var pendingTheme = 0
     @State private var photoItem: PhotosPickerItem?
 
+    private var settingsThemes: [Int] {
+        if let focusTheme { return [focusTheme] }
+        return ThemeBackgroundStore.themes
+    }
+
     var body: some View {
         List {
             Section {
-                ForEach(ThemeBackgroundStore.themes, id: \.self) { theme in
+                ForEach(settingsThemes, id: \.self) { theme in
                     themeContent(theme)
                 }
             } header: {
                 Text("按主题设置")
             } footer: {
-                Text("背景三选一：默认、纯色调色盘或一张照片（等比裁成 466 × 466）。配色影响该主题的导航页：进度弧、路名、路径、路网、转向箭头、剩余米数、当前位置标记和当前车速。")
+                Text("背景三选一：默认、纯色调色盘或一张照片（等比裁成 466 × 466）。每项都可单独设置：进度弧（颜色/粗细/边框）、路名、路径、路网、转向箭头（颜色/大小）、剩余米数（颜色/大小）、当前位置标记与当前车速。设为默认即跟随固件主题。")
             }
 
             Section {
@@ -952,15 +954,35 @@ struct ThemeSettingsView: View {
             }
 
             Divider()
-            Toggle("跟随主题配色", isOn: followBinding(theme))
-                .font(.subheadline.weight(.semibold))
-            if !style.followTheme {
-                paletteRows(theme, style)
-                markerRows(theme, style)
-                speedRows(theme, style)
-            }
+            paletteRows(theme, style)
+            markerRows(theme, style)
+            arcRows(theme, style)
+            maneuverRows(theme, style)
+            speedRows(theme, style)
         }
         .padding(.vertical, 4)
+    }
+
+    /// 进度弧：颜色、弧身粗细、描边线宽与描边颜色（0 = 跟随固件默认）。
+    private func arcRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
+        VStack(spacing: 8) {
+            colorRow("进度弧颜色", theme: theme, hex: style.progressArc) { hex in
+                model.updateThemeStyle(theme: theme) { $0.progressArc = hex }
+            }
+            pxRow("进度弧粗细", theme: theme,
+                  value: style.progressArcPx, defaultText: "默认",
+                  range: 0 ... 20) { value in
+                model.updateThemeStyle(theme: theme) { $0.progressArcPx = value }
+            }
+            pxRow("进度弧边框粗细", theme: theme,
+                  value: style.progressBorderPx, defaultText: "默认",
+                  range: 0 ... 10) { value in
+                model.updateThemeStyle(theme: theme) { $0.progressBorderPx = value }
+            }
+            colorRow("进度弧边框颜色", theme: theme, hex: style.progressBorder) { hex in
+                model.updateThemeStyle(theme: theme) { $0.progressBorder = hex }
+            }
+        }
     }
 
     /// 基础配色：进度弧 / 路名 / 路径 / 路网 / 转向箭头 / 剩余米数。
@@ -996,14 +1018,10 @@ struct ThemeSettingsView: View {
             colorRow("当前位置边框颜色", theme: theme, hex: style.positionBorder) { hex in
                 model.updateThemeStyle(theme: theme) { $0.positionBorder = hex }
             }
-            Stepper(value: Binding(
-                get: { model.themeStyleOptions[theme]?.positionBorderPx ?? 0 },
-                set: { value in
-                    model.updateThemeStyle(theme: theme) { $0.positionBorderPx = value }
-                }
-            ), in: 0 ... 8) {
-                Text("当前位置边框 \(style.positionBorderPx) px")
-                    .font(.subheadline)
+            pxRow("当前位置边框粗细", theme: theme,
+                  value: style.positionBorderPx, defaultText: "默认",
+                  range: 0 ... 8) { value in
+                model.updateThemeStyle(theme: theme) { $0.positionBorderPx = value }
             }
         }
     }
@@ -1025,16 +1043,51 @@ struct ThemeSettingsView: View {
                 colorRow("车速边框颜色", theme: theme, hex: style.speedBorder) { hex in
                     model.updateThemeStyle(theme: theme) { $0.speedBorder = hex }
                 }
-                Stepper(value: Binding(
-                    get: { model.themeStyleOptions[theme]?.speedBorderPx ?? 1 },
-                    set: { value in
-                        model.updateThemeStyle(theme: theme) { $0.speedBorderPx = value }
-                    }
-                ), in: 1 ... 8) {
-                    Text("车速边框 \(style.speedBorderPx) px")
-                        .font(.subheadline)
+                pxRow("车速边框粗细", theme: theme,
+                      value: style.speedBorderPx, defaultText: "默认",
+                      range: 1 ... 8) { value in
+                    model.updateThemeStyle(theme: theme) { $0.speedBorderPx = value }
                 }
             }
+        }
+    }
+
+    /// 12-20 时间设置移出主题设置，成为系统级配置（见 TimeSettingsView）。
+    private func maneuverRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
+        VStack(spacing: 8) {
+            sizeRow("转向箭头大小", theme: theme,
+                    value: style.maneuverSize) { value in
+                model.updateThemeStyle(theme: theme) { $0.maneuverSize = value }
+            }
+            sizeRow("剩余米数大小", theme: theme,
+                    value: style.remainSize) { value in
+                model.updateThemeStyle(theme: theme) { $0.remainSize = value }
+            }
+        }
+    }
+
+    /// 像素类设置行：0 显示为「默认」，其余显示像素值。
+    private func pxRow(_ title: String, theme: Int, value: Int,
+                       defaultText: String, range: ClosedRange<Int>,
+                       set: @escaping (Int) -> Void) -> some View {
+        Stepper(value: Binding(
+            get: { value },
+            set: { set($0) }
+        ), in: range) {
+            Text("\(title) \(value == 0 ? defaultText : "\(value) px")")
+                .font(.subheadline)
+        }
+    }
+
+    /// 百分比缩放行：0 显示为「默认」，其余显示百分数。
+    private func sizeRow(_ title: String, theme: Int, value: Int,
+                         set: @escaping (Int) -> Void) -> some View {
+        Stepper(value: Binding(
+            get: { value == 0 ? 100 : value },
+            set: { newValue in set(newValue == 100 ? 0 : newValue) }
+        ), in: 50 ... 200, step: 10) {
+            Text("\(title) \(value == 0 ? "默认" : "\(value)%")")
+                .font(.subheadline)
         }
     }
 
@@ -1045,13 +1098,6 @@ struct ThemeSettingsView: View {
             set: { set($0.rgbHex ?? 0) }
         ), supportsOpacity: false)
         .font(.subheadline)
-    }
-
-    private func followBinding(_ theme: Int) -> Binding<Bool> {
-        Binding(
-            get: { model.themeStyleOptions[theme]?.followTheme ?? true },
-            set: { on in model.setThemeStyleFollowTheme(theme: theme, on) }
-        )
     }
 
     private func modeBinding(_ theme: Int) -> Binding<ThemeBackgroundMode> {

@@ -488,7 +488,7 @@ struct RoundFaceView: View {
 // MARK: Themes
 
 /// 圆屏主题与固件线值一致：墨黑 0、3D 夜 17。经典白 16、3D 白 18、
-/// 暗夜象牙 19 已随固件一起删除，浅色板与日间布局开关恒为关闭。
+/// 暗夜象牙 19 均已随固件一起删除，浅色板与日间布局开关恒为关闭。
 enum FaceTheme: Int, CaseIterable, Identifiable {
     case ink = 0
     case tile3D = 17

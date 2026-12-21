@@ -78,6 +78,16 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) uint32_t positionBorder;
 @property(nonatomic) uint32_t speed;
 @property(nonatomic) uint32_t speedBorder;
+/// v2 扩展：0 = 跟随默认。粗细按像素，缩放按百分比 50..200。
+@property(nonatomic) uint8_t progressArcPx;
+@property(nonatomic) uint8_t progressBorderPx;
+@property(nonatomic) uint32_t progressBorder;
+@property(nonatomic) uint8_t maneuverSize;
+@property(nonatomic) uint8_t remainSize;
+/// v3 扩展：车速页时间显示。0 = 跟随默认。
+@property(nonatomic) uint8_t timeFormat;  // 0 = 24 小时制；1 = 12 小时制
+@property(nonatomic) uint8_t timeSize;    // 字号缩放百分比 50..200
+@property(nonatomic) uint32_t timeColor;  // 0xRRGGBB
 @end
 
 @interface MotoBLEMediaLyricsInput : NSObject

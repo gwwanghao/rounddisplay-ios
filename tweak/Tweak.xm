@@ -3187,6 +3187,9 @@ static double MotoMediaInfoNumber(NSDictionary *info, NSString *key) {
     return isfinite(number) && number > 0.0 ? number : 0.0;
 }
 
+// 音乐 App 进程里 SBMediaController 不存在，用进程自己的显示名。
+static NSString *gMotoMediaAppName = nil;
+
 static NSString *MotoMediaPlayerName(void) {
     @try {
         Class controllerClass = NSClassFromString(@"SBMediaController");
@@ -3213,21 +3216,114 @@ static NSString *MotoMediaPlayerName(void) {
         }
     } @catch (NSException *exception) {
     }
+    if (gMotoMediaAppName.length > 0) return gMotoMediaAppName;
     return @"手机音乐";
 }
 
-static void MotoMediaPublish(NSDictionary *info) {
+// SpringBoard 聚合源：第三方播放器（网易云 / QQ 音乐）通过 MediaRemote
+// 注册的「正在播放」信息最终都会汇入 SBMediaController。它运行在
+// SpringBoard 进程内，不受 App 沙盒限制，也不会触发 App 内直接调
+// MRMediaRemoteGetNowPlayingInfo 的那种闪退。之前版本只试了采集文件 +
+// MediaRemote（本机恒空），完全没读这里，这是第三方歌名拿不到的主因。
+static NSDictionary *MotoSBMediaNowPlayingInfo(void) {
+    NSDictionary *info = nil;
+    @try {
+        Class controllerClass = NSClassFromString(@"SBMediaController");
+        id controller = nil;
+        if ([controllerClass respondsToSelector:@selector(sharedInstance)]) {
+            controller = [controllerClass performSelector:@selector(sharedInstance)];
+        }
+        // 不同 iOS 版本私有 getter 名字不同，逐个尝试（respondsToSelector
+        // 保护，取不到就退回原链路，不会崩）。
+        NSArray<NSString *> *selectors = @[
+            @"nowPlayingInfo", @"_nowPlayingInfo",
+            @"nowPlayingInfoIfExists", @"_nowPlayingInfoIfExists"
+        ];
+        for (NSString *name in selectors) {
+            SEL sel = NSSelectorFromString(name);
+            if (![controller respondsToSelector:sel]) continue;
+            // objc_msgSend 避免 ARC 下未知 selector 的 performSelector 警告。
+            id value = ((id (*)(id, SEL))objc_msgSend)(controller, sel);
+            if ([value isKindOfClass:[NSDictionary class]] && [value count] > 0) {
+                info = value;
+                break;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    return info;
+}
+
+// 采集链路诊断：随镜像一起写进 plist，App 屏显可读，一次定位断在哪一环。
+static NSString *gMotoMediaDiagSB = @"?";
+static NSString *gMotoMediaDiagCap = @"?";
+
+// ---- 播放位置实时化（音乐 App 进程内）------------------------------------
+// MPNowPlayingInfo 里的 elapsedPlaybackTime 是「播放器推 info 那一刻」的位置
+// 快照，播放器之后不再更新它。手机端若把这个快照当成「此刻的进度」，锚点
+// 基准就是错的——歌词会整体偏移（能显示但不同步）。
+// 做法：hook MPNowPlayingInfoCenter.setNowPlayingInfo:，在推送的那一刻记下
+// (elapsed, rate) 与系统 uptime，位置就变成 elapsed + (now - pushTime) * rate，
+// 与系统锁屏进度条同源同算法，任何时刻都能算准。
+// 只有 elapsed 真的变了（或首次推送）才更新锚点：播放器有时会重复推送同一份
+// 旧数据，若每次都重置锚点，位置会被反复拽回 0。
+static double gMotoMusicAnchorElapsed = 0.0;
+static NSTimeInterval gMotoMusicAnchorUptime = 0.0;
+static double gMotoMusicAnchorRate = 0.0;
+static double gMotoMusicAnchorLastElapsed = -1.0;
+static double gMotoMusicAnchorLastRate = -1.0;
+// 曲目指纹：时长 + 歌手。用来识别「换歌」——播放器的标题在网易云里是当前
+// 歌词行，逐行变化，不能当曲目标识；但时长与歌手在换歌时必然改变。
+static double gMotoMusicAnchorDuration = -1.0;
+static NSString *gMotoMusicAnchorArtist = nil;
+static NSString *gMotoMusicAnchorAlbum = nil;
+static BOOL gMotoMusicAnchorValid = NO;
+static id gMotoMusicAnchorLock = nil;
+static IMP gMotoMusicOrigSetNowPlayingInfo = NULL;
+
+// swizzle 用的替身方法声明：运行时以 IMP 形式挂到 MPNowPlayingInfoCenter 上。
+@interface NSObject (MotoNowPlayingInfoHook)
+- (void)moto_setNowPlayingInfo:(NSDictionary *)info;
+@end
+static NSDictionary *MotoMediaReadStateFile(NSString *path) {
+    if (path.length == 0) return nil;
+    id object = [NSDictionary dictionaryWithContentsOfFile:path];
+    return [object isKindOfClass:[NSDictionary class]] ? object : nil;
+}
+
+// 前向声明：带实时位置的发布函数定义在下面。
+static void MotoMediaPublishLive(NSArray<NSString *> *paths, NSDictionary *info,
+                                 double livePosition, NSTimeInterval liveUptime);
+
+static void MotoMediaPublishTo(NSArray<NSString *> *paths, NSDictionary *info) {
+    MotoMediaPublishLive(paths, info, -1.0, 0.0);
+}
+
+// 位置实时化版本：livePosition >= 0 时用它作为 positionSeconds 的值，
+// 并把「算这个值的时刻」一起发布（positionUpdatedUptime）。App 侧用同一个
+// uptime 时钟补上传输延迟，就能得到与播放器完全一致的进度。
+static void MotoMediaPublishLive(NSArray<NSString *> *paths, NSDictionary *info,
+                                 double livePosition, NSTimeInterval liveUptime) {
     BOOL connected = info.count > 0;
     double playbackRate = MotoMediaInfoNumber(info, @"kMRMediaRemoteNowPlayingInfoPlaybackRate");
     if (playbackRate == 0.0) playbackRate = MotoMediaInfoNumber(info, @"playbackRate");
+    if (playbackRate == 0.0) playbackRate = MotoMediaInfoNumber(info, @"MPNowPlayingInfoPropertyPlaybackRate");
     double position = MotoMediaInfoNumber(info, @"kMRMediaRemoteNowPlayingInfoElapsedPlaybackTime");
     if (position == 0.0) position = MotoMediaInfoNumber(info, @"elapsedPlaybackTime");
+    if (position == 0.0) position = MotoMediaInfoNumber(info, @"MPNowPlayingInfoPropertyElapsedPlaybackTime");
     double duration = MotoMediaInfoNumber(info, @"kMRMediaRemoteNowPlayingInfoPlaybackDuration");
     if (duration == 0.0) duration = MotoMediaInfoNumber(info, @"playbackDuration");
+    if (duration == 0.0) duration = MotoMediaInfoNumber(info, @"MPMediaItemPropertyPlaybackDuration");
     NSString *title = MotoMediaInfoString(info, @"kMRMediaRemoteNowPlayingInfoTitle");
     if (title.length == 0) title = MotoMediaInfoString(info, @"title");
+    if (title.length == 0) title = MotoMediaInfoString(info, @"MPMediaItemPropertyTitle");
     NSString *artist = MotoMediaInfoString(info, @"kMRMediaRemoteNowPlayingInfoArtist");
     if (artist.length == 0) artist = MotoMediaInfoString(info, @"artist");
+    if (artist.length == 0) artist = MotoMediaInfoString(info, @"MPMediaItemPropertyArtist");
+    // 实时位置优先：它已经包含「锚点 + 经过的时间」，比原始快照准。
+    if (livePosition >= 0.0) {
+        position = livePosition;
+    }
     NSDictionary *state = @{
         @"connected" : @(connected),
         @"playing" : @(connected && playbackRate > 0.0),
@@ -3237,6 +3333,18 @@ static void MotoMediaPublish(NSDictionary *info) {
         @"trackTitle" : title,
         @"artistName" : artist,
         @"updatedUptime" : @([[NSProcessInfo processInfo] systemUptime]),
+        // 位置算出来的那一刻：App 侧按同一个 uptime 时钟补上传输延迟，
+        // 歌词行就能与播放器进度严格对齐。
+        // 关键：只有真的算出了实时位置（livePosition >= 0，hook 生效）才写这个
+        // 键。若 hook 没挂上（播放器不走 setNowPlayingInfo:），写 0 —— App 侧
+        // 据此判定「位置不可信」，继续走旧的锚点外推 + 歌词行脉冲兜底；
+        // 若此时也写上时间戳，App 会把冻结的快照当成可信位置，歌词就永远
+        // 停在第一句。
+        @"positionUpdatedUptime" : @(livePosition >= 0.0 ? liveUptime : 0.0),
+        // 采集链路诊断（App 屏显可读）：SB = SpringBoard 聚合源是否有歌名，
+        // CAP = 音乐进程采集文件是否有歌名。两个都「空」说明手机端没喂数据。
+        @"diagSB" : gMotoMediaDiagSB,
+        @"diagCAP" : gMotoMediaDiagCap,
     };
     NSData *data = [NSPropertyListSerialization
         dataWithPropertyList:state
@@ -3244,12 +3352,340 @@ static void MotoMediaPublish(NSDictionary *info) {
                      options:0
                        error:NULL];
     if (data == nil) return;
-    for (NSString *path in MotoMediaStatePaths()) {
+    // 空态保护：本 iOS 上 MediaRemote 常返回空。发布空态前，若仍有带有效
+    // 曲目且新鲜的镜像文件（音乐 App 进程采集写的），不要覆盖——防止
+    // SpringBoard 的空数据把音乐 App 采到的好数据来回冲掉。
+    if (!connected) {
+        for (NSString *path in paths) {
+            NSDictionary *existing = MotoMediaReadStateFile(path);
+            NSString *existingTitle = MotoMediaInfoString(existing, @"trackTitle");
+            double updated = [existing[@"updatedUptime"] doubleValue];
+            if (existingTitle.length > 0 &&
+                [[NSProcessInfo processInfo] systemUptime] - updated < 10.0) {
+                return;
+            }
+        }
+    }
+    for (NSString *path in paths) {
         MotoMediaWriteFile(path, data);
     }
 }
 
+// 直接发布一个已构建好的 state 字典。用于「转发」场景：采集端写出来的
+// 已经是本插件的 state 格式，不能再走原始键解析那条路。
+static void MotoMediaPublishState(NSArray<NSString *> *paths, NSDictionary *state) {
+    if (state == nil) return;
+    NSData *data = [NSPropertyListSerialization
+        dataWithPropertyList:state
+                      format:NSPropertyListBinaryFormat_v1_0
+                     options:0
+                       error:NULL];
+    if (data == nil) return;
+    for (NSString *path in paths) {
+        MotoMediaWriteFile(path, data);
+    }
+}
+
+static void MotoMediaPublish(NSDictionary *info) {
+    MotoMediaPublishTo(MotoMediaStatePaths(), info);
+}
+
+// ---- 音乐 App 进程内采集（iOS 16.5 MediaRemote 拿不到第三方数据）--------
+// 本 iOS 上 SpringBoard 调 MRMediaRemoteGetNowPlayingInfo 恒返回空（App 进程
+// 调甚至直接崩），但音乐播放器往锁屏推歌名用的 MPNowPlayingInfoCenter 每次都
+// 有完整数据。沙盒进程写不了 /var/mobile/Documents，所以注入音乐 App：
+// 定时读本进程 NowPlayingInfo 写进自己沙盒的 Documents，SpringBoard 再收走
+// 转发到现有镜像链路（App 容器 + 共享路径）。
+static NSArray<NSString *> *MotoMusicCaptureBundleIDs(void) {
+    static NSArray<NSString *> *bundleIDs = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      bundleIDs = @[ @"com.netease.cloudmusic", @"com.tencent.QQMusic" ];
+    });
+    return bundleIDs;
+}
+
+static NSArray<NSString *> *MotoMusicAppCapturePaths(void) {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSString *dir in NSSearchPathForDirectoriesInDomains(
+             NSDocumentDirectory, NSUserDomainMask, YES)) {
+        [paths addObject:[dir stringByAppendingPathComponent:
+                                    @"MotoMediaState.plist"]];
+    }
+    return paths;
+}
+
+static void MotoMusicAppPublishTick(void) {
+    NSDictionary *info = nil;
+    Class centerClass = NSClassFromString(@"MPNowPlayingInfoCenter");
+    if ([centerClass respondsToSelector:@selector(defaultCenter)]) {
+        id center = [centerClass performSelector:@selector(defaultCenter)];
+        if ([center respondsToSelector:@selector(nowPlayingInfo)]) {
+            id value = [center performSelector:@selector(nowPlayingInfo)];
+            if ([value isKindOfClass:[NSDictionary class]]) info = value;
+        }
+    }
+    // 位置实时化：锚点在播放器推送 info 的那一刻由 hook 记录，这里按
+    // elapsed + (now - pushTime) * rate 算出此刻真实进度，随镜像一起发布。
+    double livePosition = -1.0;
+    NSTimeInterval liveUptime = 0.0;
+    @synchronized (gMotoMusicAnchorLock) {
+        if (gMotoMusicAnchorValid && info != nil) {
+            NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+            double rate = gMotoMusicAnchorRate > 0.0 ? gMotoMusicAnchorRate : 0.0;
+            double elapsed = gMotoMusicAnchorElapsed;
+            // 暂停（rate=0）时位置就停在锚点上，不要继续走。
+            double position = elapsed + (now - gMotoMusicAnchorUptime) * rate;
+            if (position < 0.0) position = 0.0;
+            livePosition = position;
+            liveUptime = now;
+        }
+    }
+    MotoMediaPublishLive(MotoMusicAppCapturePaths(), info, livePosition, liveUptime);
+}
+
+// ---- hook MPNowPlayingInfoCenter.setNowPlayingInfo: ------------------------
+// 播放器每次更新 NowPlayingInfo 都会走这个方法。它带进来的字典里有
+// elapsedPlaybackTime（那一刻的播放位置）与 playbackRate（播放速率）。
+// 关键在于「那一刻」——只要记下系统 uptime，之后就能算出任意时刻的真实
+// 进度：position = elapsed + (now - pushTime) * rate。
+// 这与系统锁屏进度条的算法一致，所以歌词行能严格贴着播放器走。
+static void MotoMusicNoteNowPlayingInfo(NSDictionary *info) {
+    if (![info isKindOfClass:[NSDictionary class]]) return;
+    double elapsed = MotoMediaInfoNumber(info, @"MPNowPlayingInfoPropertyElapsedPlaybackTime");
+    if (elapsed == 0.0) elapsed = MotoMediaInfoNumber(info, @"elapsedPlaybackTime");
+    double rate = MotoMediaInfoNumber(info, @"MPNowPlayingInfoPropertyPlaybackRate");
+    if (rate == 0.0) rate = MotoMediaInfoNumber(info, @"playbackRate");
+    // 曲目指纹：时长 + 歌手。换歌时这两个必然变，而标题在网易云里是当前
+    // 歌词行、逐行变化，不能拿来判断换歌。
+    double duration = MotoMediaInfoNumber(info, @"MPMediaItemPropertyPlaybackDuration");
+    if (duration == 0.0) duration = MotoMediaInfoNumber(info, @"playbackDuration");
+    if (duration == 0.0) duration = MotoMediaInfoNumber(info, @"MPNowPlayingInfoPropertyMediaItemPlaybackDuration");
+    NSString *artist = MotoMediaInfoString(info, @"MPMediaItemPropertyArtist");
+    if (artist.length == 0) artist = MotoMediaInfoString(info, @"artist");
+    if (artist.length == 0) artist = MotoMediaInfoString(info, @"MPNowPlayingInfoPropertyArtist");
+    // 专辑名：播放器播放中不会把专辑换成歌词行，所以它是比标题更可靠的
+    // 换歌信号（时长缺失时的兜底）。
+    NSString *album = MotoMediaInfoString(info, @"MPMediaItemPropertyAlbumTitle");
+    if (album.length == 0) album = MotoMediaInfoString(info, @"albumTitle");
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    @synchronized (gMotoMusicAnchorLock) {
+        BOOL trackChanged = NO;
+        if (!gMotoMusicAnchorValid) {
+            trackChanged = YES;
+        } else if (duration > 0.0 && gMotoMusicAnchorDuration > 0.0 &&
+                   fabs(duration - gMotoMusicAnchorDuration) > 0.5) {
+            trackChanged = YES;   // 换了另一首歌
+        } else if (artist.length > 0 && gMotoMusicAnchorArtist.length > 0 &&
+                   ![artist isEqualToString:gMotoMusicAnchorArtist]) {
+            trackChanged = YES;   // 换了另一首歌
+        } else if (duration <= 0.0 && album.length > 0 &&
+                   gMotoMusicAnchorAlbum.length > 0 &&
+                   ![album isEqualToString:gMotoMusicAnchorAlbum]) {
+            trackChanged = YES;   // 时长缺失时，用专辑名判断换歌
+        } else if (elapsed < gMotoMusicAnchorLastElapsed - 1.0) {
+            trackChanged = YES;   // 位置回退：seek 回去或重新从头播
+        } else if (fabs(elapsed - gMotoMusicAnchorLastElapsed) > 0.001) {
+            trackChanged = YES;   // 位置推进了：这是一份新鲜的当前快照
+        } else if (fabs(rate - gMotoMusicAnchorLastRate) > 0.001) {
+            trackChanged = YES;   // 播放/暂停切换
+        }
+        // 其余情况：播放器重复推送同一份旧数据（elapsed 不变）。保留原锚点，
+        // 否则位置会被反复拽回推送那一刻的值，永远不往前走。
+        if (!trackChanged) return;
+        gMotoMusicAnchorElapsed = elapsed;
+        gMotoMusicAnchorRate = rate;
+        gMotoMusicAnchorUptime = now;
+        gMotoMusicAnchorLastElapsed = elapsed;
+        gMotoMusicAnchorLastRate = rate;
+        if (duration > 0.0) gMotoMusicAnchorDuration = duration;
+        if (artist.length > 0) gMotoMusicAnchorArtist = artist;
+        if (album.length > 0) gMotoMusicAnchorAlbum = album;
+        gMotoMusicAnchorValid = YES;
+    }
+}
+
+static void MotoMusicSetNowPlayingInfoHook(id self, SEL _cmd, NSDictionary *info) {
+    // 先记锚点再调用原实现：原实现可能同步触发回调，顺序反了会记到旧值。
+    MotoMusicNoteNowPlayingInfo(info);
+    if (gMotoMusicOrigSetNowPlayingInfo != NULL) {
+        ((void (*)(id, SEL, NSDictionary *))gMotoMusicOrigSetNowPlayingInfo)(self, _cmd, info);
+    }
+}
+
+static void MotoMusicHookNowPlayingInfoCenter(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      if (gMotoMusicAnchorLock == nil) {
+        gMotoMusicAnchorLock = [[NSObject alloc] init];
+      }
+      Class centerClass = NSClassFromString(@"MPNowPlayingInfoCenter");
+      if (centerClass == Nil) return;
+      SEL originalSelector = NSSelectorFromString(@"setNowPlayingInfo:");
+      Method originalMethod = class_getInstanceMethod(centerClass, originalSelector);
+      if (originalMethod == NULL) return;
+      gMotoMusicOrigSetNowPlayingInfo = method_getImplementation(originalMethod);
+      // setNowPlayingInfo: 实际是继承自 NSNowPlayingInfoCenter 的。若直接交换
+      // 继承来的那个 Method，运行时查方法仍然先命中 MPNowPlayingInfoCenter
+      // 自己那份原实现，hook 等于没挂上。所以先把原实现复制进子类，再交换。
+      if (class_addMethod(centerClass, originalSelector,
+                         gMotoMusicOrigSetNowPlayingInfo,
+                         method_getTypeEncoding(originalMethod))) {
+          originalMethod = class_getInstanceMethod(centerClass, originalSelector);
+      }
+      // 用 method_exchangeImplementations 而不是 MSHook：不依赖 Substrate
+      // 符号，逻辑注入环境（ElleKit）下同样可用，也不会有额外的 hook 层开销。
+      SEL hookSelector = @selector(moto_setNowPlayingInfo:);
+      if (class_getInstanceMethod(centerClass, hookSelector) == NULL) {
+          class_addMethod(centerClass, hookSelector,
+                          (IMP)MotoMusicSetNowPlayingInfoHook, "v@:@");
+      }
+      Method hookMethod = class_getInstanceMethod(centerClass, hookSelector);
+      if (hookMethod == NULL) return;
+      method_exchangeImplementations(originalMethod, hookMethod);
+      // 注意：交换之后 originalMethod 的 IMP 已经变成替身，不能再回读，
+      // 否则会把替身当成原实现保存，导致无限递归。原 IMP 在交换前已存好。
+    });
+}
+
+static void MotoMusicAppStart(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+      gMotoMediaAppName =
+          [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?:
+          [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleName"] ?:
+          [[NSBundle mainBundle] bundleIdentifier];
+      // hook 播放器推送 NowPlayingInfo 的动作：这是唯一能拿到「位置基准
+      // 时刻」的地方。播放器的 elapsedPlaybackTime 是快照，之后不再更新，
+      // 只有记下推送时刻才能算出真实进度。
+      MotoMusicHookNowPlayingInfoCenter();
+      MotoMusicAppPublishTick();
+      // 与 SpringBoard 端镜像同节奏：1.5s 刷一次 updatedUptime，App 端
+      // 新鲜度判断（镜像0s）才能一直成立。
+      [NSTimer scheduledTimerWithTimeInterval:1.5
+                                      repeats:YES
+                                        block:^(NSTimer *timer) {
+                                          MotoMusicAppPublishTick();
+                                        }];
+    });
+}
+
+// SpringBoard 侧：定位音乐 App 沙盒里的采集文件（缓存路径，过期重扫）。
+static NSString *MotoMediaLocateCapturedFile(void) {
+    static NSString *capturedPath = nil;
+    static NSTimeInterval lastScan = 0;
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    if (capturedPath != nil) {
+        if (now - lastScan < 30) {
+            if ([[NSFileManager defaultManager]
+                    fileExistsAtPath:capturedPath]) {
+                return capturedPath;
+            }
+            capturedPath = nil;
+        } else {
+            lastScan = now;
+            if ([[NSFileManager defaultManager]
+                    fileExistsAtPath:capturedPath]) {
+                return capturedPath;
+            }
+            capturedPath = nil;
+        }
+    }
+    if (now - lastScan < 5) return nil;  // 重扫节流
+    lastScan = now;
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSArray<NSString *> *roots = [fileManager
+        contentsOfDirectoryAtPath:@"/var/mobile/Containers/Data/Application"
+                            error:nil];
+    NSMutableArray<NSString *> *fallbackCandidates = [NSMutableArray array];
+    for (NSString *uuid in roots) {
+        NSString *metadataPath = [NSString
+            stringWithFormat:@"/var/mobile/Containers/Data/Application/%@"
+                             @"/.com.apple.mobile_container_manager.metadata"
+                             @".plist",
+                             uuid];
+        NSDictionary *metadata =
+            [NSDictionary dictionaryWithContentsOfFile:metadataPath];
+        NSString *identifier = metadata[@"MCMMetadataIdentifier"];
+        // 排除 MotoGPS 自己容器：里面那份是 SpringBoard 转发写的结果，
+        // 当成采集源会形成自我循环。
+        if ([identifier isEqualToString:@"org.example.motogps"]) continue;
+        NSString *candidate = [NSString
+            stringWithFormat:@"/var/mobile/Containers/Data/Application/%@"
+                             @"/Documents/MotoMediaState.plist",
+                             uuid];
+        if (![fileManager fileExistsAtPath:candidate]) continue;
+        // 精确命中 bundle id 的优先，立即采用。
+        if ([MotoMusicCaptureBundleIDs() containsObject:identifier]) {
+            capturedPath = candidate;
+            break;
+        }
+        // 兜底：metadata 读不到、bundle id 变体或容器元数据被系统改写时，
+        // 只要任何第三方容器里有新鲜的采集文件就收进来，最后取最新的一份。
+        // 这是「C无文件」的主要修复：不再死依赖 MCMMetadataIdentifier。
+        NSDictionary *probe = MotoMediaReadStateFile(candidate);
+        if (probe && [probe[@"updatedUptime"] doubleValue] > 0) {
+            [fallbackCandidates addObject:candidate];
+        }
+    }
+    if (capturedPath == nil && fallbackCandidates.count > 0) {
+        double newestUptime = 0;
+        for (NSString *candidate in fallbackCandidates) {
+            double t = [MotoMediaReadStateFile(candidate)[@"updatedUptime"] doubleValue];
+            if (t > newestUptime) {
+                newestUptime = t;
+                capturedPath = candidate;
+            }
+        }
+    }
+    return capturedPath;
+}
+
 static void MotoMediaRefresh(void) {
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+
+    // 源 1（最高优先）：音乐 App 进程内采集的镜像（MPNowPlayingInfoCenter）。
+    // 这一路最准：采集端已经 hook 了 setNowPlayingInfo:，位置是按「锚点 +
+    // 经过的时间」实时算出来的，而不是播放器的一次性快照。必须排在 SB
+    // 聚合源前面——否则 SB 那份陈旧快照会一直抢占，位置就永远对不上。
+    NSString *capturedPath = MotoMediaLocateCapturedFile();
+    if (capturedPath != nil) {
+        NSDictionary *captured = MotoMediaReadStateFile(capturedPath);
+        NSString *capturedTitle = MotoMediaInfoString(captured, @"trackTitle");
+        double updated = [captured[@"updatedUptime"] doubleValue];
+        BOOL fresh = updated > 0 && (now - updated) < 15.0;
+        gMotoMediaDiagCap = capturedTitle.length > 0 ? @"题" : @"空";
+        if (fresh && capturedTitle.length > 0) {
+            // 采集文件里已经是本插件自己的 state 字典（trackTitle /
+            // positionSeconds / positionUpdatedUptime…），不能再喂给
+            // MotoMediaPublishTo 那个只认 MediaRemote 原始键的解析器——
+            // 那样标题、位置、时长会被全部解析成 0。这里直接转发原字典，
+            // 只刷新 updatedUptime（App 端新鲜度判断用）与诊断字段。
+            NSMutableDictionary *publish = [captured mutableCopy];
+            publish[@"updatedUptime"] = @(now);
+            publish[@"diagSB"] = gMotoMediaDiagSB;
+            publish[@"diagCAP"] = gMotoMediaDiagCap;
+            MotoMediaPublishState(MotoMediaStatePaths(), publish);
+            return;
+        }
+    } else {
+        gMotoMediaDiagCap = @"无文件";
+    }
+
+    // 源 2：SpringBoard 聚合源。第三方播放器的正在播放信息会汇入
+    // SBMediaController，这里直接读，作为采集源不可用时的兜底。
+    // 注意：它的 elapsedPlaybackTime 是快照，位置精度不如采集源。
+    NSDictionary *sbInfo = MotoSBMediaNowPlayingInfo();
+    NSString *sbTitle = MotoMediaInfoString(sbInfo, @"kMRMediaRemoteNowPlayingInfoTitle");
+    if (sbTitle.length == 0) sbTitle = MotoMediaInfoString(sbInfo, @"title");
+    if (sbTitle.length == 0) sbTitle = MotoMediaInfoString(sbInfo, @"MPMediaItemPropertyTitle");
+    gMotoMediaDiagSB = sbTitle.length > 0 ? @"题" : @"空";
+    if (sbTitle.length > 0) {
+        MotoMediaPublishTo(MotoMediaStatePaths(), sbInfo);
+        return;
+    }
+
+    // 源 3：MediaRemote（本机对第三方恒空，保留兼容旧 iOS）。
     MotoMediaRemoteGetNowPlayingInfoFn getInfo = MotoMediaGetNowPlayingInfoFunction();
     if (getInfo == NULL) {
         MotoMediaPublish(nil);
@@ -3684,6 +4120,15 @@ static void MotoTouchStart(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
           %init(MotoNavBackgroundHooks);
           MotoNavStart();
+        });
+        return;
+    }
+    if ([MotoMusicCaptureBundleIDs() containsObject:bundle]) {
+        // 音乐 App 进程：只采集本进程 NowPlayingInfo 写进自己沙盒，
+        // 不装通知/来电/导航钩子，也写不了共享目录（沙盒）。
+        NSLog(@"[MotoMedia] capture loaded pid=%d bundle=%@", (int)getpid(), bundle);
+        dispatch_async(dispatch_get_main_queue(), ^{
+          MotoMusicAppStart();
         });
         return;
     }

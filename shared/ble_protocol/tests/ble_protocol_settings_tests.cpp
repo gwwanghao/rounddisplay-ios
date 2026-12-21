@@ -42,7 +42,7 @@ DisplaySettings full_settings() {
   settings.brightness_percent = 75;
   // 设置页固定追加在已有导航、音乐页之后。
   settings.page_order = 1U | (3U << 3U) | (7U << 6U);
-  settings.nav_style = 16;
+  settings.nav_style = 17;
   settings.has_nav_style = true;
   settings.boot_logo = 1;
   settings.has_boot_logo = true;
@@ -100,7 +100,7 @@ void test_setting_changed_round_trip() {
 
 void test_command_validation_and_legacy_payload() {
   const std::pair<std::uint8_t, std::int32_t> invalid_cases[] = {
-      {0, -1}, {0, 2}, {1, -1}, {1, 1}, {1, 15}, {1, 17},
+      {0, -1}, {0, 2}, {1, -1}, {1, 1}, {1, 15}, {1, 19},
       {2, -1}, {2, 2}, {3, 0}, {255, 1},
   };
   for (const auto& test : invalid_cases) {
@@ -227,6 +227,9 @@ void test_display_settings_legacy_and_validation() {
   legacy_notice_hold.page_swipe_mode = 0;
   legacy_notice_hold.has_device_settings = false;
   legacy_notice_hold.has_settings_page = false;
+  // 旧短包未携带设置页块，解码端会保留这两个字段的默认构造值。
+  legacy_notice_hold.settings_page_enabled = true;
+  legacy_notice_hold.travel_mode = 0;
   const auto old_encoded = moto::ble::encode_message(Message{legacy_notice_hold});
   expect(old_encoded.ok() && old_encoded.value.size() == 21,
          "includeDeviceSettings=false 时不追加设置块");

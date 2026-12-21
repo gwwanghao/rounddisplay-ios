@@ -670,9 +670,8 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100)
     return Error::OutOfRange;
-  // 0 = 经典夜、17 = 3D 夜、19 = 暗夜象牙；16/18 已删除，收到即视为非法。
-  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U &&
-      value.nav_style != 19U)
+  // 0 = 经典夜、17 = 3D 夜；其他主题均已删除，收到即视为非法。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U)
     return Error::InvalidEnum;
   // 0 品牌 / 1 Citroen 字标 / 2 雪铁龙车标 / 3 自定义 / 4 C5X 车模 / 5 镂空车模。
   if (value.has_boot_logo && value.boot_logo > 5U) return Error::InvalidEnum;
@@ -1010,6 +1009,16 @@ BytesResult encode_payload(const T& value) {
     writer.u24(value.position_border);
     writer.u24(value.speed);
     writer.u24(value.speed_border);
+    // v2 扩展尾部：弧身粗细 / 弧描边线宽 / 弧描边颜色 / 转向箭头缩放 / 剩余米数缩放。
+    writer.u8(value.progress_arc_px);
+    writer.u8(value.progress_border_px);
+    writer.u24(value.progress_border);
+    writer.u8(value.maneuver_size);
+    writer.u8(value.remain_size);
+    // v3 扩展尾部：车速页时间显示（24/12 小时制、字号缩放、颜色）。
+    writer.u8(value.time_format);
+    writer.u8(value.time_size);
+    writer.u24(value.time_color);
   } else if constexpr (std::is_same_v<T, MapScene>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.scene_revision);
@@ -1666,6 +1675,26 @@ MessageResult decode_theme_style(ByteView payload) {
     value.position_border = reader.u24();
     value.speed = reader.u24();
     value.speed_border = reader.u24();
+    // v2 扩展尾部（可选）：旧版手机包到这里就结束了，缺省按 0=默认处理。
+    if (reader.ok() && payload.size - reader.offset() >= 2) {
+      value.progress_arc_px = reader.u8();
+      value.progress_border_px = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.progress_border = reader.u24();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 2) {
+      value.maneuver_size = reader.u8();
+      value.remain_size = reader.u8();
+    }
+    // v3 扩展尾部（可选）：车速页时间显示，旧包缺省按 0=默认处理。
+    if (reader.ok() && payload.size - reader.offset() >= 2) {
+      value.time_format = reader.u8();
+      value.time_size = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.time_color = reader.u24();
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);

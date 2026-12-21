@@ -150,9 +150,9 @@ final class AppModel: ObservableObject {
         AppModel.normalizedTheme(
             AppModel.restoredPreference("DisplayTheme", valid: 0...20, fallback: 0)
         )
-    /// 页面沿用序号选择：0 = 墨黑，1 = 3D 夜，2 = 暗夜象牙。
+    /// 页面沿用序号选择：0 = 墨黑，1 = 3D 夜。
     var displayThemePair: Int {
-        displayTheme == 17 ? 1 : (displayTheme == 19 ? 2 : 0)
+        displayTheme == 17 ? 1 : 0
     }
     /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
@@ -191,10 +191,22 @@ final class AppModel: ObservableObject {
     /// 恢复——蓝牙是默认通道，带电投屏会把蓝牙链路直接挤爆。
     @Published private(set) var amapMirrorEnabled = false
     /// 蓝牙通道只监听并转发高德结构化导航，不传 JPEG 画面。
+    /// 12-21 起默认开启：装了越狱插件后，高德一开始导航圆屏就自己出指引，
+    /// 不用再进 App 打开关、也不用在 App 里搜地点重新导航一遍。设置页关掉
+    /// 后写回 false，长期生效。
     @Published private(set) var bluetoothAmapNavigationEnabled =
-        UserDefaults.standard.bool(forKey: "rounddisplay.BluetoothAmapNavigation")
+        (UserDefaults.standard.object(forKey: "rounddisplay.BluetoothAmapNavigation") as? Bool) ?? true
     /// 最近一次收到插件事件的时间，设置页用它显示「N 秒前」。
     private var mirrorAwaitingSentAt: Date?
+    /// 圆屏上此刻是否停在看门狗补的「等待高德导航」占位帧。只有真正发过占位帧
+    /// 才需要补 inactive 交还，否则自动模式下每 10 秒就会发一帧没用的。
+    private var mirrorPlaceholderShown = false
+    /// 用户亲手打开开关后的一分半钟：这段时间允许发占位帧，让圆屏显示
+    /// 「等待高德导航」当作「监听已生效」的反馈。自动模式不吃这个反馈，
+    /// 否则圆屏会一直卡在导航页。
+    private var mirrorWelcomeHoldUntil: Date?
+    /// 后台定位/看门狗当前是否已按自动监听跑起来，避免每次蓝牙快照都重开一遍。
+    private var mirrorKeepAliveActive = false
     @Published private(set) var mirrorLastEventAt: Date?
     /// 插件是否已通过回环 TCP 发来心跳（确认已注入高德进程），用于排障。
     @Published private(set) var mirrorPluginConnected = false
@@ -539,10 +551,9 @@ final class AppModel: ObservableObject {
         }
         navFrameReceiver.start()
         syncAmapMirrorToPlugin()
-        if amapMirrorEnabled || bluetoothAmapNavigationEnabled {
-            mirrorBackgroundLocation.start()
-            startMirrorWatchdog()
-        }
+        // 保活（后台定位 + 看门狗）等圆屏真的连上再开：没连上时数据没地方送，
+        // 而且冷启动第一件事就弹「始终允许定位」的体验太差。
+        syncMirrorKeepAlive()
 
         #if DEBUG
         // Offline UI checks must not request device permissions or contact services.
@@ -570,7 +581,20 @@ final class AppModel: ObservableObject {
             MainWatchdog.mark("boot searchLocation.prepare")
             self.searchLocation.prepare()
             MainWatchdog.mark("boot mediaController.start")
-            if !DiagFlags.isOff("media") { self.mediaController.start() }
+            // 引导标记帧：无条件发一帧上屏，验证「IPA 版本 / BLE 媒体通道 /
+            // 媒体控制器是否启动」三件事。圆屏音乐页出现 V3|boot 即说明新包
+            // 在跑且媒体帧链路通；标记之后若被正常歌名覆盖则媒体控制器活着，
+            // 一直停在 boot 则说明 start() 没执行（off_media 开关或启动异常）。
+            var bootMarker = PhoneMediaState()
+            bootMarker.connected = true
+            bootMarker.trackTitle = "V3|boot"
+            if !DiagFlags.isOff("media") {
+                self.bluetooth.sendMediaState(bootMarker)
+                self.mediaController.start()
+            } else {
+                bootMarker.trackTitle = "V3|媒体开关关闭(off_media)"
+                self.bluetooth.sendMediaState(bootMarker)
+            }
             MainWatchdog.mark("boot bluetooth.connect")
             if !DiagFlags.isOff("ble") { self.bluetooth.connect() }
             MainWatchdog.mark("boot actionCamera.restore")
@@ -1260,7 +1284,31 @@ final class AppModel: ObservableObject {
     }
 
     private func sendThemeStyle(theme: Int, values: ThemeStyleValues, reset: Bool) {
+        var values = values
+        if !reset {
+            // 12-20 时间设置为系统级：每次推送都用全局时间值，覆盖主题本地
+            // 兼容字段；恢复默认(reset)时固件会保留当前全局时间配置。
+            values.timeFormat = timeSettings.format
+            values.timeSize = timeSettings.size
+            values.timeColor = timeSettings.color
+        }
         bluetooth.sendThemeStyle(theme: theme, reset: reset, values: values)
+    }
+
+    // MARK: - 车速页时间设置（12-20 起系统级，不属于任何主题）
+
+    @Published private(set) var timeSettings = TimeSettingsStore.load()
+
+    /// 更新车速页时间显示（格式/字号/颜色），保存并推送到圆屏。
+    func updateTimeSettings(format: Int, size: Int, color: Int) {
+        var settings = timeSettings
+        settings.format = max(0, min(1, format))
+        settings.size = max(0, min(200, size))
+        settings.color = max(0, min(0xFFFFFF, color))
+        TimeSettingsStore.save(settings)
+        timeSettings = settings
+        // 时间是系统级：把全部主题样式按新时间值重推一遍（幂等）。
+        syncThemeStyles(force: true)
     }
 
     func setDisplayBootLogo(_ logo: Int) {
@@ -1271,13 +1319,14 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    /// 线值白名单：只有 3D 夜 17、暗夜象牙 19 保留，其余（含旧 16/18/20）归到墨黑。
+    /// 线值白名单：只有 3D 夜 17 保留，其余（含旧 16/18/19/20）一律归到墨黑。
+    /// 19（暗夜象牙）已整主题移除，旧固件/App 写下的 19 在这里落到墨黑。
     private static func normalizedTheme(_ raw: Int) -> Int {
-        raw == 17 ? 17 : (raw == 19 ? 19 : 0)
+        raw == 17 ? 17 : 0
     }
 
     var displayThemeName: String {
-        displayTheme == 17 ? "3D 夜" : (displayTheme == 19 ? "暗夜象牙" : "墨黑")
+        displayTheme == 17 ? "3D 夜" : "墨黑"
     }
 
     var displaySupportsNotificationPage: Bool { false }
@@ -1332,6 +1381,11 @@ final class AppModel: ObservableObject {
 
     // MARK: - 高德导航投屏
 
+    /// 数据断流后仍把圆屏撑在导航页的最长时间，超时补 inactive 交还页面。
+    private static let mirrorReleaseSilenceSeconds = 70.0
+    /// 用户亲手打开开关后，允许用「等待高德导航」占位帧确认监听生效的时长。
+    private static let mirrorWelcomeHoldSeconds = 90.0
+
     /// 关闭投屏时用的空闲帧：圆屏收到后收起导航卡片，回到 App 内状态。
     private static let mirrorInactiveState = MirrorNavigationState(
         active: false,
@@ -1359,8 +1413,7 @@ final class AppModel: ObservableObject {
             setAmapMirrorEnabled(false)
         }
         if !enabled, bluetoothAmapNavigationEnabled {
-            mirrorBackgroundLocation.start()
-            startMirrorWatchdog()
+            syncMirrorKeepAlive()
         }
         syncAmapMirrorToPlugin()
         wifiMirrorStatus = enabled ? "正在查找圆屏…" : "未启用"
@@ -1505,10 +1558,33 @@ final class AppModel: ObservableObject {
         device = snapshot
         handleCarouselConnection(snapshot)
         handleThemeBackgroundConnection(snapshot)
+        syncMirrorKeepAlive()
     }
 
     private var isAmapNavigationListenerActive: Bool {
         amapMirrorEnabled || bluetoothAmapNavigationEnabled
+    }
+
+    /// 自动监听的保活生命周期。App 切到高德后必须继续跑，否则 TCP 监听和共享
+    /// 偏好轮询都会停，圆屏的高德导航就断在半路——后台定位是唯一可靠的续命
+    /// 手段（系统截屏、BLE 回调都撑不起持续转发）。所以条件 = 开关开着 +
+    /// 圆屏真的连上：没连上时数据没地方送，不值得一直占着定位蓝点。
+    /// 圆屏只是短暂掉线时不关：高德多半还在导航，重连后第一帧就能接上。
+    private func syncMirrorKeepAlive() {
+        // amapMirrorEnabled 单独算「链路可用」：Wi-Fi 投屏会话里 BLE 握手已完成
+        // 但 isBLEProtocolReady 按通道返回 false，不能因此把保活停掉。
+        let linkReady = bluetooth.isBLEProtocolReady || bluetooth.isWiFiLinkConnected || amapMirrorEnabled
+        let wants = isAmapNavigationListenerActive && linkReady
+        guard wants != mirrorKeepAliveActive else { return }
+        mirrorKeepAliveActive = wants
+        if wants {
+            mirrorBackgroundLocation.start()
+            startMirrorWatchdog()
+        } else if !isAmapNavigationListenerActive {
+            mirrorBackgroundLocation.stop()
+            stopMirrorWatchdog()
+            mirrorWelcomeHoldUntil = nil
+        }
     }
 
     /// 蓝牙导航开关下的实时状态，用来区分「插件没数据」和「App 没监听」。
@@ -1533,21 +1609,17 @@ final class AppModel: ObservableObject {
         syncAmapMirrorToPlugin()
         synchronizeDisplaySettings()
         if enabled {
-            mirrorBackgroundLocation.start()
-            startMirrorWatchdog()
+            mirrorWelcomeHoldUntil = Date().addingTimeInterval(Self.mirrorWelcomeHoldSeconds)
         } else {
-            // 蓝牙结构化导航仍开启时保持监听，只停止 Wi-Fi 画面。
-            if !isAmapNavigationListenerActive {
-                mirrorBackgroundLocation.stop()
-                stopMirrorWatchdog()
-            }
             mirrorLastEventAt = nil
             mirrorLastActiveEvent = false
+            mirrorPlaceholderShown = false
             bluetooth.stopLiveNavFrameMirror()
             if !isAmapNavigationListenerActive {
                 bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
             }
         }
+        syncMirrorKeepAlive()
     }
 
     func setBluetoothAmapNavigationEnabled(_ enabled: Bool) {
@@ -1560,15 +1632,14 @@ final class AppModel: ObservableObject {
         )
         if enabled {
             naviMirror.start()
-            mirrorBackgroundLocation.start()
-            startMirrorWatchdog()
+            mirrorWelcomeHoldUntil = Date().addingTimeInterval(Self.mirrorWelcomeHoldSeconds)
         } else if !isAmapNavigationListenerActive {
-            mirrorBackgroundLocation.stop()
-            stopMirrorWatchdog()
             mirrorLastEventAt = nil
             mirrorLastActiveEvent = false
+            mirrorPlaceholderShown = false
             bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
         }
+        syncMirrorKeepAlive()
     }
 
     /// 把总开关写进插件可读的两个偏好通道；旧插件固定按 live 抓帧。
@@ -1617,6 +1688,9 @@ final class AppModel: ObservableObject {
         guard isAmapNavigationListenerActive else { return }
         mirrorLastEventAt = Date()
         mirrorLastActiveEvent = event.active
+        // 插件自己会报 active=false，真实事件一进来占位帧就作废。
+        mirrorPlaceholderShown = false
+        if event.active { mirrorWelcomeHoldUntil = nil }
         bluetooth.sendMirrorNavigationState(
             MirrorNavigationState(
                 active: event.active,
@@ -1654,29 +1728,45 @@ final class AppModel: ObservableObject {
     }
 
     /// 高德被系统杀掉时插件来不及发 active=false，10 秒没有新事件就补一帧。
-    /// 蓝牙监听模式下改发「等待高德导航」：圆屏会停在导航页而不是回 idle，
-    /// 用户一眼能看出开关生效了，插件有数据后立刻被真实指引替换。
+    /// 分两种情况：
+    /// - 刚收到过 active 但数据断了：先用「等待高德导航」撑住导航页（多半是高德
+    ///   被挂起、切回去就能续上），撑到 mirrorReleaseSilenceSeconds 仍无数据，
+    ///   就补一帧 inactive 把圆屏交还给 App 内导航。
+    /// - 根本没在导航：自动监听现在是默认开的，这时绝不能发占位帧，否则圆屏会
+    ///   永远停在导航页。唯一例外是用户亲手打开开关后的 mirrorWelcomeHoldSeconds
+    ///   窗口——那段时间占位帧是「监听已生效」的反馈。
     private func checkMirrorWatchdog() {
         guard isAmapNavigationListenerActive else { return }
-        guard Date().timeIntervalSince(mirrorLastEventAt ?? .distantPast) > 10
-        else { return }
-        guard Date().timeIntervalSince(mirrorAwaitingSentAt ?? .distantPast) > 8
-        else { return }
-        mirrorAwaitingSentAt = Date()
+        let silent = Date().timeIntervalSince(mirrorLastEventAt ?? .distantPast)
+        guard silent > 10 else { return }
+        let welcomeHeld = mirrorWelcomeHoldUntil.map { Date() < $0 } ?? false
+        let holdNavPage = mirrorLastActiveEvent
+            ? silent <= Self.mirrorReleaseSilenceSeconds
+            : welcomeHeld
+        if holdNavPage {
+            guard Date().timeIntervalSince(mirrorAwaitingSentAt ?? .distantPast) > 8
+            else { return }
+            mirrorAwaitingSentAt = Date()
+            mirrorPlaceholderShown = true
+            bluetooth.sendMirrorNavigationState(MirrorNavigationState(
+                active: true,
+                maneuver: "continue",
+                instruction: "等待高德导航",
+                road: "",
+                distanceM: 0,
+                remainM: 0,
+                remainS: 0,
+                speedKPH: UInt32(clamping: Int((navigation.speedMPS * 3.6).rounded())),
+                headingDeg: navigation.headingDeg,
+                limitKPH: 0,
+                exit: 0
+            ))
+            return
+        }
+        guard mirrorPlaceholderShown else { return }
+        mirrorPlaceholderShown = false
         mirrorLastActiveEvent = false
-        bluetooth.sendMirrorNavigationState(MirrorNavigationState(
-            active: true,
-            maneuver: "continue",
-            instruction: "等待高德导航",
-            road: "",
-            distanceM: 0,
-            remainM: 0,
-            remainS: 0,
-            speedKPH: UInt32(clamping: Int((navigation.speedMPS * 3.6).rounded())),
-            headingDeg: navigation.headingDeg,
-            limitKPH: 0,
-            exit: 0
-        ))
+        bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
     }
 
     func setDisplayTheme(_ theme: Int) {

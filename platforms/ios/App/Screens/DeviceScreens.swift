@@ -443,7 +443,7 @@ struct ChannelSettingsView: View {
                 } header: {
                     Text("蓝牙导航")
                 } footer: {
-                    Text("仅在蓝牙通道可用。开启后自动监听高德导航，把转向、距离、剩余时间、路名和限速抽取到当前导航主题显示；只传导航数据，不传实时画面。")
+                    Text("默认开启，圆屏连上后自动生效：高德一开始导航，圆屏就自己跳到导航页显示转向、距离、剩余时间、路名和限速，不需要在本 App 里搜索目的地再导航，只传导航数据、不传实时画面。需要安装 Moto Notify Bridge 并把本 App 的定位权限设为「始终」，否则切到高德后转发会停。")
                 }
             }
         }
@@ -685,6 +685,56 @@ struct SpeedSettingsView: View {
         .listStyle(.insetGrouped)
         .motoCanvas()
         .navigationTitle("车速设置")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 车速页时间设置（12-20 起为系统级：对所有主题生效，不属于任何单个主题）。
+struct TimeSettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        List {
+            Section {
+                Picker("时间格式", selection: Binding(
+                    get: { model.timeSettings.format },
+                    set: {
+                        model.updateTimeSettings(format: $0,
+                                                 size: model.timeSettings.size,
+                                                 color: model.timeSettings.color)
+                    }
+                )) {
+                    Text("24 小时制").tag(0)
+                    Text("12 小时制").tag(1)
+                }
+                .pickerStyle(.segmented)
+                Stepper(value: Binding(
+                    get: { model.timeSettings.size == 0 ? 100 : model.timeSettings.size },
+                    set: {
+                        model.updateTimeSettings(format: model.timeSettings.format,
+                                                 size: $0 == 100 ? 0 : $0,
+                                                 color: model.timeSettings.color)
+                    }
+                ), in: 50 ... 200, step: 10) {
+                    Text("时间字号 \(model.timeSettings.size == 0 ? "默认" : "\(model.timeSettings.size)%")")
+                }
+                ColorPicker("时间颜色", selection: Binding(
+                    get: { Color(hexRGB: model.timeSettings.color == 0 ? 0xF2F5F8 : model.timeSettings.color) },
+                    set: {
+                        model.updateTimeSettings(format: model.timeSettings.format,
+                                                 size: model.timeSettings.size,
+                                                 color: $0.rgbHex ?? 0)
+                    }
+                ), supportsOpacity: false)
+            } header: {
+                Text("车速页时间")
+            } footer: {
+                Text("时间设置为系统级，对所有主题生效。字号 100% 与默认颜色时跟随固件内置样式；设置后立即推送并保存，圆屏重启保留。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("车速页时间")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

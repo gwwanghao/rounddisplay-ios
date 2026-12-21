@@ -442,17 +442,6 @@ void NavCore::on_tick(TimestampMs timestamp_ms, NavCommands& commands) {
     // parked), the last accepted speed must not linger on the gauge.
     view_.speed_mps = 0.0F;
   }
-  if (view_.route_request_in_flight && active_route_request_id_ != 0 &&
-      view_.now_ms >
-          route_request_started_ms_ + config_.route_request_timeout_ms) {
-    // 请求发出去却永远等不到回应（iOS 侧网络任务被系统回收、导航切到后台），
-    // in_flight 会一直挂着，之后每次偏航都被这一句挡掉——这就是「走偏了还不改」。
-    // 超时后放手，像普通失败一样稍后重试。
-    view_.route_request_in_flight = false;
-    active_route_request_id_ = 0;
-    route_retry_at_ms_ =
-        saturating_add(view_.now_ms, config_.route_retry_after_ms);
-  }
   request_route_if_possible(commands);
   request_traffic_if_due(commands);
 }
@@ -490,7 +479,6 @@ void NavCore::request_route_if_possible(NavCommands& commands) {
   command.route.is_reroute = view_.state == NavState::Rerouting;
   active_route_request_id_ = command.request_id;
   view_.route_request_in_flight = true;
-  route_request_started_ms_ = view_.now_ms;
   commands.push_back(std::move(command));
 }
 

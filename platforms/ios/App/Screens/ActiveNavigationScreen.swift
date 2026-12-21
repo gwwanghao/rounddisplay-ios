@@ -182,7 +182,6 @@ struct ActiveNavigationScreen: View {
             )) {
                 Text("墨黑").tag(0)
                 Text("3D 夜").tag(1)
-                Text("暗夜象牙").tag(2)
             }
             .pickerStyle(.menu)
             .tint(Moto.ink)

@@ -1975,6 +1975,14 @@ final class ESP32BLECentral: NSObject {
         input.positionBorder = UInt32(clamping: max(0, values.positionBorder))
         input.speed = UInt32(clamping: max(0, values.speed))
         input.speedBorder = UInt32(clamping: max(0, values.speedBorder))
+        input.progressArcPx = UInt8(clamping: values.progressArcPx)
+        input.progressBorderPx = UInt8(clamping: values.progressBorderPx)
+        input.progressBorder = UInt32(clamping: max(0, values.progressBorder))
+        input.maneuverSize = UInt8(clamping: values.maneuverSize)
+        input.remainSize = UInt8(clamping: values.remainSize)
+        input.timeFormat = UInt8(clamping: values.timeFormat)
+        input.timeSize = UInt8(clamping: values.timeSize)
+        input.timeColor = UInt32(clamping: max(0, values.timeColor))
         do {
             _ = try send(codec.encodeThemeStyle(input))
         } catch {

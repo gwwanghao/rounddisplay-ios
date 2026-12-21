@@ -1020,7 +1020,7 @@ struct CarouselAssetChunk {
 };
 
 // Per-theme round-display background override chosen in the phone app.
-// theme: 0 = 经典-墨黑, 1 = 羊皮-冰蓝, 2 = GTA 黑紫.
+// theme: 0 = 经典墨黑, 1 = 3D 夜, 2 = 历史保留.
 // Default restores the built-in palette, Color carries an RGB565 fill, Photo
 // streams a 466x466 RGB565 image (row-major, little endian) in chunks.
 constexpr std::uint32_t kThemeBackgroundThemeCount = 3;
@@ -1049,7 +1049,7 @@ struct ThemeBackgroundChunk {
   }
 };
 
-// 手机端「主题设置」：theme 0 墨黑 / 1 街景；颜色 0xRRGGBB，0 = 跟随主题
+// 手机端「主题设置」：theme 0 墨黑 / 1 3D 夜；颜色 0xRRGGBB，0 = 跟随主题
 // 默认值。reset = 1 时圆屏先清空该主题的全部覆盖再应用本帧。
 constexpr std::uint8_t kThemeSpeedBorderFlag = 1U << 0U;
 constexpr std::uint8_t kThemeStyleResetFlag = 1U << 1U;
@@ -1069,6 +1069,17 @@ struct ThemeStyle {
   std::uint32_t position_border = 0;
   std::uint32_t speed = 0;
   std::uint32_t speed_border = 0;
+  // v2 扩展字段（编码在包尾，旧版手机包缺这些字节时固件按 0=默认处理）：
+  // 粗细/线宽按像素计，0 = 跟随固件默认；缩放按百分比 50..200，0 = 默认 100。
+  std::uint8_t progress_arc_px = 0;
+  std::uint8_t progress_border_px = 0;
+  std::uint32_t progress_border = 0;
+  std::uint8_t maneuver_size = 0;
+  std::uint8_t remain_size = 0;
+  // v3 扩展（仍在包尾，旧包缺这些字节按 0=默认处理）：车速页时间显示。
+  std::uint8_t time_format = 0;  // 0 = 24 小时制；1 = 12 小时制
+  std::uint8_t time_size = 0;    // 字体缩放百分比 50..200，0 = 默认 100
+  std::uint32_t time_color = 0;  // 时间颜色 0xRRGGBB，0 = 跟随固件默认
   bool operator==(const ThemeStyle& rhs) const noexcept {
     return theme == rhs.theme && flags == rhs.flags &&
            position_border_px == rhs.position_border_px &&
@@ -1079,7 +1090,14 @@ struct ThemeStyle {
            remain_distance == rhs.remain_distance &&
            position_marker == rhs.position_marker &&
            position_border == rhs.position_border && speed == rhs.speed &&
-           speed_border == rhs.speed_border;
+           speed_border == rhs.speed_border &&
+           progress_arc_px == rhs.progress_arc_px &&
+           progress_border_px == rhs.progress_border_px &&
+           progress_border == rhs.progress_border &&
+           maneuver_size == rhs.maneuver_size &&
+           remain_size == rhs.remain_size &&
+           time_format == rhs.time_format && time_size == rhs.time_size &&
+           time_color == rhs.time_color;
   }
 };
 

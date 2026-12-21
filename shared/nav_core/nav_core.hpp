@@ -58,9 +58,6 @@ struct NavCoreConfig {
   std::uint8_t arrival_confirmations = 2;
   TimestampMs gnss_stale_after_ms = 5'000;
   TimestampMs route_retry_after_ms = 5'000;
-  // A route request whose response never arrives would otherwise keep
-  // route_request_in_flight set forever, which silences every later reroute.
-  TimestampMs route_request_timeout_ms = 25'000;
   TimestampMs traffic_refresh_interval_ms = 60'000;
   TimestampMs traffic_retry_after_ms = 10'000;
 };
@@ -81,8 +78,6 @@ struct NavSnapshot {
   Wgs84Point destination;
   float speed_mps = 0.0F;
   float heading_deg = 0.0F;
-  // On-board IMU acceleration magnitude in G (QMI8658). Display-only.
-  float motion_g = 1.0F;
   float horizontal_accuracy_m = 0.0F;
   float cross_track_distance_m = 0.0F;
   std::uint16_t speed_limit_kph = 0;
@@ -204,7 +199,6 @@ class NavCore {
   std::uint8_t off_route_count_ = 0;
   std::uint8_t arrival_count_ = 0;
   TimestampMs route_retry_at_ms_ = 0;
-  TimestampMs route_request_started_ms_ = 0;
   TimestampMs traffic_retry_at_ms_ = 0;
   double eta_reference_remaining_distance_m_ = 0.0;
   std::uint32_t eta_reference_duration_s_ = 0;

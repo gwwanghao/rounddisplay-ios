@@ -924,6 +924,14 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   style.position_border = input.positionBorder & 0xFFFFFFU;
   style.speed = input.speed & 0xFFFFFFU;
   style.speed_border = input.speedBorder & 0xFFFFFFU;
+  style.progress_arc_px = input.progressArcPx;
+  style.progress_border_px = input.progressBorderPx;
+  style.progress_border = input.progressBorder & 0xFFFFFFU;
+  style.maneuver_size = input.maneuverSize;
+  style.remain_size = input.remainSize;
+  style.time_format = input.timeFormat;
+  style.time_size = input.timeSize;
+  style.time_color = input.timeColor & 0xFFFFFFU;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{style},
                        0, error);
