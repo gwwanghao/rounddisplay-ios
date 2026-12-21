@@ -683,7 +683,7 @@ final class AppleMusicRemoteController: NSObject {
            let state = mirror {
             progressTask?.cancel()
             progressTask = nil
-            emitWithDiagnostics(state, fromMirror: true)
+            emit(state)
             return
         }
         let authorized = MPMediaLibrary.authorizationStatus() == .authorized
@@ -718,7 +718,7 @@ final class AppleMusicRemoteController: NSObject {
             player.currentPlaybackTime, duration: duration,
             identity: identity, playing: playing
         )
-        emitWithDiagnostics(PhoneMediaState(
+        emit(PhoneMediaState(
             connected: true,
             playing: playing,
             trackToken: token,
@@ -736,7 +736,7 @@ final class AppleMusicRemoteController: NSObject {
             artworkRGB565: artwork(for: item, token: token),
             likeAvailable: false,
             liked: false
-        ), fromMirror: false)
+        ))
         configureProgressUpdates(playing: playing)
     }
     @objc private func playerStateDidChange() {
@@ -763,54 +763,6 @@ final class AppleMusicRemoteController: NSObject {
 
     private func emit(_ state: PhoneMediaState) {
         onStateChange?(lyricsService.apply(to: state))
-    }
-
-    /// 12-20 屏上诊断：直连与镜像都拿不到可用曲目时，不再发 connected=false
-    /// （圆屏只显示等待图标，远程排查看不到原因），而是把手机端内部状态
-    /// （媒体权限 / 镜像样本 / 系统是否在出声）拼成一行文字发到圆屏歌词位。
-    private func emitWithDiagnostics(_ state: PhoneMediaState, fromMirror: Bool) {
-        guard state.connected == false || state.trackToken == 0 else {
-            emit(state)
-            return
-        }
-        // V5 诊断：BLE 媒体帧的 trackTitle 上限只有 63 字节。V4 把「直接=」
-        // 放在末尾，实测整段被截断、圆屏上根本看不到，等于没加。这里把最
-        // 关键的 systemMusicPlayer 直连状态前置并压缩，保证一行内完整可见：
-        //   直<歌名|空> i<persistentID低16位> p<播放态>  镜<新鲜度>s<题/空>连<值>k<键数>  权<状态><声有/无>
-        // 「直有歌名」→ 网易云已镜像进系统播放器，只需修 App 侧发布逻辑；
-        // 「直空」→ 系统播放器拿不到，只能靠 tweak 进程内采集。
-        let authText: String
-        switch MPMediaLibrary.authorizationStatus() {
-        case .authorized: authText = "OK"
-        case .denied: authText = "拒"
-        case .notDetermined: authText = "未"
-        case .restricted: authText = "限"
-        @unknown default: authText = "?"
-        }
-        let audio = AVAudioSession.sharedInstance().isOtherAudioPlaying ? "声有" : "声无"
-        let directItem = player.nowPlayingItem
-        let directTitle = directItem?.title?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let directText = directTitle.isEmpty
-            ? "直空" : "直" + String(directTitle.prefix(5))
-        let directID = Int((directItem?.persistentID ?? 0) & 0xFFFF)
-        let directState = player.playbackState.rawValue
-        let mirrorText: String
-        if let sample = thirdPartySample {
-            let age = max(0, Int(ProcessInfo.processInfo.systemUptime - sample.updatedUptime))
-            let freshPrefix = thirdPartyMediaState() != nil ? "" : "旧"
-            // tweak 1.3.8 写入 diagSB/diagCAP（SB=SpringBoard 聚合源、CAP=音乐
-            // 进程采集源，值「题」=有歌名、「空」=没拿到）。替换掉价值更低的 k
-            // 键数，把 63 字节预算让给链路诊断，一次定位断在哪一环。
-            mirrorText = "镜\(freshPrefix)\(age)s\(sample.rawTitle.isEmpty ? "空" : "题")连\(sample.rawConnected)S\(sample.diagSB)C\(sample.diagCAP)"
-        } else {
-            mirrorText = fromMirror ? "镜空" : "镜无"
-        }
-        var diag = state
-        diag.connected = true
-        diag.playing = false
-        diag.trackTitle = "V5|\(directText)i\(directID)p\(directState) \(mirrorText) 权\(authText)\(audio)"
-        emit(diag)
     }
 
     private func startThirdPartyMonitoring() {

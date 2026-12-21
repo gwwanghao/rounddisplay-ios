@@ -65,8 +65,31 @@ on:
         default: ''
 
 jobs:
+  # macOS arm64 公共池经常整轮排不到机器：12-21 连续两轮都是排队满 15 分钟后被 GitHub
+  # 取消（"The job was not acquired by Runner of type hosted"）。runs-on 必须在任务开跑
+  # 之前定下来，所以先拿 ubuntu 小任务把镜像读出来：builder.json 的 ios.runner 可以覆盖
+  # macos-latest（例如 "macos-13" 走 Intel 池）。ubuntu 公共池基本是秒起，多这一步十几秒。
+  pick-runner:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.pick.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: pick
+        run: |
+          image=$(jq -r '.ios.runner // "macos-latest"' builder.json 2>/dev/null)
+          case "$image" in
+            macos-*) ;;
+            *) image=macos-latest ;;
+          esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "runner image: $image"
+
   build:
-    runs-on: macos-latest
+    needs: pick-runner
+    runs-on: ${{ needs.pick-runner.outputs.image }}
     permissions:
       contents: write # deletes the trigger tag
     timeout-minutes: 90 # a cold React Native/Expo build on the free runner takes 30-60 minutes

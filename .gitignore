@@ -1,2 +1,7 @@
-__pycache__/
-*.pyc
+dist/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+node_modules/

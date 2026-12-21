@@ -581,19 +581,12 @@ final class AppModel: ObservableObject {
             MainWatchdog.mark("boot searchLocation.prepare")
             self.searchLocation.prepare()
             MainWatchdog.mark("boot mediaController.start")
-            // 引导标记帧：无条件发一帧上屏，验证「IPA 版本 / BLE 媒体通道 /
-            // 媒体控制器是否启动」三件事。圆屏音乐页出现 V3|boot 即说明新包
-            // 在跑且媒体帧链路通；标记之后若被正常歌名覆盖则媒体控制器活着，
-            // 一直停在 boot 则说明 start() 没执行（off_media 开关或启动异常）。
-            var bootMarker = PhoneMediaState()
-            bootMarker.connected = true
-            bootMarker.trackTitle = "V3|boot"
+            // 12-21：撤掉启动标记帧。这帧是 12-20 为远程验证「新包在跑 / 媒体
+            // 通道通不通」而无条件发上屏的，圆屏音乐页因此在启动时凭空多出
+            // 一行 V3|… 诊断字（用户要求移除）。链路是否活着改看下面的
+            // watchdog mark，不再占用屏幕。
             if !DiagFlags.isOff("media") {
-                self.bluetooth.sendMediaState(bootMarker)
                 self.mediaController.start()
-            } else {
-                bootMarker.trackTitle = "V3|媒体开关关闭(off_media)"
-                self.bluetooth.sendMediaState(bootMarker)
             }
             MainWatchdog.mark("boot bluetooth.connect")
             if !DiagFlags.isOff("ble") { self.bluetooth.connect() }
