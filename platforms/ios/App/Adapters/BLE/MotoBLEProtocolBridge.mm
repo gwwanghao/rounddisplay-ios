@@ -202,6 +202,23 @@ moto::ble::CarouselAssetChunk CarouselFromParts(
   return chunk;
 }
 
+moto::ble::CustomAssetChunk CustomAssetFromParts(MotoBLECustomAssetInput *input) {
+  moto::ble::CustomAssetChunk chunk;
+  chunk.token = input.token;
+  chunk.category =
+      static_cast<moto::ble::CustomAssetCategory>(input.category);
+  chunk.group = input.group;
+  chunk.slot = input.slot;
+  chunk.selected = input.selected;
+  chunk.frame_count = input.frameCount;
+  chunk.frame_ms = input.frameMs;
+  chunk.offset = input.offset;
+  chunk.total_bytes = input.totalBytes;
+  const auto *bytes = static_cast<const uint8_t *>(input.data.bytes);
+  chunk.data.assign(bytes, bytes + input.data.length);
+  return chunk;
+}
+
 moto::ble::ThemeBackgroundChunk ThemeBackgroundFromParts(
     uint32_t token, uint8_t theme, uint8_t mode, uint16_t color,
     uint32_t offset, uint32_t totalBytes, NSData *data) {
@@ -394,6 +411,13 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return status;
 }
 
+// 透明度只认 10..100：再低在圆屏上就是一块看不见的鬼影，不如按最暗档显示。
+std::uint8_t ClampLyricOpa(std::uint8_t opa) {
+  if (opa < moto::ble::kLyricOpaMin) return moto::ble::kLyricOpaMin;
+  if (opa > moto::ble::kLyricOpaMax) return moto::ble::kLyricOpaMax;
+  return opa;
+}
+
 }  // namespace
 
 @implementation MotoBLENavigationSnapshotInput
@@ -421,6 +445,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @end
 
 @implementation MotoBLECarouselAssetInput
+@end
+
+@implementation MotoBLECustomAssetInput
 @end
 
 @implementation MotoBLEMediaStateInput
@@ -823,6 +850,13 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
                        moto::ble::Message{CarouselFromParts(input)}, 0, error);
 }
 
+- (NSArray<NSData *> *)encodeCustomAssetChunk:(MotoBLECustomAssetInput *)input
+                                        error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(storage,
+                       moto::ble::Message{CustomAssetFromParts(input)}, 0, error);
+}
+
 - (NSArray<NSData *> *)encodeThemeBackgroundChunkWithToken:(uint32_t)token
                                                      theme:(uint8_t)theme
                                                       mode:(uint8_t)mode
@@ -1132,6 +1166,32 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   info.city.assign(cityBytes != nullptr ? cityBytes : "");
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{std::move(info)},
+                       moto::ble::AckRequested, error);
+}
+
+- (NSArray<NSData *> *)encodeLyricStyleSize:(uint8_t)size
+                                 currentRGB:(uint32_t)currentRGB
+                                    nextRGB:(uint32_t)nextRGB
+                                 currentOpa:(uint8_t)currentOpa
+                                    nextOpa:(uint8_t)nextOpa
+                                    tiltDeg:(uint8_t)tiltDeg
+                                      gapPx:(uint8_t)gapPx
+                                   showNext:(uint8_t)showNext
+                                      error:(NSError **)error {
+  // 全部先钳到协议合法区间再交给编码器：这里越界是滑杆/取色器的输入问题，
+  // 不该升级成一次「传输失败」触发重连。
+  moto::ble::LyricStyle style;
+  style.size = size > moto::ble::kLyricSizeMax ? moto::ble::kLyricSizeMax : size;
+  style.current_rgb = currentRGB & 0xFFFFFFU;
+  style.next_rgb = nextRGB & 0xFFFFFFU;
+  style.current_opa = ClampLyricOpa(currentOpa);
+  style.next_opa = ClampLyricOpa(nextOpa);
+  style.tilt_deg = tiltDeg > moto::ble::kLyricTiltDegMax ? moto::ble::kLyricTiltDegMax : tiltDeg;
+  style.gap_px = gapPx > moto::ble::kLyricGapPxMax ? moto::ble::kLyricGapPxMax : gapPx;
+  style.flags = static_cast<std::uint8_t>(
+      showNext != 0 ? moto::ble::kLyricFlagShowNext : 0);
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{style},
                        moto::ble::AckRequested, error);
 }
 

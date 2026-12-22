@@ -394,6 +394,37 @@ Error validate(const CarouselAssetChunk& value) {
   return Error::None;
 }
 
+Error validate(const CustomAssetChunk& value) {
+  if (value.token == 0 ||
+      static_cast<std::uint8_t>(value.category) > 1 ||
+      value.group >= kCustomAssetMaxGroups ||
+      value.selected > 1 || value.frame_count == 0 ||
+      value.frame_count > kCustomAssetMaxFrames) {
+    return Error::OutOfRange;
+  }
+  const std::uint8_t max_slot =
+      value.category == CustomAssetCategory::IconGroup
+          ? kCustomAssetIconSlotCount
+          : kCustomAssetFaceSlotCount;
+  if (value.slot >= max_slot) return Error::OutOfRange;
+  // 视频必须给出合法的帧间隔；静态图只有一帧且帧间隔为 0。
+  if (value.category == CustomAssetCategory::FaceVideo) {
+    if (value.frame_ms < 100 || value.frame_ms > 1000)
+      return Error::OutOfRange;
+  } else if (value.frame_count != 1 || value.frame_ms != 0) {
+    return Error::OutOfRange;
+  }
+  // 帧长按类别取：图标 200x200=80000，表情视频 160x160=51200。
+  if (value.total_bytes !=
+          static_cast<std::uint32_t>(value.frame_count) *
+              custom_asset_frame_bytes(value.category) ||
+      value.data.empty() || value.offset > value.total_bytes ||
+      value.data.size() > value.total_bytes - value.offset) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const ThemeBackgroundChunk& value) {
   if (value.token == 0 || value.theme >= kThemeBackgroundThemeCount ||
       static_cast<std::uint8_t>(value.mode) > 2) {
@@ -827,6 +858,24 @@ Error validate(const TransportModeCommand& value) {
   return Error::None;
 }
 
+Error validate(const LyricStyle& value) {
+  // 字号只有已烘的三档；颜色是 24 位；透明度给到 10..100 之间才有意义。
+  if (value.size > kLyricSizeMax) {
+    return Error::OutOfRange;
+  }
+  if (value.current_rgb > 0xFFFFFFU || value.next_rgb > 0xFFFFFFU) {
+    return Error::OutOfRange;
+  }
+  if (value.current_opa < kLyricOpaMin || value.current_opa > kLyricOpaMax ||
+      value.next_opa < kLyricOpaMin || value.next_opa > kLyricOpaMax) {
+    return Error::OutOfRange;
+  }
+  if (value.tilt_deg > kLyricTiltDegMax || value.gap_px > kLyricGapPxMax) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const WeatherInfo& value) {
   // 天气码只到 6（雷），越界按未知处理比画错图标好，但宁可在协议层就挡住。
   if (value.cond > kWeatherCondMax) {
@@ -918,6 +967,17 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.slot);
     writer.u8(static_cast<std::uint8_t>(value.kind));
     writer.u8(static_cast<std::uint8_t>(value.transition));
+    writer.u16(value.frame_count);
+    writer.u16(value.frame_ms);
+    writer.u32(value.offset);
+    writer.u32(value.total_bytes);
+    for (const auto byte : value.data) writer.u8(byte);
+  } else if constexpr (std::is_same_v<T, CustomAssetChunk>) {
+    writer.u32(value.token);
+    writer.u8(static_cast<std::uint8_t>(value.category));
+    writer.u8(value.group);
+    writer.u8(value.slot);
+    writer.u8(value.selected);
     writer.u16(value.frame_count);
     writer.u16(value.frame_ms);
     writer.u32(value.offset);
@@ -1140,6 +1200,15 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.page_enabled);
     writer.u32(value.age_s);
     writer.string_u8(value.city);
+  } else if constexpr (std::is_same_v<T, LyricStyle>) {
+    writer.u8(value.size);
+    writer.u24(value.current_rgb);
+    writer.u24(value.next_rgb);
+    writer.u8(value.current_opa);
+    writer.u8(value.next_opa);
+    writer.u8(value.tilt_deg);
+    writer.u8(value.gap_px);
+    writer.u8(value.flags);
   }
   return {writer.take(), Error::None, 0};
 }
@@ -1295,6 +1364,26 @@ MessageResult decode_carousel_asset(ByteView payload) {
     value.offset = reader.u32();
     value.total_bytes = reader.u32();
     if (reader.remaining() > kCarouselMaxBytes) reader.fail(Error::OutOfRange);
+    while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_custom_asset(ByteView payload) {
+  Reader reader(payload);
+  CustomAssetChunk value;
+  if (begin_payload(reader)) {
+    value.token = reader.u32();
+    value.category = static_cast<CustomAssetCategory>(reader.u8());
+    value.group = reader.u8();
+    value.slot = reader.u8();
+    value.selected = reader.u8();
+    value.frame_count = reader.u16();
+    value.frame_ms = reader.u16();
+    value.offset = reader.u32();
+    value.total_bytes = reader.u32();
+    const std::uint32_t max_bytes = kCustomAssetMaxBytes;
+    if (reader.remaining() > max_bytes) reader.fail(Error::OutOfRange);
     while (reader.ok() && reader.remaining()) value.data.push_back(reader.u8());
   }
   return decoded_result(std::move(value), reader);
@@ -1694,6 +1783,23 @@ MessageResult decode_weather_info(ByteView payload) {
     value.page_enabled = reader.u8();
     value.age_s = reader.u32();
     value.city = reader.string_u8(kMaxWeatherCityBytes);
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_lyric_style(ByteView payload) {
+  Reader reader(payload);
+  LyricStyle value;
+  if (begin_payload(reader)) {
+    value.size = reader.u8();
+    value.current_rgb = reader.u24();
+    value.next_rgb = reader.u24();
+    value.current_opa = reader.u8();
+    value.next_opa = reader.u8();
+    value.tilt_deg = reader.u8();
+    value.gap_px = reader.u8();
+    value.flags = reader.u8();
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2404,6 +2510,10 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::FaceSettings;
         } else if constexpr (std::is_same_v<T, WeatherInfo>) {
           return MessageType::WeatherInfo;
+        } else if constexpr (std::is_same_v<T, LyricStyle>) {
+          return MessageType::LyricStyle;
+        } else if constexpr (std::is_same_v<T, CustomAssetChunk>) {
+          return MessageType::CustomAsset;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -2459,6 +2569,10 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_theme_style(payload);
     case MessageType::WeatherInfo:
       return decode_weather_info(payload);
+    case MessageType::LyricStyle:
+      return decode_lyric_style(payload);
+    case MessageType::CustomAsset:
+      return decode_custom_asset(payload);
   }
   return {{}, Error::UnknownMessageType, 0};
 }

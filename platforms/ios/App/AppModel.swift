@@ -132,6 +132,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var carouselSyncError: String?
     private var carouselSyncTask: Task<Void, Never>?
     private var carouselAutoSynced = false
+    /// 自定义入口图标组 / 表情视频同步状态。
+    @Published private(set) var isSyncingCustomAssets = false
+    @Published private(set) var customAssetSyncProgress: Double = 0
+    @Published private(set) var customAssetSyncError: String?
+    private var customAssetSyncTask: Task<Void, Never>?
     /// 每个圆屏主题（0 墨黑 / 1 街景）的背景：默认 / 纯色 / 照片。
     @Published private(set) var themeBackgroundOptions: [Int: ThemeBackgroundOption] =
         ThemeBackgroundStore.loadOptions()
@@ -188,6 +193,8 @@ final class AppModel: ObservableObject {
         (UserDefaults.standard.object(forKey: "rounddisplay.WeatherPageEnabled") as? Bool) ?? true
     /// 最近一次抓到的天气快照。连上圆屏时直接推这份缓存，不用干等下一个定时。
     @Published private(set) var weatherSnapshot: RoundWeatherSnapshot?
+    /// 音乐页悬浮歌词样式（0x27）：从本地存档恢复，改动即下发，连上再补一次。
+    @Published private(set) var lyricStyle: MotoLyricStyle = LyricStyleStore.style
     /// 表情页参与轮播的 9 种表情（bit0..8，顺序与固件设计一致），默认全选。
     @Published private(set) var faceExpressionMask: Int = AppModel.restoredFaceMask()
     /// 9 种 NOMI 表情的名称，下标即掩码位与固件轮播顺序。
@@ -250,6 +257,7 @@ final class AppModel: ObservableObject {
     private var weatherFetching = false
     /// 本轮连接是否已经把天气推过去了，掉线复位、重连再推一次。
     private var weatherPushedForSession = false
+    private var lyricPushedForSession = false
 
     /// Reads a display preference and carries over the pre-rename key once so
     /// an app update keeps the rider's brightness and boot mark.
@@ -1129,6 +1137,82 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 把选中的图标组 + 3 段表情视频依次推给圆屏。
+    /// 图标组只在选中组里挑有内容的槽；表情推所有已上传的槽。
+    func syncCustomAssetsToDisplay() {
+        synchronizeDisplaySettings()
+        if isSyncingCustomAssets { return }
+        guard deviceReady else { return }
+        customAssetSyncTask?.cancel()
+        customAssetSyncTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isSyncingCustomAssets = true
+            self.customAssetSyncError = nil
+            self.customAssetSyncProgress = 0
+
+            let group = CustomAssetStore.selectedGroup
+            // 每项：(category, group, slot, selected, frameCount, frameMs, data)
+            struct Item {
+                let category: MotoBLECustomAssetCategory
+                let group: UInt8
+                let slot: Int
+                let selected: Bool
+                let frameCount: Int
+                let frameMs: UInt16
+                let data: Data
+            }
+            var items: [Item] = []
+            for slot in 0 ..< CustomAssetStore.iconSlotCount {
+                guard CustomAssetStore.hasIcon(group: group, slot: slot),
+                      let frames = CustomAssetStore.iconFrames(group: group, slot: slot),
+                      frames.count >= CarouselStore.frameBytes else { continue }
+                items.append(Item(category: .iconGroup, group: UInt8(group),
+                                  slot: slot, selected: true,
+                                  frameCount: 1, frameMs: 0, data: frames))
+            }
+            for slot in 0 ..< CustomAssetStore.faceCount {
+                guard let info = CustomAssetStore.faceInfo(slot),
+                      let frames = CustomAssetStore.faceFrames(slot) else { continue }
+                items.append(Item(category: .faceVideo, group: 0, slot: slot,
+                                  selected: true, frameCount: info.frameCount,
+                                  frameMs: info.frameMs, data: frames))
+            }
+
+            for (index, item) in items.enumerated() {
+                guard !Task.isCancelled else { break }
+                do {
+                    try await withCheckedThrowingContinuation {
+                        (cont: CheckedContinuation<Void, Error>) in
+                        self.bluetooth.uploadCustomAsset(
+                            category: item.category,
+                            group: item.group,
+                            slot: item.slot,
+                            selected: item.selected,
+                            frameCount: item.frameCount,
+                            frameMs: item.frameMs,
+                            data: item.data,
+                            progress: { [weak self] fraction in
+                                Task { @MainActor [weak self] in
+                                    self?.customAssetSyncProgress =
+                                        (Double(index) + fraction) / Double(max(items.count, 1))
+                                }
+                            },
+                            completion: { cont.resume(with: $0) }
+                        )
+                    }
+                } catch is CancellationError {
+                } catch BLECustomAssetError.cancelled {
+                } catch {
+                    if !Task.isCancelled {
+                        self.customAssetSyncError = error.localizedDescription
+                    }
+                }
+            }
+            self.isSyncingCustomAssets = false
+            self.customAssetSyncProgress = 0
+        }
+    }
+
     func setDisplayBrightness(_ value: Int) {
         let value = min(100, max(1, value))
         guard value != displayBrightness else { return }
@@ -1569,6 +1653,7 @@ final class AppModel: ObservableObject {
         handleCarouselConnection(snapshot)
         handleThemeBackgroundConnection(snapshot)
         handleWeatherConnection()
+        handleLyricStyleConnection()
         syncMirrorKeepAlive()
     }
 
@@ -1951,8 +2036,9 @@ final class AppModel: ObservableObject {
         }
         weatherFetching = true
         Task { @MainActor [weak self] in
-            defer { self?.weatherFetching = false }
-            guard let snapshot = try? await service.fetch(near: point) else { return }
+            let snapshot = try? await service.fetch(near: point)
+            self?.weatherFetching = false
+            guard let snapshot = snapshot else { return }
             self?.weatherSnapshot = snapshot
             self?.pushWeather()
         }
@@ -1962,6 +2048,26 @@ final class AppModel: ObservableObject {
     private func pushWeather() {
         guard let snapshot = weatherSnapshot else { return }
         bluetooth.sendWeather(snapshot, pageEnabled: weatherPageEnabled)
+    }
+
+    /// 歌词样式改动：先落盘再下发，设置页已经把连续拖动合并成一次写。
+    func setLyricStyle(_ style: MotoLyricStyle) {
+        let next = style.clamped
+        guard next != lyricStyle else { return }
+        lyricStyle = next
+        LyricStyleStore.style = next
+        bluetooth.sendLyricStyle(next)
+    }
+
+    /// 圆屏刚变成可用时补发一次样式：断连期间改的设置不会丢，连上就同步过去。
+    private func handleLyricStyleConnection() {
+        guard deviceReady else {
+            lyricPushedForSession = false
+            return
+        }
+        guard !lyricPushedForSession else { return }
+        lyricPushedForSession = true
+        bluetooth.sendLyricStyle(lyricStyle)
     }
 
     /// 导航方式的线路值：0 驾车 / 1 步行 / 2 骑行，需与固件 setting_id=7 保持一致。

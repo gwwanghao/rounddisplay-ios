@@ -587,13 +587,13 @@ struct HomePagesSettingsView: View {
                 }
                 if !model.displayPages.hidden.contains(.face) {
                     NavigationLink {
-                        FaceExpressionsView(model: model)
+                        CustomAssetSettingsView(model: model)
                     } label: {
                         HStack(spacing: 14) {
                             MotoRowIcon(systemImage: "face.smiling")
-                            Text("表情内容").foregroundStyle(Moto.ink)
+                            Text("自定义图标与表情").foregroundStyle(Moto.ink)
                             Spacer(minLength: 8)
-                            Text("\(selectedFaceCount)/9")
+                            Text("\(uploadedFaceCount)/3")
                                 .font(.subheadline)
                                 .foregroundStyle(Moto.inkSecondary)
                         }
@@ -628,10 +628,23 @@ struct HomePagesSettingsView: View {
                         }
                     }
                 }
+                // 歌词样式挂在首页设置里，和表情内容一样是「圆屏这一页长什么样」的子页。
+                NavigationLink {
+                    LyricStyleSettingsView(model: model)
+                } label: {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "text.quote")
+                        Text("歌词样式").foregroundStyle(Moto.ink)
+                        Spacer(minLength: 8)
+                        Text(model.lyricStyle.summaryText)
+                            .font(.subheadline)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                }
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。")
+                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。「歌词样式」是音乐页悬浮歌词的字号、配色、倾斜与间距。")
             }
 
             if !model.deviceReady {
@@ -648,10 +661,10 @@ struct HomePagesSettingsView: View {
         .environment(\.editMode, $editMode)
     }
 
-    /// 已勾选参与轮播的表情数量，显示在「表情内容」行尾。
-    private var selectedFaceCount: Int {
-        (0 ..< AppModel.faceExpressionNames.count)
-            .filter { model.faceExpressionMask & (1 << $0) != 0 }
+    /// 已上传的自定义表情视频数量，显示在「自定义图标与表情」行尾。
+    private var uploadedFaceCount: Int {
+        (0 ..< CustomAssetStore.faceCount)
+            .filter { CustomAssetStore.faceInfo($0) != nil }
             .count
     }
 

@@ -148,6 +148,11 @@ enum class MessageType : std::uint8_t {
   ThemeStyle = 0x25,
   // 手机→圆屏：天气页快照（天气码 + 四个温度 + 城市名 + 数据年龄）。
   WeatherInfo = 0x26,
+  // 手机→圆屏：音乐页悬浮歌词样式（字号档位、两行配色/透明度、倾角上限、行距）。
+  LyricStyle = 0x27,
+  // 手机→圆屏：通用自定义资产（图标组的 5 张入口图标 / 表情页的 3 段视频帧），
+  // 分块上传。category + slot 决定落到哪个资产位，token 变化表示一次新上传。
+  CustomAsset = 0x28,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -958,6 +963,36 @@ struct WeatherInfo {
   }
 };
 
+// 手机→圆屏：音乐页悬浮歌词样式。圆屏只有已烘进镜像的三档 CJK 位图字体
+// （24 / 28 / 48），位图放大重采样会发糊，所以 size 是档位序号而不是像素值；
+// 下一句永远自动比当前句低一档，不用单独给大小。
+constexpr std::uint8_t kLyricSizeMax = 2;
+constexpr std::uint8_t kLyricTiltDegMax = 12;
+constexpr std::uint8_t kLyricGapPxMax = 28;
+// 透明度下限：低于这个值字就基本看不见了，滑杆也不给到，全隐形会让人以为歌词丢了。
+constexpr std::uint8_t kLyricOpaMin = 10;
+constexpr std::uint8_t kLyricOpaMax = 100;
+// flags 的比特位。目前只用到 bit0，其余留 0。
+constexpr std::uint8_t kLyricFlagShowNext = 1U << 0U;
+
+struct LyricStyle {
+  std::uint8_t size = kLyricSizeMax;
+  std::uint32_t current_rgb = 0xFFC24AU;  // 当前句：琥珀黄
+  std::uint32_t next_rgb = 0x6EB0C8U;     // 下一句：青
+  std::uint8_t current_opa = kLyricOpaMax;
+  std::uint8_t next_opa = 72;
+  std::uint8_t tilt_deg = 10;  // 随机微倾的上限，0 = 不倾
+  std::uint8_t gap_px = 12;    // 折行行距，也决定与下一句的间距基准
+  std::uint8_t flags = kLyricFlagShowNext;
+
+  bool operator==(const LyricStyle& rhs) const noexcept {
+    return size == rhs.size && current_rgb == rhs.current_rgb &&
+           next_rgb == rhs.next_rgb && current_opa == rhs.current_opa &&
+           next_opa == rhs.next_opa && tilt_deg == rhs.tilt_deg &&
+           gap_px == rhs.gap_px && flags == rhs.flags;
+  }
+};
+
 // Banner notification captured by the phone-side hook. `token` identifies the
 // bulletin so repeated presentations can be deduplicated; call kinds replace
 // an existing call card in place instead of queueing.
@@ -1048,6 +1083,61 @@ struct CarouselAssetChunk {
            frame_count == rhs.frame_count && frame_ms == rhs.frame_ms &&
            offset == rhs.offset && total_bytes == rhs.total_bytes &&
            data == rhs.data;
+  }
+};
+
+// 通用自定义资产：把「图标组」与「表情页视频」统一到一条消息里分块上传。
+// 图标是 200x200 单帧小端 RGB565；表情视频改成 160x160 帧序列，圆屏播放时统一
+// 放大铺满 466 的圆。160 比 200 每帧小 36%，同样一块 PSRAM / storage 预算能装
+// 32 帧，5 秒视频从原来的 2.4fps 提到 6.4fps，肉眼不再像幻灯片。
+constexpr std::uint32_t kCustomAssetSide = 200;
+constexpr std::uint32_t kCustomAssetFrameBytes =
+    kCustomAssetSide * kCustomAssetSide * 2U;         // 80000 B/帧
+constexpr std::uint32_t kCustomAssetFaceSide = 160;   // 表情视频帧边长
+constexpr std::uint32_t kCustomAssetFaceFrameBytes =
+    kCustomAssetFaceSide * kCustomAssetFaceSide * 2U;  // 51200 B/帧
+constexpr std::uint32_t kCustomAssetMaxFrames = 32;  // 5s @ 6.4fps
+// 一段资产的最大字节数：视频（32 帧 x 51200）比图标（单帧 80000）大。
+constexpr std::uint32_t kCustomAssetMaxBytes =
+    kCustomAssetFaceFrameBytes * kCustomAssetMaxFrames;  // 1638400
+constexpr std::uint8_t kCustomAssetMaxGroups = 3;    // 最多预上传 3 组图标
+constexpr std::uint8_t kCustomAssetIconSlotCount = 5;  // 设置/音乐/导航/等待/天气
+constexpr std::uint8_t kCustomAssetFaceSlotCount = 3;  // 表情页 3 段视频
+
+enum class CustomAssetCategory : std::uint8_t {
+  IconGroup = 0,  // 入口图标组：slot 0..4 = 设置/音乐/导航/等待链接/天气
+  FaceVideo = 1,  // 表情页视频：slot 0..2
+};
+
+// 按类别取帧长，协议两端都要用它来校验 total_bytes。
+constexpr std::uint32_t custom_asset_frame_bytes(CustomAssetCategory category) {
+  return category == CustomAssetCategory::FaceVideo ? kCustomAssetFaceFrameBytes
+                                                    : kCustomAssetFrameBytes;
+}
+
+/// 一类资产的帧边长（正方形，RGB565 小端）。
+constexpr std::uint32_t custom_asset_side(CustomAssetCategory category) {
+  return category == CustomAssetCategory::FaceVideo ? kCustomAssetFaceSide
+                                                    : kCustomAssetSide;
+}
+
+struct CustomAssetChunk {
+  std::uint32_t token = 0;       // 每次「应用一组/一段」自增；固件据此丢弃旧分块
+  CustomAssetCategory category = CustomAssetCategory::IconGroup;
+  std::uint8_t group = 0;         // 图标组编号 0..2（手机端管理的组，固件按类别+slot 覆盖当前显示）
+  std::uint8_t slot = 0;          // 图标 0..4 / 视频 0..2
+  std::uint8_t selected = 0;      // 图标：本组是否为当前选中组（1=应用）；视频恒 1
+  std::uint16_t frame_count = 1;  // 静态图=1，视频=抽帧数
+  std::uint16_t frame_ms = 0;     // 视频帧间隔；静态图=0
+  std::uint32_t offset = 0;
+  std::uint32_t total_bytes = 0;
+  Bytes data;
+  bool operator==(const CustomAssetChunk& rhs) const noexcept {
+    return token == rhs.token && category == rhs.category &&
+           group == rhs.group && slot == rhs.slot &&
+           selected == rhs.selected && frame_count == rhs.frame_count &&
+           frame_ms == rhs.frame_ms && offset == rhs.offset &&
+           total_bytes == rhs.total_bytes && data == rhs.data;
   }
 };
 
@@ -1175,7 +1265,9 @@ using Message = std::variant<ConnectionStatus,
                              TouchGesture,
                              TransportModeCommand,
                              FaceSettings,
-                             WeatherInfo>;
+                             WeatherInfo,
+                             LyricStyle,
+                             CustomAssetChunk>;
 
 using MessageResult = Result<Message>;
 

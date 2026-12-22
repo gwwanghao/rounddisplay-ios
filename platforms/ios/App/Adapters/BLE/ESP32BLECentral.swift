@@ -468,6 +468,21 @@ enum BLEThemeBackgroundError: LocalizedError {
     }
 }
 
+/// 自定义入口图标组 / 表情页视频上传错误。
+enum BLECustomAssetError: LocalizedError {
+    case unsupported
+    case cancelled
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: return "尚未连接圆屏，或固件不支持自定义资产。"
+        case .cancelled: return "已取消上传。"
+        case .failed(let message): return message
+        }
+    }
+}
+
 /// Junction overlay as reported by the phone's navigation data source.
 /// Empty `laneTurns` hides the lane strip; an unknown signal hides the lamp.
 struct PhoneAheadGuidance: Equatable {
@@ -910,6 +925,7 @@ final class ESP32BLECentral: NSObject {
     private var bootUploadTask: Task<Void, Never>?
     private var carouselUploadTask: Task<Void, Never>?
     private var themeBackgroundUploadTask: Task<Void, Never>?
+    private var customAssetUploadTask: Task<Void, Never>?
 
     func updateDisplaySettings(
         brightness: UInt8,
@@ -1185,6 +1201,96 @@ final class ESP32BLECentral: NSObject {
         return UInt32(next)
     }
 
+    /// 自定义资产（图标组 / 表情视频）批次标识，与轮播/背景各自独立。
+    nonisolated static func bumpCustomAssetToken() -> UInt32 {
+        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.CustomAssetToken")
+        let next = max(counter, 0) + 1
+        UserDefaults.standard.set(next, forKey: "rounddisplay.CustomAssetToken")
+        return UInt32(next)
+    }
+
+    /// 上传一组自定义资产。category 0=入口图标组(slot 0..4)，1=表情视频(slot 0..2)。
+    /// 图标是 1 帧 200×200 小端 RGB565；表情视频是至多 32 帧 160×160 顺序拼接
+    /// （圆屏播放时整层放大铺满 466 的圆）。
+    /// selected: 图标组里 1 表示这一组是当前选中的应用组。
+    func uploadCustomAsset(
+        category: MotoBLECustomAssetCategory,
+        group: UInt8,
+        slot: Int,
+        selected: Bool,
+        frameCount: Int,
+        frameMs: UInt16,
+        data: Data,
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        customAssetUploadTask?.cancel()
+        guard protocolReady, let codec else {
+            completion(.failure(BLECustomAssetError.unsupported))
+            return
+        }
+        let maxSlot = category == .faceVideo ? 3 : 5
+        // 与协议常量对齐：图标 200×200 单帧，表情 160×160 至多 32 帧。
+        let frameBytes = category == .faceVideo
+            ? CustomAssetStore.faceFrameBytes
+            : CarouselStore.frameBytes
+        let maxFrames = category == .faceVideo ? CustomAssetStore.maxFaceFrames : 1
+        guard slot >= 0, slot < maxSlot,
+              frameCount >= 1, frameCount <= maxFrames,
+              data.count == frameCount * frameBytes else {
+            completion(.failure(BLECustomAssetError.failed("自定义资产数据不完整，请重新生成。")))
+            return
+        }
+        if category == .faceVideo && (frameMs < 100 || frameMs > 1000) {
+            completion(.failure(BLECustomAssetError.failed("视频帧间隔不合法。")))
+            return
+        }
+        if category == .iconGroup && (frameCount != 1 || frameMs != 0) {
+            completion(.failure(BLECustomAssetError.failed("入口图标必须是单帧静态图。")))
+            return
+        }
+        let token = Self.bumpCustomAssetToken()
+        let total = UInt32(data.count)
+        customAssetUploadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var offset = 0
+            let chunkSize = 2_048
+            while offset < data.count {
+                if Task.isCancelled {
+                    completion(.failure(BLECustomAssetError.cancelled))
+                    return
+                }
+                if self.outboundFrames.count > 48 {
+                    try? await Task.sleep(for: .milliseconds(40))
+                    continue
+                }
+                let end = min(offset + chunkSize, data.count)
+                let input = MotoBLECustomAssetInput()
+                input.token = token
+                input.category = category
+                input.group = group
+                input.slot = UInt8(slot)
+                input.selected = selected ? 1 : 0
+                input.frameCount = UInt16(frameCount)
+                input.frameMs = frameMs
+                input.offset = UInt32(offset)
+                input.totalBytes = total
+                input.data = data.subdata(in: offset ..< end)
+                do {
+                    let frames = try codec.encodeCustomAssetChunk(input)
+                    _ = try self.send(frames)
+                    offset = end
+                    progress(Double(offset) / Double(data.count))
+                } catch {
+                    completion(.failure(error))
+                    return
+                }
+            }
+            self.customAssetUploadTask = nil
+            completion(.success(()))
+        }
+    }
+
     /// Reboots the round display. The panel goes dark for a moment, then the
     /// peripheral reconnects and the normal handshake resumes.
     func rebootDisplay() {
@@ -1387,6 +1493,8 @@ final class ESP32BLECentral: NSObject {
     /// 天气快照整体覆盖，断连时只留最新一份；开关单独存，勾选变化也要能重推。
     private var pendingWeather: RoundWeatherSnapshot?
     private var weatherPageEnabled = true
+    /// 歌词样式同理：整体覆盖，只留最新一份，断连/未 ready 时靠它补发。
+    private var pendingLyricStyle: MotoLyricStyle?
     private var lastDemoAheadGuidance: PhoneAheadGuidance?
     private var mapSceneDelivery = BLEMapSceneDelivery()
     private var mapSceneFinalFrame: Data?
@@ -1945,6 +2053,13 @@ final class ESP32BLECentral: NSObject {
         pendingWeather = snapshot
         weatherPageEnabled = pageEnabled
         flushPendingWeather()
+    }
+
+    /// 音乐页悬浮歌词样式（0x27）：低频设置项，改动即推，连上时补一份。
+    /// 老固件收到未知类型是静默丢弃，所以这里不需要能力位门控。
+    func sendLyricStyle(_ style: MotoLyricStyle) {
+        pendingLyricStyle = style
+        flushPendingLyricStyle()
     }
 
     /// Average-speed (区间测速) zone overlay for the round display's classic
@@ -2512,6 +2627,7 @@ final class ESP32BLECentral: NSObject {
                 flushPendingMapScene()
                 flushPendingAheadGuidance()
                 flushPendingWeather()
+                flushPendingLyricStyle()
             }
         } catch {
             recoverFromTransportError(error.localizedDescription)
@@ -2609,6 +2725,7 @@ final class ESP32BLECentral: NSObject {
         mapSceneFinalFrame = nil
         pendingAheadGuidance = nil
         pendingWeather = nil
+        pendingLyricStyle = nil
         phoneToDeviceCharacteristic = nil
         deviceToPhoneCharacteristic = nil
         codec = nil
@@ -3078,6 +3195,28 @@ final class ESP32BLECentral: NSObject {
         } catch {
             // 推失败就留到下一次 ready / 下一个定时周期再试。
             pendingWeather = snapshot
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    private func flushPendingLyricStyle() {
+        guard protocolReady, let codec, let style = pendingLyricStyle else { return }
+
+        pendingLyricStyle = nil
+        do {
+            try send(codec.encodeLyricStyleSize(
+                UInt8(clamping: style.size),
+                currentRGB: UInt32(clamping: style.currentRGB),
+                nextRGB: UInt32(clamping: style.nextRGB),
+                currentOpa: UInt8(clamping: style.currentOpa),
+                nextOpa: UInt8(clamping: style.nextOpa),
+                tiltDeg: UInt8(clamping: style.tiltDeg),
+                gapPx: UInt8(clamping: style.gapPx),
+                showNext: style.showNext ? 1 : 0
+            ))
+        } catch {
+            // 写失败留到下一次 ready 再补，用户在手机上不用重做一遍。
+            pendingLyricStyle = style
             recoverFromTransportError(error.localizedDescription)
         }
     }

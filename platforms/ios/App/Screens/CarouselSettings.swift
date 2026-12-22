@@ -129,9 +129,10 @@ enum CarouselStore {
 
     private static func key(_ slot: Int) -> String { "rounddisplay.CarouselSlot\(slot)" }
 
-    /// 把一张 CGImage 居中裁成 side×side 并转成小端 RGB565（左上原点）。
-    static func rgb565(from cgImage: CGImage) -> Data? {
-        let dimension = side
+    /// 把一张 CGImage 居中裁成 dimension×dimension 并转成小端 RGB565（左上原点）。
+    /// 默认按轮播的 200 边长；表情视频走 160（协议 kCustomAssetFaceSide）。
+    static func rgb565(from cgImage: CGImage,
+                       dimension: Int = CarouselStore.side) -> Data? {
         var rgba = [UInt8](repeating: 0, count: dimension * dimension * 4)
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               rgba.withUnsafeMutableBytes({

@@ -148,6 +148,33 @@ typedef NS_ENUM(uint8_t, MotoBLECarouselTransition) {
 @property(nonatomic, copy) NSData *data;
 @end
 
+/// 通用自定义资产（0x28）：入口图标组(5 槽) 与 表情页视频(3 槽) 共用。
+/// 图标是 200x200 小端 RGB565 单帧；表情视频是 160x160 帧顺序拼接（圆屏整层
+/// 放大铺满 466 的圆），静态图 1 帧，视频最多 32 帧。
+typedef NS_ENUM(uint8_t, MotoBLECustomAssetCategory) {
+  MotoBLECustomAssetCategoryIconGroup = 0,  // 设置/音乐/导航/等待/天气
+  MotoBLECustomAssetCategoryFaceVideo = 1,  // 表情页 3 段视频
+};
+
+@interface MotoBLECustomAssetInput : NSObject
+/// 每次「应用一组/一段」自增；固件据此丢弃旧分块。
+@property(nonatomic) uint32_t token;
+@property(nonatomic) MotoBLECustomAssetCategory category;
+/// 图标组编号 0..2（手机端最多预上传 3 组）；视频填 0。
+@property(nonatomic) uint8_t group;
+/// 图标 0..4 / 视频 0..2。
+@property(nonatomic) uint8_t slot;
+/// 图标：本组是否为当前选中组（1=应用）；视频恒 1。
+@property(nonatomic) uint8_t selected;
+/// 静态图=1，视频=抽帧数。
+@property(nonatomic) uint16_t frameCount;
+/// 视频帧间隔毫秒；静态图=0。
+@property(nonatomic) uint16_t frameMs;
+@property(nonatomic) uint32_t offset;
+@property(nonatomic) uint32_t totalBytes;
+@property(nonatomic, copy) NSData *data;
+@end
+
 typedef NS_ENUM(uint8_t, MotoBLECameraBrand) {
   MotoBLECameraBrandUnknown = 0,
   MotoBLECameraBrandDji = 1,
@@ -385,6 +412,11 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 /// order.
 - (nullable NSArray<NSData *> *)encodeCarouselAsset:
                                      (MotoBLECarouselAssetInput *)asset
+                                              error:(NSError **)error;
+
+/// 通用自定义资产分块（0x28）：图标组与表情视频共用一条消息。
+- (nullable NSArray<NSData *> *)encodeCustomAssetChunk:
+                                     (MotoBLECustomAssetInput *)asset
                                                  error:(NSError **)error;
 
 /// 圆屏主题背景：每个主题（0 墨黑 / 1 暗金 / 2 GTA）可单独设置默认、纯色或
@@ -533,6 +565,22 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                 ageS:(uint32_t)ageS
                                                  city:(NSString *)city
                                                 error:(NSError **)error;
+
+/// 音乐页悬浮歌词样式（0x27）。size 取固件已烘的位图字档：0 = 24 / 1 = 28 /
+/// 2 = 48，下一句自动降一档，不做连续缩放（位图字体放大会糊）。
+/// currentRGB / nextRGB 是 0xRRGGBB，圆屏的「当前句」默认黄、「下一句」默认青。
+/// opa 是 10..100 的百分比（低于 10 在圆盘上就看不见了）；tiltDeg 是整块歌词
+/// 绕圆心倾斜的度数，0..12；gapPx 是当前块与下一句的间距，0..28。
+/// showNext 关掉后圆屏只显示当前句，不再留出下一句的位置。
+- (nullable NSArray<NSData *> *)encodeLyricStyleSize:(uint8_t)size
+                                          currentRGB:(uint32_t)currentRGB
+                                             nextRGB:(uint32_t)nextRGB
+                                          currentOpa:(uint8_t)currentOpa
+                                             nextOpa:(uint8_t)nextOpa
+                                             tiltDeg:(uint8_t)tiltDeg
+                                               gapPx:(uint8_t)gapPx
+                                            showNext:(uint8_t)showNext
+                                               error:(NSError **)error;
 
 /// Exposes the shared payload encoder only for the bundled golden-vector check.
 - (nullable NSData *)encodeNavigationPayloadForGoldenCheck:(MotoBLENavigationSnapshotInput *)snapshot
