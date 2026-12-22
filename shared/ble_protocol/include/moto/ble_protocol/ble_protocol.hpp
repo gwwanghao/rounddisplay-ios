@@ -1121,6 +1121,33 @@ constexpr std::uint32_t custom_asset_side(CustomAssetCategory category) {
                                                     : kCustomAssetSide;
 }
 
+// 上一代表情视频是 200x200（和图标同尺寸）。手机上已经装出去的 App 还在按这个
+// 尺寸推，若只认 160，整段分块会被 validate 全量拒收，表情页一帧都没有、只剩一
+// 片黑——看起来就是"上传了却没生效"。所以表情两种尺寸都收，播放侧按解出来的
+// 边长整层放大到 466。
+constexpr std::uint32_t kCustomAssetLegacyFaceSide = 200;
+constexpr std::uint32_t kCustomAssetLegacyFaceFrameBytes =
+    kCustomAssetLegacyFaceSide * kCustomAssetLegacyFaceSide * 2U;  // 80000 B/帧
+
+/// 由 (frame_count, total_bytes) 反推帧边长；尺寸不合法返回 0（调用方据此拒收）。
+/// 图标只认 200；表情认 160 与上一代 200。
+constexpr std::uint32_t custom_asset_resolve_side(
+    CustomAssetCategory category, std::uint32_t frame_count,
+    std::uint32_t total_bytes) {
+  if (frame_count == 0U || total_bytes == 0U ||
+      total_bytes % frame_count != 0U) {
+    return 0U;
+  }
+  const std::uint32_t per_frame = total_bytes / frame_count;
+  if (category == CustomAssetCategory::FaceVideo) {
+    if (per_frame == kCustomAssetFaceFrameBytes) return kCustomAssetFaceSide;
+    if (per_frame == kCustomAssetLegacyFaceFrameBytes)
+      return kCustomAssetLegacyFaceSide;
+    return 0U;
+  }
+  return per_frame == kCustomAssetFrameBytes ? kCustomAssetSide : 0U;
+}
+
 struct CustomAssetChunk {
   std::uint32_t token = 0;       // 每次「应用一组/一段」自增；固件据此丢弃旧分块
   CustomAssetCategory category = CustomAssetCategory::IconGroup;

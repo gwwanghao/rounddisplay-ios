@@ -1230,14 +1230,20 @@ final class ESP32BLECentral: NSObject {
             return
         }
         let maxSlot = category == .faceVideo ? 3 : 5
-        // 与协议常量对齐：图标 200×200 单帧，表情 160×160 至多 32 帧。
+        // 图标固定 200×200 单帧；表情有两代几何（新 160×160、上一代 200×200），
+        // 帧长按「总字节 / 帧数」反推——固件也按同一比例解边长。这里若写死 160，
+        // 手机上已经存好的旧素材会卡在本地校验里传不出去，圆屏收不到视频。
         let frameBytes = category == .faceVideo
-            ? CustomAssetStore.faceFrameBytes
+            ? data.count / max(frameCount, 1)
             : CarouselStore.frameBytes
         let maxFrames = category == .faceVideo ? CustomAssetStore.maxFaceFrames : 1
+        let faceSideOK = [CustomAssetStore.faceSide, CustomAssetStore.legacyFaceSide]
+            .contains { frameBytes == $0 * $0 * 2 }
         guard slot >= 0, slot < maxSlot,
               frameCount >= 1, frameCount <= maxFrames,
-              data.count == frameCount * frameBytes else {
+              data.count == frameCount * frameBytes,
+              data.count <= CustomAssetStore.maxFacePushBytes,
+              category == .iconGroup || faceSideOK else {
             completion(.failure(BLECustomAssetError.failed("自定义资产数据不完整，请重新生成。")))
             return
         }

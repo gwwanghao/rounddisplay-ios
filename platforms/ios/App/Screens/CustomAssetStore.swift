@@ -100,20 +100,41 @@ enum CustomAssetStore {
     struct FaceInfo: Equatable {
         var frameCount: Int
         var frameMs: UInt16
+        /// 这批帧的边长：新素材 160，上一代存下来的 200。固件两种都认（按
+        /// total_bytes/frame_count 反推），下发时照原样推，不必让用户重选视频。
+        var side: Int
     }
 
     static func faceInfo(_ slot: Int) -> FaceInfo? {
         guard let dir = faceDirectory(slot),
               let frames = try? Data(contentsOf: dir.appendingPathComponent("frames.rgb565")),
-              frames.count >= faceFrameBytes,
               let saved = UserDefaults.standard.dictionaryRepresentation()[
                   faceKey(slot)] as? [String: Any],
               let count = saved["frames"] as? Int,
-              // 上一代表情是 200×200 帧，元信息里没有 side。几何变了就必须让旧槽
-              // 作废：按新帧长解旧数据会把一帧拆成 1.56 帧，圆屏直接花屏。
-              (saved["side"] as? Int ?? 0) == faceSide else { return nil }
-        return FaceInfo(frameCount: min(count, frames.count / faceFrameBytes),
-                        frameMs: UInt16(saved["ms"] as? Int ?? 0))
+              // 上一代 App 存盘时没有 side 字段，缺省按 200 处理；其它值说明几何
+              // 已经不在固件认的两档里，按旧槽作废处理（返回 nil 就不下发）。
+              let side = storedFaceSide(saved["side"]),
+              frames.count >= side * side * 2 else { return nil }
+        let frameBytes = side * side * 2
+        // 表情槽的字节上限是协议 kCustomAssetMaxBytes：200×200 只能装 20 帧，
+        // 超出的部分固件会整段拒收，所以这里先裁到能装下的帧数。
+        let cap = max(1, maxFacePushBytes / frameBytes)
+        return FaceInfo(frameCount: min(count, frames.count / frameBytes, cap),
+                        frameMs: UInt16(saved["ms"] as? Int ?? 0),
+                        side: side)
+    }
+
+    /// 下发用的帧数据：按 FaceInfo 的帧数裁到整帧边界（旧槽可能存了超容量的帧）。
+    static func facePushData(_ slot: Int) -> Data? {
+        guard let info = faceInfo(slot), let frames = faceFrames(slot) else { return nil }
+        let bytes = info.frameCount * info.side * info.side * 2
+        guard bytes > 0, frames.count >= bytes else { return nil }
+        return frames.prefix(bytes)
+    }
+
+    private static func storedFaceSide(_ raw: Any?) -> Int? {
+        guard let value = raw as? Int else { return legacyFaceSide }
+        return value == faceSide || value == legacyFaceSide ? value : nil
     }
 
     static func faceFrames(_ slot: Int) -> Data? {
@@ -166,6 +187,13 @@ enum CustomAssetStore {
     static let faceFrameBytes = faceSide * faceSide * 2   // 51200 B/帧
     static let faceFPS = 6.4
     static let maxFaceFrames = 32
+    /// 上一代 App 的表情是 200×200（和图标同尺寸）。固件现在两档几何都认，旧素材
+    /// 不用重新选视频就能直接下发；新渲染一律按 160 走。
+    static let legacyFaceSide = 200
+    static let legacyFaceFrameBytes = legacyFaceSide * legacyFaceSide * 2  // 80000 B/帧
+    /// 单个表情槽能收下的字节上限 = 协议 kCustomAssetMaxBytes（32 × 160×160×2）。
+    /// 200×200 换算是 20 帧，超出部分固件会整段拒收，所以下发前先裁。
+    static let maxFacePushBytes = faceFrameBytes * maxFaceFrames  // 1638400
 
     static func renderFaceFrames(url: URL, start: Double, window: Double) async throws
         -> (frames: Data, preview: UIImage, frameCount: Int, frameMs: UInt16) {

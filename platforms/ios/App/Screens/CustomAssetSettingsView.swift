@@ -276,7 +276,9 @@ private struct FaceVideosView: View {
                                 Text("表情 \(slot + 1)")
                                     .foregroundStyle(Moto.ink)
                                 if let info = CustomAssetStore.faceInfo(slot) {
-                                    Text("视频 · \(String(format: "%.1f", Double(info.frameCount) / CustomAssetStore.faceFPS))s · \(info.frameCount) 帧")
+                                    // 时长按存盘的帧间隔算：上一代 200×200 素材的
+                                    // fps 不一定是 6.4，用常量反算会把时长显示错。
+                                    Text("视频 · \(String(format: "%.1f", Double(info.frameCount) * Double(max(info.frameMs, 1)) / 1000.0))s · \(info.frameCount) 帧\(info.side == CustomAssetStore.faceSide ? "" : " · \(info.side) 旧尺寸")")
                                         .font(.subheadline)
                                         .foregroundStyle(Moto.inkSecondary)
                                 } else {

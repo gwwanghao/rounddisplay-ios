@@ -414,10 +414,12 @@ Error validate(const CustomAssetChunk& value) {
   } else if (value.frame_count != 1 || value.frame_ms != 0) {
     return Error::OutOfRange;
   }
-  // 帧长按类别取：图标 200x200=80000，表情视频 160x160=51200。
-  if (value.total_bytes !=
-          static_cast<std::uint32_t>(value.frame_count) *
-              custom_asset_frame_bytes(value.category) ||
+  // 帧长按类别取，表情还兼容上一代 200x200（见 custom_asset_resolve_side）：
+  // 只认 160 会把已装 App 的整段上传静默丢掉，表情页变成内置自绘表情。
+  const std::uint32_t side = custom_asset_resolve_side(
+      value.category, static_cast<std::uint32_t>(value.frame_count),
+      value.total_bytes);
+  if (side == 0U || value.total_bytes > kCustomAssetMaxBytes ||
       value.data.empty() || value.offset > value.total_bytes ||
       value.data.size() > value.total_bytes - value.offset) {
     return Error::OutOfRange;
