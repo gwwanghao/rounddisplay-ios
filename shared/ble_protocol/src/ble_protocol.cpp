@@ -414,8 +414,8 @@ Error validate(const CustomAssetChunk& value) {
   } else if (value.frame_count != 1 || value.frame_ms != 0) {
     return Error::OutOfRange;
   }
-  // 帧长按类别取，表情还兼容上一代 200x200（见 custom_asset_resolve_side）：
-  // 只认 160 会把已装 App 的整段上传静默丢掉，表情页变成内置自绘表情。
+  // 帧长按类别取，表情还认旧几何 160x160 / 200x200（见 custom_asset_resolve_side）：
+  // 只认新尺寸会把已装 App 的整段上传静默丢掉，表情页只剩一片黑。
   const std::uint32_t side = custom_asset_resolve_side(
       value.category, static_cast<std::uint32_t>(value.frame_count),
       value.total_bytes);

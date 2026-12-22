@@ -6,8 +6,9 @@ import UIKit
 ///
 /// 图标组：每组含 5 张 200×200 静态 RGB565 图，对应 设置/音乐/导航/等待链接/天气。
 /// 组内每个槽可单独上传；一组准备好后整体推送到圆屏（selected=1 表示当前应用组）。
-/// 表情视频：3 个槽，每个是一段不超过 5 秒视频抽出的 160×160 RGB565 帧序列，
-/// 圆屏播放时整层放大铺满 466 的圆（协议 kCustomAssetFaceSide / kCustomAssetMaxFrames）。
+/// 表情视频：3 个槽，每个是一段不超过 5 秒视频抽出的 128×128 RGB565 帧序列
+/// （50 帧 @ 10fps），圆屏播放时整层放大铺满 466 的圆
+/// （协议 kCustomAssetFaceSide / kCustomAssetMaxFrames）。
 ///
 /// 帧数据、预览图与视频原件落在 Application Support，元信息存 UserDefaults，
 /// 结构与 CarouselStore 一致，抽帧直接复用 CarouselStore.rgb565/renderVideoFrames。
@@ -100,8 +101,8 @@ enum CustomAssetStore {
     struct FaceInfo: Equatable {
         var frameCount: Int
         var frameMs: UInt16
-        /// 这批帧的边长：新素材 160，上一代存下来的 200。固件两种都认（按
-        /// total_bytes/frame_count 反推），下发时照原样推，不必让用户重选视频。
+        /// 这批帧的边长：新素材 128，存下来的旧素材可能是 160 或 200。固件三档都认
+        /// （按 total_bytes/frame_count 反推），下发时照原样推，不必让用户重选视频。
         var side: Int
     }
 
@@ -134,7 +135,8 @@ enum CustomAssetStore {
 
     private static func storedFaceSide(_ raw: Any?) -> Int? {
         guard let value = raw as? Int else { return legacyFaceSide }
-        return value == faceSide || value == legacyFaceSide ? value : nil
+        return value == faceSide || value == midFaceSide || value == legacyFaceSide
+            ? value : nil
     }
 
     static func faceFrames(_ slot: Int) -> Data? {
@@ -181,18 +183,22 @@ enum CustomAssetStore {
 
     private static func faceKey(_ slot: Int) -> String { "rounddisplay.CustomFaceSlot\(slot)" }
 
-    /// 表情帧是 160×160（协议 kCustomAssetFaceSide），比图标的 200×200 小 36%，
-    /// 同样的 PSRAM / storage 预算装得下 32 帧，5 秒视频能跑到 6.4fps。
-    static let faceSide = 160
-    static let faceFrameBytes = faceSide * faceSide * 2   // 51200 B/帧
-    static let faceFPS = 6.4
-    static let maxFaceFrames = 32
-    /// 上一代 App 的表情是 200×200（和图标同尺寸）。固件现在两档几何都认，旧素材
-    /// 不用重新选视频就能直接下发；新渲染一律按 160 走。
+    /// 表情帧是 128×128（协议 kCustomAssetFaceSide）。表情槽的字节预算是死的
+    /// 1,638,400 B，「边长 × 帧数」只能二选一：160 装 32 帧（6.4fps）、128 装 50 帧
+    /// （10fps）。圆屏本来就是整层放大重绘，卡顿感主要来自帧间隔而不是清晰度，
+    /// 所以这一轮用 156ms → 100ms 换 3.64 倍放大。
+    static let faceSide = 128
+    static let faceFrameBytes = faceSide * faceSide * 2   // 32768 B/帧
+    static let faceFPS = 10.0
+    static let maxFaceFrames = 50
+    /// 上一代 App 的表情是 160×160，再上一代是 200×200（和图标同尺寸）。固件三档几何
+    /// 都认，旧素材不用重新选视频就能直接下发；新渲染一律按 128 走。
+    static let midFaceSide = 160
     static let legacyFaceSide = 200
+    static let midFaceFrameBytes = midFaceSide * midFaceSide * 2      // 51200 B/帧
     static let legacyFaceFrameBytes = legacyFaceSide * legacyFaceSide * 2  // 80000 B/帧
-    /// 单个表情槽能收下的字节上限 = 协议 kCustomAssetMaxBytes（32 × 160×160×2）。
-    /// 200×200 换算是 20 帧，超出部分固件会整段拒收，所以下发前先裁。
+    /// 单个表情槽能收下的字节上限 = 协议 kCustomAssetMaxBytes（50 × 128×128×2）。
+    /// 旧几何换算下来是 160→32 帧、200→20 帧，超出部分固件会整段拒收，所以下发前先裁。
     static let maxFacePushBytes = faceFrameBytes * maxFaceFrames  // 1638400
 
     static func renderFaceFrames(url: URL, start: Double, window: Double) async throws

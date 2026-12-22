@@ -1210,7 +1210,7 @@ final class ESP32BLECentral: NSObject {
     }
 
     /// 上传一组自定义资产。category 0=入口图标组(slot 0..4)，1=表情视频(slot 0..2)。
-    /// 图标是 1 帧 200×200 小端 RGB565；表情视频是至多 32 帧 160×160 顺序拼接
+    /// 图标是 1 帧 200×200 小端 RGB565；表情视频是至多 50 帧 128×128 顺序拼接
     /// （圆屏播放时整层放大铺满 466 的圆）。
     /// selected: 图标组里 1 表示这一组是当前选中的应用组。
     func uploadCustomAsset(
@@ -1230,14 +1230,15 @@ final class ESP32BLECentral: NSObject {
             return
         }
         let maxSlot = category == .faceVideo ? 3 : 5
-        // 图标固定 200×200 单帧；表情有两代几何（新 160×160、上一代 200×200），
-        // 帧长按「总字节 / 帧数」反推——固件也按同一比例解边长。这里若写死 160，
-        // 手机上已经存好的旧素材会卡在本地校验里传不出去，圆屏收不到视频。
+        // 图标固定 200×200 单帧；表情有三代几何（新 128×128、上一轮 160×160、再上
+        // 一代 200×200），帧长按「总字节 / 帧数」反推——固件也按同一比例解边长。这里
+        // 若写死一档，手机上已经存好的旧素材会卡在本地校验里传不出去，圆屏收不到视频。
         let frameBytes = category == .faceVideo
             ? data.count / max(frameCount, 1)
             : CarouselStore.frameBytes
         let maxFrames = category == .faceVideo ? CustomAssetStore.maxFaceFrames : 1
-        let faceSideOK = [CustomAssetStore.faceSide, CustomAssetStore.legacyFaceSide]
+        let faceSideOK = [CustomAssetStore.faceSide, CustomAssetStore.midFaceSide,
+                          CustomAssetStore.legacyFaceSide]
             .contains { frameBytes == $0 * $0 * 2 }
         guard slot >= 0, slot < maxSlot,
               frameCount >= 1, frameCount <= maxFrames,

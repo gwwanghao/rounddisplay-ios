@@ -1087,17 +1087,22 @@ struct CarouselAssetChunk {
 };
 
 // 通用自定义资产：把「图标组」与「表情页视频」统一到一条消息里分块上传。
-// 图标是 200x200 单帧小端 RGB565；表情视频改成 160x160 帧序列，圆屏播放时统一
-// 放大铺满 466 的圆。160 比 200 每帧小 36%，同样一块 PSRAM / storage 预算能装
-// 32 帧，5 秒视频从原来的 2.4fps 提到 6.4fps，肉眼不再像幻灯片。
+// 图标是 200x200 单帧小端 RGB565；表情视频是定长帧序列，圆屏播放时统一放大铺满
+// 466 的圆。表情槽的总字节预算是死的（1,638,400 B = 一段视频能占的 PSRAM/storage
+// 上限），所以「边长 × 帧数」只能二选一：
+//   200x200 → 10 帧 ≈ 2.4fps（首版，明显像幻灯片）
+//   160x160 → 32 帧 = 6.4fps（12-22 上午那版）
+//   128x128 → 50 帧 = 10fps（本轮）——圆屏是 466 圆盘的放大重绘，单帧清晰度换帧率
+//     划算：放大倍数 2.91 提到 3.64，换来帧间隔从 156ms 压到 100ms，卡顿感主要
+//     来自间隔而不是边长。渲染侧改用 lv_image 双线性整层放大，不做额外锐化。
 constexpr std::uint32_t kCustomAssetSide = 200;
 constexpr std::uint32_t kCustomAssetFrameBytes =
     kCustomAssetSide * kCustomAssetSide * 2U;         // 80000 B/帧
-constexpr std::uint32_t kCustomAssetFaceSide = 160;   // 表情视频帧边长
+constexpr std::uint32_t kCustomAssetFaceSide = 128;   // 表情视频帧边长
 constexpr std::uint32_t kCustomAssetFaceFrameBytes =
-    kCustomAssetFaceSide * kCustomAssetFaceSide * 2U;  // 51200 B/帧
-constexpr std::uint32_t kCustomAssetMaxFrames = 32;  // 5s @ 6.4fps
-// 一段资产的最大字节数：视频（32 帧 x 51200）比图标（单帧 80000）大。
+    kCustomAssetFaceSide * kCustomAssetFaceSide * 2U;  // 32768 B/帧
+constexpr std::uint32_t kCustomAssetMaxFrames = 50;  // 5s @ 10fps
+// 一段资产的最大字节数：视频（50 帧 x 32768）比图标（单帧 80000）大。
 constexpr std::uint32_t kCustomAssetMaxBytes =
     kCustomAssetFaceFrameBytes * kCustomAssetMaxFrames;  // 1638400
 constexpr std::uint8_t kCustomAssetMaxGroups = 3;    // 最多预上传 3 组图标
@@ -1121,16 +1126,19 @@ constexpr std::uint32_t custom_asset_side(CustomAssetCategory category) {
                                                     : kCustomAssetSide;
 }
 
-// 上一代表情视频是 200x200（和图标同尺寸）。手机上已经装出去的 App 还在按这个
-// 尺寸推，若只认 160，整段分块会被 validate 全量拒收，表情页一帧都没有、只剩一
-// 片黑——看起来就是"上传了却没生效"。所以表情两种尺寸都收，播放侧按解出来的
-// 边长整层放大到 466。
+// 手机上已经装出去的 App 还在按旧几何推表情：200x200（首版，和图标同尺寸）和
+// 160x160（12-22 上午那版）。若只认新尺寸，整段分块会被 validate 全量拒收，表情
+// 页一帧都没有、只剩一片黑——看起来就是"上传了却没生效"。所以三档都收，播放侧按
+// 反推出来的边长整层放大到 466。
+constexpr std::uint32_t kCustomAssetMidFaceSide = 160;
+constexpr std::uint32_t kCustomAssetMidFaceFrameBytes =
+    kCustomAssetMidFaceSide * kCustomAssetMidFaceSide * 2U;  // 51200 B/帧
 constexpr std::uint32_t kCustomAssetLegacyFaceSide = 200;
 constexpr std::uint32_t kCustomAssetLegacyFaceFrameBytes =
     kCustomAssetLegacyFaceSide * kCustomAssetLegacyFaceSide * 2U;  // 80000 B/帧
 
 /// 由 (frame_count, total_bytes) 反推帧边长；尺寸不合法返回 0（调用方据此拒收）。
-/// 图标只认 200；表情认 160 与上一代 200。
+/// 图标只认 200；表情认 128 与旧的 160、200。
 constexpr std::uint32_t custom_asset_resolve_side(
     CustomAssetCategory category, std::uint32_t frame_count,
     std::uint32_t total_bytes) {
@@ -1141,6 +1149,7 @@ constexpr std::uint32_t custom_asset_resolve_side(
   const std::uint32_t per_frame = total_bytes / frame_count;
   if (category == CustomAssetCategory::FaceVideo) {
     if (per_frame == kCustomAssetFaceFrameBytes) return kCustomAssetFaceSide;
+    if (per_frame == kCustomAssetMidFaceFrameBytes) return kCustomAssetMidFaceSide;
     if (per_frame == kCustomAssetLegacyFaceFrameBytes)
       return kCustomAssetLegacyFaceSide;
     return 0U;

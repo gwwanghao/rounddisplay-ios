@@ -1172,7 +1172,8 @@ final class AppModel: ObservableObject {
             }
             for slot in 0 ..< CustomAssetStore.faceCount {
                 // facePushData 按 FaceInfo 裁到整帧、并卡在协议字节上限内：旧槽是
-                // 200×200，32 帧就是 2.56MB，超过圆屏表情槽容量会被整段拒收。
+                // 160×160 / 200×200，按 50 帧算是 2.56MB / 4MB，超过圆屏表情槽容量
+                // 1.64MB 会被整段拒收。
                 guard let info = CustomAssetStore.faceInfo(slot),
                       let frames = CustomAssetStore.facePushData(slot) else { continue }
                 items.append(Item(category: .faceVideo, group: 0, slot: slot,

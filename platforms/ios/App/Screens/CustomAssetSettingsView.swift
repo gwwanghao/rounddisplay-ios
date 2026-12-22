@@ -12,8 +12,8 @@ struct CustomIconRef: Identifiable {
 /// 自定义入口图标组 + 表情视频设置。
 /// - 图标：设置/音乐/导航/等待链接/天气 五个入口，最多预上传 3 组，选择一组推送圆屏。
 /// - 表情：删除固件预制表情，上传 3 段不超过 5 秒的视频，可自由剪裁起点/片段。
-/// 图标抽帧复用 CarouselStore 的 200×200 规格；表情视频是 160×160、6.4fps、
-/// 最多 32 帧（CustomAssetStore.faceSide / faceFPS / maxFaceFrames）。
+/// 图标抽帧复用 CarouselStore 的 200×200 规格；表情视频是 128×128、10fps、
+/// 最多 50 帧（CustomAssetStore.faceSide / faceFPS / maxFaceFrames）。
 struct CustomAssetSettingsView: View {
     @ObservedObject var model: AppModel
     @State private var tab = 0

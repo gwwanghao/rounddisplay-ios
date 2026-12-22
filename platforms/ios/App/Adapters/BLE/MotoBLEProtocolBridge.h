@@ -149,8 +149,9 @@ typedef NS_ENUM(uint8_t, MotoBLECarouselTransition) {
 @end
 
 /// 通用自定义资产（0x28）：入口图标组(5 槽) 与 表情页视频(3 槽) 共用。
-/// 图标是 200x200 小端 RGB565 单帧；表情视频是 160x160 帧顺序拼接（圆屏整层
-/// 放大铺满 466 的圆），静态图 1 帧，视频最多 32 帧。
+/// 图标是 200x200 小端 RGB565 单帧；表情视频是 128x128 帧顺序拼接（圆屏整层
+/// 放大铺满 466 的圆），静态图 1 帧，视频最多 50 帧。旧 App 存下的 160/200 两档
+/// 固件也认，下发时按总字节/帧数反推边长。
 typedef NS_ENUM(uint8_t, MotoBLECustomAssetCategory) {
   MotoBLECustomAssetCategoryIconGroup = 0,  // 设置/音乐/导航/等待/天气
   MotoBLECustomAssetCategoryFaceVideo = 1,  // 表情页 3 段视频
