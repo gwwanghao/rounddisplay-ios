@@ -9,55 +9,54 @@ struct CustomIconRef: Identifiable {
     var id: String { "\(group)-\(slot)" }
 }
 
-/// 自定义入口图标组 + 表情视频设置。
-/// - 图标：设置/音乐/导航/等待链接/天气 五个入口，最多预上传 3 组，选择一组推送圆屏。
-/// - 表情：删除固件预制表情，上传 3 段不超过 5 秒的视频，可自由剪裁起点/片段。
-/// 图标抽帧复用 CarouselStore 的 200×200 规格；表情视频是 128×128、10fps、
-/// 最多 50 帧（CustomAssetStore.faceSide / faceFPS / maxFaceFrames）。
-struct CustomAssetSettingsView: View {
+/// 自定义系统图标：设置/音乐/导航/等待链接/天气 五个入口，最多预上传 3 组，选一组推圆屏。
+/// 图标抽帧复用 CarouselStore 的 200×200 规格。表情视频另走「表情视频」入口
+/// （CustomFaceSettingsView），两者互不影响，各自单独同步。
+struct CustomIconSettingsView: View {
     @ObservedObject var model: AppModel
-    @State private var tab = 0
     @State private var editingIcon: CustomIconRef?
+    @State private var syncError: String?
+
+    var body: some View {
+        IconGroupsView(model: model,
+                       editingIcon: $editingIcon,
+                       syncError: $syncError)
+            .motoCanvas()
+            .navigationTitle("自定义系统图标")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $editingIcon) { ref in
+                CustomIconPicker(group: ref.group, slot: ref.slot) {
+                    model.syncCustomIconsToDisplay()
+                }
+            }
+            .onReceive(model.$customAssetSyncError) { syncError = $0 }
+    }
+}
+
+/// 表情视频：固件预制表情已下线，这里传 3 段不超过 5 秒的视频，可自由剪裁起点/片段。
+/// 抽帧规格是 128×128、10fps、最多 50 帧
+/// （CustomAssetStore.faceSide / faceFPS / maxFaceFrames）。
+struct CustomFaceSettingsView: View {
+    @ObservedObject var model: AppModel
     @State private var editingFace: Int?
     @State private var syncError: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("类别", selection: $tab) {
-                Text("入口图标").tag(0)
-                Text("表情视频").tag(1)
+        FaceVideosView(model: model,
+                       editingFace: $editingFace,
+                       syncError: $syncError)
+            .motoCanvas()
+            .navigationTitle("表情视频")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: Binding(
+                get: { editingFace.map { FaceRef(id: $0) } },
+                set: { editingFace = $0?.id }
+            )) { ref in
+                CustomFacePicker(slot: ref.id) {
+                    model.syncCustomFacesToDisplay()
+                }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-
-            if tab == 0 {
-                IconGroupsView(model: model,
-                               editingIcon: $editingIcon,
-                               syncError: $syncError)
-            } else {
-                FaceVideosView(model: model,
-                               editingFace: $editingFace,
-                               syncError: $syncError)
-            }
-        }
-        .motoCanvas()
-        .navigationTitle("自定义图标与表情")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $editingIcon) { ref in
-            CustomIconPicker(group: ref.group, slot: ref.slot) {
-                model.syncCustomAssetsToDisplay()
-            }
-        }
-        .sheet(item: Binding(
-            get: { editingFace.map { FaceRef(id: $0) } },
-            set: { editingFace = $0?.id }
-        )) { ref in
-            CustomFacePicker(slot: ref.id) {
-                model.syncCustomAssetsToDisplay()
-            }
-        }
-        .onReceive(model.$customAssetSyncError) { syncError = $0 }
+            .onReceive(model.$customAssetSyncError) { syncError = $0 }
     }
 
     private struct FaceRef: Identifiable {
@@ -86,7 +85,7 @@ private struct IconGroupsView: View {
                 .pickerStyle(.segmented)
                 .onChange(of: selectedGroup) { newValue in
                     CustomAssetStore.selectedGroup = newValue
-                    model.syncCustomAssetsToDisplay()
+                    model.syncCustomIconsToDisplay()
                 }
             } header: {
                 Text("选择一组推送到圆屏")
@@ -134,7 +133,7 @@ private struct IconGroupsView: View {
 
             Section {
                 Button {
-                    model.syncCustomAssetsToDisplay()
+                    model.syncCustomIconsToDisplay()
                 } label: {
                     HStack {
                         Text("同步到圆屏")
@@ -294,7 +293,7 @@ private struct FaceVideosView: View {
                         Button(role: .destructive) {
                             CustomAssetStore.clearFace(slot)
                             refreshID = UUID()
-                            model.syncCustomAssetsToDisplay()
+                            model.syncCustomFacesToDisplay()
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -308,7 +307,7 @@ private struct FaceVideosView: View {
 
             Section {
                 Button {
-                    model.syncCustomAssetsToDisplay()
+                    model.syncCustomFacesToDisplay()
                 } label: {
                     HStack {
                         Text("同步到圆屏")

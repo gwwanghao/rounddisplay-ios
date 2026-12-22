@@ -150,14 +150,21 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
         AppModel.restoredPreference("DisplayBootLogo", valid: 0...5, fallback: 0)
-    /// 圆屏导航主题线值：白色主题已随固件整体删除，只剩 0 = 墨黑、17 = 3D 夜。
+    /// 圆屏导航主题线值：0 = 墨黑、20 = MotoNav、24 = monav，与固件
+    /// `moto_nav_style_t` 一一对应（固件 DisplaySettings.nav_style 白名单
+    /// 已放行 0/17/20/24）。16 经典白、17 3D 夜、18 3D 白、19 暗夜象牙
+    /// 均已删除，收到或存有这些旧值一律归一为 0 = 墨黑。
     @Published private(set) var displayTheme: Int =
         AppModel.normalizedTheme(
-            AppModel.restoredPreference("DisplayTheme", valid: 0...20, fallback: 0)
+            AppModel.restoredPreference("DisplayTheme", valid: 0...24, fallback: 0)
         )
-    /// 页面沿用序号选择：0 = 墨黑，1 = 3D 夜。
+    /// 主题卡片槽位 → 圆屏导航主题线值，顺序与设置页三张卡片一致：
+    /// 槽位 0 → 墨黑(0)、1 → MotoNav(20)、2 → monav(24)。
+    static let displayThemeSlots = [0, 20, 24]
+    /// 页面沿用「主题卡片槽位」选择：0 = 墨黑、1 = MotoNav、2 = monav。
+    /// 槽位是 0/1/2，线值是 0/20/24，二者不能混用（否则会按 20/24 越界）。
     var displayThemePair: Int {
-        displayTheme == 17 ? 1 : 0
+        AppModel.displayThemeSlots.firstIndex(of: displayTheme) ?? 0
     }
     /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
@@ -1137,9 +1144,15 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 把选中的图标组 + 3 段表情视频依次推给圆屏。
+    // 只推选中的图标组（不动表情）。
+    func syncCustomIconsToDisplay() { syncCustomAssets(pushIcons: true, pushFaces: false) }
+
+    // 只推 3 段表情视频（不动图标）。
+    func syncCustomFacesToDisplay() { syncCustomAssets(pushIcons: false, pushFaces: true) }
+
+    /// 图标与表情是两类资产、两个入口，各自单独推；圆屏那边分槽存放，互不覆盖。
     /// 图标组只在选中组里挑有内容的槽；表情推所有已上传的槽。
-    func syncCustomAssetsToDisplay() {
+    private func syncCustomAssets(pushIcons: Bool, pushFaces: Bool) {
         synchronizeDisplaySettings()
         if isSyncingCustomAssets { return }
         guard deviceReady else { return }
@@ -1162,23 +1175,27 @@ final class AppModel: ObservableObject {
                 let data: Data
             }
             var items: [Item] = []
-            for slot in 0 ..< CustomAssetStore.iconSlotCount {
-                guard CustomAssetStore.hasIcon(group: group, slot: slot),
-                      let frames = CustomAssetStore.iconFrames(group: group, slot: slot),
-                      frames.count >= CarouselStore.frameBytes else { continue }
-                items.append(Item(category: .iconGroup, group: UInt8(group),
-                                  slot: slot, selected: true,
-                                  frameCount: 1, frameMs: 0, data: frames))
+            if pushIcons {
+                for slot in 0 ..< CustomAssetStore.iconSlotCount {
+                    guard CustomAssetStore.hasIcon(group: group, slot: slot),
+                          let frames = CustomAssetStore.iconFrames(group: group, slot: slot),
+                          frames.count >= CarouselStore.frameBytes else { continue }
+                    items.append(Item(category: .iconGroup, group: UInt8(group),
+                                      slot: slot, selected: true,
+                                      frameCount: 1, frameMs: 0, data: frames))
+                }
             }
-            for slot in 0 ..< CustomAssetStore.faceCount {
-                // facePushData 按 FaceInfo 裁到整帧、并卡在协议字节上限内：旧槽是
-                // 160×160 / 200×200，按 50 帧算是 2.56MB / 4MB，超过圆屏表情槽容量
-                // 1.64MB 会被整段拒收。
-                guard let info = CustomAssetStore.faceInfo(slot),
-                      let frames = CustomAssetStore.facePushData(slot) else { continue }
-                items.append(Item(category: .faceVideo, group: 0, slot: slot,
-                                  selected: true, frameCount: info.frameCount,
-                                  frameMs: info.frameMs, data: frames))
+            if pushFaces {
+                for slot in 0 ..< CustomAssetStore.faceCount {
+                    // facePushData 按 FaceInfo 裁到整帧、并卡在协议字节上限内：旧槽是
+                    // 160×160 / 200×200，按 50 帧算是 2.56MB / 4MB，超过圆屏表情槽容量
+                    // 1.64MB 会被整段拒收。
+                    guard let info = CustomAssetStore.faceInfo(slot),
+                          let frames = CustomAssetStore.facePushData(slot) else { continue }
+                    items.append(Item(category: .faceVideo, group: 0, slot: slot,
+                                      selected: true, frameCount: info.frameCount,
+                                      frameMs: info.frameMs, data: frames))
+                }
             }
 
             for (index, item) in items.enumerated() {
@@ -1416,14 +1433,23 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    /// 线值白名单：只有 3D 夜 17 保留，其余（含旧 16/18/19/20）一律归到墨黑。
-    /// 19（暗夜象牙）已整主题移除，旧固件/App 写下的 19 在这里落到墨黑。
+    /// 线值白名单：只放行 0 = 墨黑、20 = MotoNav、24 = monav（与固件
+    /// `moto_nav_style_t` 对应）；其余线值（含已删除的 16/17/18/19 与未知值）
+    /// 一律归到 0 = 墨黑，旧固件/App 写下的 17 也按墨黑显示与处理。
     private static func normalizedTheme(_ raw: Int) -> Int {
-        raw == 17 ? 17 : 0
+        switch raw {
+        case 20, 24: return raw
+        default: return 0
+        }
     }
 
+    /// 主题名与线值一致：0 → 墨黑、20 → MotoNav、24 → monav。
     var displayThemeName: String {
-        displayTheme == 17 ? "3D 夜" : "墨黑"
+        switch displayTheme {
+        case 20: return "MotoNav"
+        case 24: return "monav"
+        default: return "墨黑"
+        }
     }
 
     var displaySupportsNotificationPage: Bool { false }
@@ -1876,8 +1902,10 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
+    /// 按卡片槽位切主题：0 → 墨黑、1 → MotoNav、2 → monav；越界落到墨黑。
     func setDisplayThemePair(_ pair: Int) {
-        setDisplayTheme(pair == 1 ? 17 : 0)
+        let slots = AppModel.displayThemeSlots
+        setDisplayTheme(slots.indices.contains(pair) ? slots[pair] : 0)
     }
 
     // MARK: 夜间调暗
@@ -2103,7 +2131,8 @@ final class AppModel: ObservableObject {
         bluetooth.updateDisplaySettings(
             brightness: UInt8(effectiveDisplayBrightness),
             order: displayPages.extendedOrder(),
-            // 墨黑 = 0，3D 夜 = 17；与固件枚举一致。
+            // nav_style 直接下发线值：0 = 墨黑、20 = MotoNav、24 = monav，
+            // 与固件 moto_nav_style_t 对应；displayTheme 已经过白名单归一。
             navStyle: UInt8(displayTheme),
             bootLogo: UInt8(displayBootLogo),
             rotationTenths: 0,

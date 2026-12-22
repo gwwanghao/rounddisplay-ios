@@ -76,14 +76,12 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    // 白色主题与暗夜象牙均已删除；墨黑、3D 夜两档均为深色背景。
-                    // 主题设置入口挂在每张主题卡片右上角，点击进入该主题的
-                    // 背景与逐项配色设置。
+                    // 三档导航主题，线值与固件 moto_nav_style_t 一致：
+                    // 0 = 墨黑、20 = MotoNav、24 = monav。主题设置入口挂在
+                    // 主题卡片右上角，点击进入该主题的背景与逐项配色设置。
                     LazyVGrid(
-                        columns: [
-                            GridItem(.flexible(), spacing: 8),
-                            GridItem(.flexible(), spacing: 8)
-                        ],
+                        columns: [GridItem(.flexible(), spacing: 8),
+                                  GridItem(.flexible(), spacing: 8)],
                         spacing: 8
                     ) {
                         themeCard(title: "墨黑", theme: 0,
@@ -91,13 +89,18 @@ struct HomeSettingsCards: View {
                             ClassicFacePreview(theme: .ink, side: 54)
                         }
                         .accessibilityIdentifier("home-theme-ink")
-                        themeCard(title: "3D 夜", theme: 17,
-                                  isSelected: model.displayTheme == 17) {
-                            Tile3DFacePreview(side: 54)
+                        themeCard(title: "MotoNav", theme: 20,
+                                  isSelected: model.displayTheme == 20) {
+                            MotoNavFacePreview(side: 54)
                         }
-                        .accessibilityIdentifier("home-theme-tile3d")
+                        .accessibilityIdentifier("home-theme-motonav")
+                        themeCard(title: "monav", theme: 24,
+                                  isSelected: model.displayTheme == 24) {
+                            MonavFacePreview(side: 54)
+                        }
+                        .accessibilityIdentifier("home-theme-monav")
                     }
-                    Text("两个主题共用同一套导航数据，只是配色与底图不同。点卡片右上角「设置」可自定义该主题的背景与配色。")
+                    Text("三张卡片对应固件三种导航主题：墨黑（0）、MotoNav（20）、monav（24），导航数据与固件共用同一套，差别只在配色与版式。点卡片右上角「设置」可自定义该主题的背景与配色。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -299,167 +302,143 @@ struct ThemeOptionCard<Preview: View>: View {
     }
 }
 
-/// 3D 夜（17）主题缩略图：45° 透视路网，深色配色。
-struct Tile3DFacePreview: View {
-    var side: CGFloat = 76
-    var day: Bool = false
+// MARK: - MotoNav / monav 主题缩略预览
 
-    private static let nightSky = Color.black
-    private static let nightGround = Color.black
-    private static let nightMajor = rgb(0x3C4959)
-    private static let nightMinor = rgb(0x333F4C)
-    private static let nightRoof = rgb(0x242E39)
-    private static let nightWall = rgb(0x141C24)
-    private static let nightRoute = rgb(0x1F5BB0)
-    private static let nightEdge = rgb(0x0F2E58)
-
-    private static let daySky = rgb(0xD8E7F6)
-    private static let dayNearHorizon = rgb(0xEEF5FC)
-    private static let dayHorizon = rgb(0xC9D4E2)
-    private static let dayGround = rgb(0xFFFFFF)
-    private static let dayMajor = rgb(0xFAFAFA)
-    private static let dayMinor = rgb(0xFAFAFA)
-    private static let dayRoof = rgb(0xE8E8E8)
-    private static let dayWall = rgb(0xC8C8C8)
-    private static let dayRoute = rgb(0x1A73E8)
-    private static let dayEdge = rgb(0x0B4C97)
-    private static let contactShadow = rgb(0x141C24)
-
-    private var groundColor: Color { day ? Self.dayGround : Self.nightGround }
-    private var majorColor: Color { day ? Self.dayMajor : Self.nightMajor }
-    private var minorColor: Color { day ? Self.dayMinor : Self.nightMinor }
-    private var roofColor: Color { day ? Self.dayRoof : Self.nightRoof }
-    private var wallColor: Color { day ? Self.dayWall : Self.nightWall }
-    private var routeColor: Color { day ? Self.dayRoute : Self.nightRoute }
-    private var edgeColor: Color { day ? Self.dayEdge : Self.nightEdge }
+/// MotoNav（固件 nav_style 20）缩略预览：黑底 + 品红路线 + 深色转向箭头卡 +
+/// 大号距离数字。视觉取值只取原版：
+/// - 品红 #F649C5（C_PINK 系）与橙 #FF7A1A（C_ORANGE）取自
+///   01-MotoNav-1.75C/firmware/MotoNav.ino:2061 / MotoNav.ino:298；
+/// - 版式（下方直行 → 路口右转、右侧箭头卡 + 距离、深灰路网）取自
+///   01-MotoNav-1.75C/assets/mockups/nav-sim.png 与 assets/map-styles/theme_0.png。
+struct MotoNavFacePreview: View {
+    var side: CGFloat = 54
 
     var body: some View {
-        Canvas { context, size in
-            let w = size.width
-            let h = size.height
-            let horizon = CGFloat(0)  // 地平线在屏外，缩略图顶部同样铺满地面
-            let skyRect = CGRect(x: 0, y: 0, width: w, height: horizon)
-            context.fill(Path(skyRect), with: .color(day ? Self.daySky : Self.nightSky))
-            if day {
-                let gradientHeight = h * 26 / 466
-                let gradientRect = CGRect(x: 0, y: horizon - gradientHeight,
-                                          width: w, height: gradientHeight)
-                context.fill(
-                    Path(gradientRect),
-                    with: .linearGradient(
-                        Gradient(colors: [Self.daySky, Self.dayNearHorizon]),
-                        startPoint: CGPoint(x: w * 0.5, y: gradientRect.minY),
-                        endPoint: CGPoint(x: w * 0.5, y: gradientRect.maxY)
-                    )
-                )
-            }
-            context.fill(
-                Path(CGRect(x: 0, y: horizon, width: w, height: h - horizon)),
-                with: .color(groundColor)
-            )
-            context.fill(
-                Path(CGRect(x: 0, y: horizon, width: w, height: max(1, h / 466))),
-                with: .color(day ? Self.dayHorizon : Self.nightMinor.opacity(0.30))
-            )
-
-            // 次级道路与主干道都向 45° 俯角下的屏外地平线收窄。
-            var minorRoad = Path()
-            minorRoad.move(to: CGPoint(x: -w * 0.04, y: h * 0.61))
-            minorRoad.addLine(to: CGPoint(x: w * 0.455, y: horizon + h * 0.035))
-            minorRoad.addLine(to: CGPoint(x: w * 0.50, y: horizon + h * 0.055))
-            minorRoad.addLine(to: CGPoint(x: w * 0.16, y: h * 0.75))
-            minorRoad.closeSubpath()
-            context.fill(minorRoad, with: .color(minorColor))
-
-            var majorRoad = Path()
-            majorRoad.move(to: CGPoint(x: w * 0.10, y: h))
-            majorRoad.addLine(to: CGPoint(x: w * 0.455, y: horizon + h * 0.045))
-            majorRoad.addLine(to: CGPoint(x: w * 0.50, y: horizon + h * 0.045))
-            majorRoad.addLine(to: CGPoint(x: w * 0.72, y: h))
-            majorRoad.closeSubpath()
-            context.fill(majorRoad, with: .color(majorColor))
-
-            let depthScale = sin(45 * CGFloat.pi / 180)
-            let buildings: [(x: CGFloat, y: CGFloat, width: CGFloat, depth: CGFloat, height: CGFloat)] = [
-                (0.07, 0.60, 0.20, 0.15, 0.18),
-                (0.69, 0.65, 0.19, 0.13, 0.15),
-                (0.19, 0.45, 0.12, 0.09, 0.10)
-            ]
-            for building in buildings {
-                let frontLeft = CGPoint(x: w * building.x, y: h * building.y)
-                let frontRight = CGPoint(x: w * (building.x + building.width), y: h * building.y)
-                let depthX = w * building.depth * 0.48
-                let depthY = h * building.depth * depthScale
-                let backLeft = CGPoint(x: frontLeft.x + depthX, y: frontLeft.y - depthY)
-                let backRight = CGPoint(x: frontRight.x + depthX, y: frontRight.y - depthY)
-                let rise = h * building.height
-
-                var footprint = Path()
-                footprint.move(to: frontLeft)
-                footprint.addLine(to: frontRight)
-                footprint.addLine(to: backRight)
-                footprint.addLine(to: backLeft)
-                footprint.closeSubpath()
-                if day {
-                    var shadowContext = context
-                    shadowContext.translateBy(x: w * 6 / 76, y: h * 4 / 76)
-                    shadowContext.fill(footprint, with: .color(Self.contactShadow.opacity(0.08)))
+        ZStack {
+            Circle().fill(Color(hexRGB: 0x07080A))
+            Canvas { context, size in
+                let s = min(size.width, size.height)
+                func stroke(_ points: [(CGFloat, CGFloat)], width: CGFloat, hex: Int) {
+                    var path = Path()
+                    path.addLines(points.map { CGPoint(x: $0.0 * s, y: $0.1 * s) })
+                    context.stroke(path, with: .color(Color(hexRGB: hex)),
+                                   style: StrokeStyle(lineWidth: width * s,
+                                                      lineCap: .round, lineJoin: .round))
                 }
-
-                var frontWall = Path()
-                frontWall.move(to: frontLeft)
-                frontWall.addLine(to: frontRight)
-                frontWall.addLine(to: CGPoint(x: frontRight.x, y: frontRight.y - rise))
-                frontWall.addLine(to: CGPoint(x: frontLeft.x, y: frontLeft.y - rise))
-                frontWall.closeSubpath()
-                context.fill(frontWall, with: .color(wallColor))
-
-                var sideWall = Path()
-                sideWall.move(to: frontRight)
-                sideWall.addLine(to: backRight)
-                sideWall.addLine(to: CGPoint(x: backRight.x, y: backRight.y - rise))
-                sideWall.addLine(to: CGPoint(x: frontRight.x, y: frontRight.y - rise))
-                sideWall.closeSubpath()
-                context.fill(sideWall, with: .color(wallColor))
-
-                var roof = Path()
-                roof.move(to: CGPoint(x: frontLeft.x, y: frontLeft.y - rise))
-                roof.addLine(to: CGPoint(x: frontRight.x, y: frontRight.y - rise))
-                roof.addLine(to: CGPoint(x: backRight.x, y: backRight.y - rise))
-                roof.addLine(to: CGPoint(x: backLeft.x, y: backLeft.y - rise))
-                roof.closeSubpath()
-                context.fill(roof, with: .color(roofColor))
+                // 底图：深灰路网，只做地图样式的暗示。
+                stroke([(0.02, 0.32), (0.98, 0.22)], width: 0.05, hex: 0x171B20)
+                stroke([(0.14, -0.05), (0.22, 1.05)], width: 0.045, hex: 0x171B20)
+                stroke([(0.86, -0.05), (0.78, 1.05)], width: 0.04, hex: 0x141821)
+                stroke([(-0.05, 0.74), (1.05, 0.66)], width: 0.04, hex: 0x141821)
+                // 品红路线：下方直行，路口右转驶向箭头卡。
+                stroke([(0.50, 1.05), (0.50, 0.56), (0.55, 0.44), (0.66, 0.37)],
+                       width: 0.075, hex: 0xF649C5)
+                // 转向箭头卡：深色底 + 橙色描边（原版临近转向时箭头转橙）。
+                let chip = CGRect(x: 0.58 * s, y: 0.40 * s,
+                                  width: 0.34 * s, height: 0.29 * s)
+                let chipPath = Path(roundedRect: chip, cornerRadius: 0.08 * s)
+                context.fill(chipPath, with: .color(Color(hexRGB: 0x0D1014)))
+                context.stroke(chipPath, with: .color(Color(hexRGB: 0xFF7A1A)),
+                               style: StrokeStyle(lineWidth: max(0.8, 0.022 * s)))
             }
-
-            // 路线最后绘制：15:9 的描边/线身比例，不透明度为 1。
-            var route = Path()
-            route.move(to: CGPoint(x: w * 0.54, y: h * 1.02))
-            route.addCurve(
-                to: CGPoint(x: w * 0.478, y: horizon + h * 0.055),
-                control1: CGPoint(x: w * 0.50, y: h * 0.67),
-                control2: CGPoint(x: w * 0.43, y: h * 0.43)
-            )
-            context.stroke(
-                route,
-                with: .color(edgeColor),
-                style: StrokeStyle(lineWidth: side * 0.075, lineCap: .round, lineJoin: .round)
-            )
-            context.stroke(
-                route,
-                with: .color(routeColor),
-                style: StrokeStyle(lineWidth: side * 0.043, lineCap: .round, lineJoin: .round)
-            )
+            Image(systemName: "arrow.turn.up.right")
+                .font(.system(size: side * 0.20, weight: .bold))
+                .foregroundStyle(.white)
+                .position(x: side * 0.75, y: side * 0.545)
+            HStack(alignment: .firstTextBaseline, spacing: side * 0.015) {
+                Text("240")
+                    .font(.system(size: side * 0.22, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                Text("m")
+                    .font(.system(size: side * 0.10, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .position(x: side * 0.26, y: side * 0.75)
         }
         .frame(width: side, height: side)
         .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+        .accessibilityHidden(true)
     }
+}
 
-    private static func rgb(_ value: Int) -> Color {
-        Color(
-            red: Double((value >> 16) & 0xFF) / 255.0,
-            green: Double((value >> 8) & 0xFF) / 255.0,
-            blue: Double(value & 0xFF) / 255.0
-        )
+/// monav（固件 nav_style 24）缩略预览：黑底 + 270° 速度环（绿 #33D173）+
+/// 中心大号速度数字 + 底部转向药丸卡（面 #151517 / 边 #242428 /
+/// 蓝色圆盘 #0A84FF 箭头）。取值出处：02-monav-display/screens/12-turn.png
+/// （速度环、速度数字、药丸卡）与 27-map-camera.png（同一套环与卡片）。
+struct MonavFacePreview: View {
+    var side: CGFloat = 54
+
+    var body: some View {
+        ZStack {
+            Circle().fill(.black)
+            Canvas { context, size in
+                let s = min(size.width, size.height)
+                let center = CGPoint(x: s * 0.5, y: s * 0.46)
+                let radius = s * 0.41
+                func arc(from start: CGFloat, sweep: CGFloat) -> Path {
+                    var path = Path()
+                    let steps = 120
+                    for index in 0...steps {
+                        let degrees = start + sweep * CGFloat(index) / CGFloat(steps)
+                        let radians = degrees * .pi / 180
+                        let point = CGPoint(x: center.x + radius * cos(radians),
+                                            y: center.y + radius * sin(radians))
+                        if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    return path
+                }
+                // 270° 速度环：低亮底轨 + 绿色已走段。
+                context.stroke(arc(from: 135, sweep: 270),
+                               with: .color(Color(hexRGB: 0x242428)),
+                               style: StrokeStyle(lineWidth: s * 0.055, lineCap: .round))
+                context.stroke(arc(from: 135, sweep: 122),
+                               with: .color(Color(hexRGB: 0x33D173)),
+                               style: StrokeStyle(lineWidth: s * 0.055, lineCap: .round))
+                // 底部转向药丸卡：面 #151517 / 边 #242428。
+                let card = CGRect(x: s * 0.15, y: s * 0.66,
+                                  width: s * 0.70, height: s * 0.185)
+                let pill = Path(roundedRect: card, cornerRadius: card.height / 2)
+                context.fill(pill, with: .color(Color(hexRGB: 0x151517)))
+                context.stroke(pill, with: .color(Color(hexRGB: 0x242428)),
+                               style: StrokeStyle(lineWidth: max(0.8, s * 0.010)))
+                // 蓝色圆盘（#0A84FF）：转向箭头底片。
+                let discSide = card.height * 0.68
+                let disc = CGRect(x: card.minX + card.height * 0.16,
+                                  y: card.midY - discSide / 2,
+                                  width: discSide, height: discSide)
+                context.fill(Path(ellipseIn: disc), with: .color(Color(hexRGB: 0x0A84FF)))
+            }
+            HStack(alignment: .firstTextBaseline, spacing: side * 0.015) {
+                Text("46")
+                    .font(.system(size: side * 0.30, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                Text("km/h")
+                    .font(.system(size: side * 0.075, weight: .semibold))
+                    .foregroundStyle(Color(hexRGB: 0x8A9099))
+            }
+            .foregroundStyle(.white)
+            .position(x: side * 0.48, y: side * 0.45)
+            // 药丸卡内蓝色圆盘中心：0.15 + 0.185 × 0.16 + 0.185 × 0.68 / 2 ≈ 0.243。
+            Image(systemName: "arrow.turn.down.left")
+                .font(.system(size: side * 0.085, weight: .bold))
+                .foregroundStyle(.white)
+                .position(x: side * 0.243, y: side * 0.752)
+            HStack(alignment: .firstTextBaseline, spacing: side * 0.012) {
+                Text("300")
+                    .font(.system(size: side * 0.105, weight: .bold))
+                    .monospacedDigit()
+                Text("m")
+                    .font(.system(size: side * 0.06, weight: .semibold))
+                    .foregroundStyle(Color(hexRGB: 0x9A9AA0))
+            }
+            .foregroundStyle(.white)
+            .position(x: side * 0.53, y: side * 0.752)
+        }
+        .frame(width: side, height: side)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+        .accessibilityHidden(true)
     }
 }
 
@@ -702,11 +681,16 @@ struct ThemeBackgroundOption: Equatable {
 enum ThemeBackgroundStore {
     static let side = 466
     static let photoBytes = side * side * 2
-    /// 当前可选主题：经典墨黑与 3D 夜各占一个调色盘槽位。
-    static let themes = [0, 1]
+    /// 当前可选主题：只剩墨黑一个调色盘槽位（MotoNav 20 / monav 24 的背景槽位
+    /// 固件未启用，3D 夜槽位已随主题删除）。
+    static let themes = [0]
 
     static func title(for theme: Int) -> String {
-        theme == 1 ? "3D 夜" : "墨黑"
+        switch theme {
+        case 20: return "MotoNav"
+        case 24: return "monav"
+        default: return "墨黑"
+        }
     }
 
     static func defaultColor(for theme: Int) -> Int {

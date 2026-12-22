@@ -180,8 +180,10 @@ struct ActiveNavigationScreen: View {
                 get: { model.displayThemePair },
                 set: { model.setDisplayThemePair($0) }
             )) {
+                // 与首页三张主题卡片的槽位一致：0 = 墨黑、1 = MotoNav、2 = monav。
                 Text("墨黑").tag(0)
-                Text("3D 夜").tag(1)
+                Text("MotoNav").tag(1)
+                Text("monav").tag(2)
             }
             .pickerStyle(.menu)
             .tint(Moto.ink)

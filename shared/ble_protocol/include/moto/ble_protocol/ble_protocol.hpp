@@ -329,7 +329,8 @@ enum Capability : std::uint32_t {
   CapabilityPhoneNotification = 1U << 22U,
   // Notification list page (page id 5) in the display page order.
   CapabilityNotificationPage = 1U << 23U,
-  // GTA black-purple navigation theme (nav_style 20).
+  // 历史能力位：GTA 黑紫导航主题（nav_style 20）。GTA 已下线、位名保留只为兼容；
+  // 线值 20 现由 MotoNav 导航主题（Phase B）占用，本位不再代表 GTA。
   CapabilityNavigationThemeGta = 1U << 24U,
   // Notification banner application icon (PhoneNotificationIcon 0x1C).
   CapabilityNoticeIcon = 1U << 25U,
@@ -656,6 +657,10 @@ struct DisplaySettings {
   std::uint16_t page_order = 1U | (3U << 3U);
   // Optional trailing bytes. Firmware that does not advertise the matching
   // capability receives the shorter payload.
+  // nav_style 线值白名单：0 = 经典夜（墨黑），17 = 3D 夜（主题已从固件整体删除，
+  // 固件收到 17 一律按墨黑处理，保留线值只为兼容旧 App），20 = MotoNav、
+  // 24 = monav；其余线值非法。与固件 app_main NVS 恢复、moto_nav_ui
+  // set_device_settings_ex / effective_navigation_style 四处保持一致。
   std::uint8_t nav_style = 0;
   bool has_nav_style = false;
 // 0 = brand wordmark, 1 = black background + "CITROEN" wordmark, 2 = black
@@ -1178,7 +1183,7 @@ struct CustomAssetChunk {
 };
 
 // Per-theme round-display background override chosen in the phone app.
-// theme: 0 = 经典墨黑, 1 = 3D 夜, 2 = 历史保留.
+// theme: 0 = 经典墨黑, 1 = 已删除的 3D 夜（槽位保留，无人使用）, 2 = 历史保留.
 // Default restores the built-in palette, Color carries an RGB565 fill, Photo
 // streams a 466x466 RGB565 image (row-major, little endian) in chunks.
 constexpr std::uint32_t kThemeBackgroundThemeCount = 3;
@@ -1207,7 +1212,8 @@ struct ThemeBackgroundChunk {
   }
 };
 
-// 手机端「主题设置」：theme 0 墨黑 / 1 3D 夜；颜色 0xRRGGBB，0 = 跟随主题
+// 手机端「主题设置」：theme 0 墨黑 / 1（对应已删除的 3D 夜，槽位保留）；
+// 颜色 0xRRGGBB，0 = 跟随主题
 // 默认值。reset = 1 时圆屏先清空该主题的全部覆盖再应用本帧。
 constexpr std::uint8_t kThemeSpeedBorderFlag = 1U << 0U;
 constexpr std::uint8_t kThemeStyleResetFlag = 1U << 1U;

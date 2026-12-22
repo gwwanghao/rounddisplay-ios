@@ -585,13 +585,25 @@ struct HomePagesSettingsView: View {
                 .onMove { source, destination in
                     model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
                 }
+                NavigationLink {
+                    CustomIconSettingsView(model: model)
+                } label: {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "square.grid.2x2")
+                        Text("自定义系统图标").foregroundStyle(Moto.ink)
+                        Spacer(minLength: 8)
+                        Text("\(uploadedIconCount)/5")
+                            .font(.subheadline)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                }
                 if !model.displayPages.hidden.contains(.face) {
                     NavigationLink {
-                        CustomAssetSettingsView(model: model)
+                        CustomFaceSettingsView(model: model)
                     } label: {
                         HStack(spacing: 14) {
                             MotoRowIcon(systemImage: "face.smiling")
-                            Text("自定义图标与表情").foregroundStyle(Moto.ink)
+                            Text("表情视频").foregroundStyle(Moto.ink)
                             Spacer(minLength: 8)
                             Text("\(uploadedFaceCount)/3")
                                 .font(.subheadline)
@@ -644,7 +656,7 @@ struct HomePagesSettingsView: View {
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。「歌词样式」是音乐页悬浮歌词的字号、配色、倾斜与间距。")
+                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。「歌词样式」是音乐页悬浮歌词的字号、配色、倾斜与间距。「自定义系统图标」换的是圆屏五个入口的图标，和「表情视频」各自独立，互不影响。")
             }
 
             if !model.deviceReady {
@@ -661,7 +673,15 @@ struct HomePagesSettingsView: View {
         .environment(\.editMode, $editMode)
     }
 
-    /// 已上传的自定义表情视频数量，显示在「自定义图标与表情」行尾。
+    /// 选中那一组已放好的入口图标数，显示在「自定义系统图标」行尾。
+    private var uploadedIconCount: Int {
+        (0 ..< CustomAssetStore.iconSlotCount)
+            .filter { CustomAssetStore.hasIcon(group: CustomAssetStore.selectedGroup,
+                                               slot: $0) }
+            .count
+    }
+
+    /// 已上传的自定义表情视频数量，显示在「表情视频」行尾。
     private var uploadedFaceCount: Int {
         (0 ..< CustomAssetStore.faceCount)
             .filter { CustomAssetStore.faceInfo($0) != nil }

@@ -90,7 +90,7 @@ struct RoundFace: Equatable {
     }
 
     var content: Content
-    /// 圆屏导航主题：墨黑（0）/ 经典浅白（16），与固件连线的 style 数值一致。
+    /// 圆屏导航主题：只剩墨黑（0），与固件连线的 style 数值一致；线值 17 已归一为 0。
     var theme: FaceTheme = .ink
 
     static let canvas: CGFloat = 466
@@ -487,28 +487,19 @@ struct RoundFaceView: View {
 
 // MARK: Themes
 
-/// 圆屏主题与固件线值一致：墨黑 0、3D 夜 17。经典白 16、3D 白 18、
-/// 暗夜象牙 19 均已随固件一起删除，浅色板与日间布局开关恒为关闭。
+/// 圆屏主题与固件线值一致：只剩 0 = 墨黑。经典白 16、3D 夜 17、
+/// 3D 白 18、暗夜象牙 19 均已随固件一起删除（17 兼容归一为墨黑），
+/// 浅色板与日间布局开关恒为关闭。
 enum FaceTheme: Int, CaseIterable, Identifiable {
     case ink = 0
-    case tile3D = 17
 
     var id: Int { rawValue }
-    var is3D: Bool { self == .tile3D }
     var isLight: Bool { false }
     var usesStreetLayout: Bool { false }
-    var title: String { self == .tile3D ? "3D 夜" : "墨黑" }
+    var title: String { "墨黑" }
     var shortTitle: String { title }
-    var palette: FacePalette { self == .tile3D ? .tile3D : .ink }
-    var metrics: FaceMetrics {
-        if is3D {
-            var value = FaceMetrics.ink
-            value.routeWidth = 9
-            value.routeShadowWidth = 15
-            return value
-        }
-        return .ink
-    }
+    var palette: FacePalette { .ink }
+    var metrics: FaceMetrics { .ink }
 }
 
 /// Per-theme layout table (design units, 466 canvas).
@@ -545,12 +536,6 @@ struct FaceMetrics {
         zoneY: 400, vehicleY: 240,
         routeWidth: 8, routeShadowWidth: 18, routeShadowOffsetY: 0
     )
-}
-
-private func faceColor(_ value: UInt32, opacity: Double = 1) -> Color {
-    Color(red: Double((value >> 16) & 0xFF) / 255,
-          green: Double((value >> 8) & 0xFF) / 255,
-          blue: Double(value & 0xFF) / 255).opacity(opacity)
 }
 
 /// Colour table for both design sheets; hex values mirror gen.js exactly.
@@ -632,44 +617,6 @@ struct FacePalette {
         cardFill: Color.white.opacity(0.08),
         bezel: nil
     )
-
-    static let tile3D: FacePalette = {
-        var p = FacePalette.ink
-        p.bg0 = .black
-        p.bg1 = .black
-        p.block = faceColor(0x242E39)
-        p.blockEdge = faceColor(0x141C24)
-        p.road = faceColor(0x333F4C)
-        p.roadMajor = faceColor(0x3C4959)
-        p.route = faceColor(0x1F5BB0)
-        p.routeOpacity = 1
-        p.routeShadow = faceColor(0x0F2E58)
-        p.routeTail = faceColor(0x0F2E58)
-        p.arrow = faceColor(0xFFFFFF)
-        p.arrowEdge = faceColor(0x1F5BB0)
-        p.text = faceColor(0xF2F5F8)
-        p.dim = faceColor(0x9AA6B2)
-        p.red = faceColor(0xFF6B5B)
-        p.green = faceColor(0x35D07F)
-        p.limitRing = faceColor(0xA62B22)   // 限速牌保留墨黑的白盘红环
-        p.limitBg = faceColor(0xFFFFFF)
-        p.limitText = faceColor(0x1B2430)
-        p.laneOff = faceColor(0x9AA6B2, opacity: 0.25)
-        p.signalFace = faceColor(0x080A0C, opacity: 0.42)
-        p.chipFill = faceColor(0xFFFFFF, opacity: 0.08)
-        p.barTrack = faceColor(0xF2F5F8, opacity: 0.12)
-        p.speedFace = faceColor(0xFFFFFF, opacity: 0.10)
-        p.speedRing = faceColor(0xFFFFFF, opacity: 0.16)
-        p.arcTrack = faceColor(0xF2F5F8, opacity: 0.18)
-        p.arcSolid = faceColor(0x1F5BB0)
-        p.zoneFill = faceColor(0xFFFFFF, opacity: 0.08)
-        p.zoneEdge = faceColor(0xFFFFFF, opacity: 0.14)
-        p.zoneDivider = faceColor(0xFFFFFF, opacity: 0.20)
-        p.cardFill = faceColor(0x11161C)
-        p.ring = faceColor(0x2A3444)   // 3D 卡片 1px 描边
-        p.bezel = nil                  // 3D 地图铺满，无墨黑内圈
-        return p
-    }()
 }
 
 struct RoundFaceCanvas: View {
@@ -709,12 +656,10 @@ struct RoundFaceCanvas: View {
                     .stroke(bezel, lineWidth: 2)
                     .frame(width: 428, height: 428)
             }
-            // Outer 1 px rim ring, r 231.5（3D 主题地图铺满，不画外圈亮环）。
-            if !theme.is3D {
-                Circle()
-                    .stroke(P.ring, lineWidth: 1)
-                    .frame(width: 463, height: 463)
-            }
+            // Outer 1 px rim ring, r 231.5。
+            Circle()
+                .stroke(P.ring, lineWidth: 1)
+                .frame(width: 463, height: 463)
         }
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
         .clipShape(Circle())
@@ -723,9 +668,7 @@ struct RoundFaceCanvas: View {
     /// 墨黑纯黑；经典浅白由纸面底色 + 细点阵（反相成深点）铺满整屏。
     @ViewBuilder
     private var backgroundGradient: some View {
-        if theme.is3D {
-            P.bg0
-        } else if theme == .ink {
+        if theme == .ink {
             Color.black
         } else {
             Canvas { context, _ in
@@ -928,9 +871,7 @@ struct RoundFaceCanvas: View {
 
     @ViewBuilder
     private func mapUnderlay(_ ride: RoundFace.Ride) -> some View {
-        if theme.is3D {
-            Navigation3DMapView(ride: ride)
-        } else if theme.usesStreetLayout {
+        if theme.usesStreetLayout {
             ZStack {
                 P.bg0
                 if ride.demoState >= 0 || ride.mapRoads.isEmpty {
@@ -1055,7 +996,6 @@ struct RoundFaceCanvas: View {
         if theme.usesStreetLayout {
             streetRideBaseWidgets(ride)
         } else {
-            /* 3D 夜/日与墨黑共用同一套 HUD（用户要求样式一致、颜色随主题）。 */
             routeLayer(ride)
             if !ride.lanes.isEmpty {
                 laneStrip(ride)
@@ -1075,57 +1015,6 @@ struct RoundFaceCanvas: View {
             if ride.zoneActive {
                 zoneCard(ride)
             }
-        }
-    }
-
-    /// 3D 导航 HUD：按 ui 设计稿的两块卡——顶部 282×100 信息卡（蓝色转向箭头、
-    /// 大号剩余距离、下沿路名）与底部 175×33 车速胶囊，其余仪表整组收起。
-    private func navigation3DCardHUD(_ ride: RoundFace.Ride) -> some View {
-        let panelOpacity = 0.82
-        return ZStack {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .fill(P.cardFill.opacity(panelOpacity))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 26, style: .continuous)
-                        .stroke(P.ring, lineWidth: 1)
-                )
-                .frame(width: 282, height: 100)
-                .position(x: 233, y: 100)
-            HStack(spacing: 12) {
-                Image(systemName: ride.maneuverSymbol ?? "arrow.up")
-                    .font(.system(size: 42, weight: .bold))
-                    .foregroundStyle(P.route)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(ride.distanceValue)
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(P.text)
-                    Text(ride.distanceUnit)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(P.dim)
-                }
-            }
-            .position(x: 233, y: 96)
-            Text(ride.roadName)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Color.white)
-                .lineLimit(1)
-                .frame(width: 282, alignment: .center)
-                .position(x: 233, y: 128)
-            positionDart
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("\(ride.speedKPH)")
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(P.text)
-                Text("km/h")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(P.dim)
-            }
-            .frame(width: 210, height: 40)
-            .background(Capsule().fill(P.cardFill.opacity(panelOpacity)))
-            .overlay(Capsule().stroke(P.ring, lineWidth: 1))
-            .position(x: 233, y: 413)
         }
     }
 
@@ -1336,12 +1225,7 @@ struct RoundFaceCanvas: View {
 
     @ViewBuilder
     private func routeLayer(_ ride: RoundFace.Ride) -> some View {
-        if theme.is3D {
-            // 3D 路线由透视地图层绘制；HUD 改走墨黑布局后这里补上位置箭头
-            // （纯白箭头 + 主题描边，与固件 pos_arrow/pos_arrow_edge 一致）。
-            positionCursor
-        } else {
-            let path = routePath(ride)
+        let path = routePath(ride)
         if !path.isEmpty {
             if theme.usesStreetLayout, let shadow = P.routeShadow {
                 path.offsetBy(dx: 0, dy: M.routeShadowOffsetY)
@@ -1365,7 +1249,6 @@ struct RoundFaceCanvas: View {
             positionDart
         } else {
             positionCursor
-        }
         }
     }
 
@@ -1893,193 +1776,6 @@ struct RoundFaceCanvas: View {
         }
         .frame(width: 240, height: 64)
         .position(x: 233, y: M.zoneY)
-    }
-}
-
-// MARK: - 3D navigation map (themes 17 / 18)
-
-/// Uses the exact OSM outlines already projected onto the 466 canvas. The
-/// orthographic points become ground-plane coordinates for the shared 45° camera.
-private struct Navigation3DMapView: View {
-    let ride: RoundFace.Ride
-    /// 3D 白已删除，白天地图配色分支保留但恒不触发。
-    private let day = false
-
-    private static let cosPitch: CGFloat = 0.7071068   // cos 45°
-    private static let sinPitch: CGFloat = 0.7071068   // sin 45°
-    private static let cameraHeight: CGFloat = 240     // 地平线 ≈ -31，顶部铺满地面
-    private static let cameraBack: CGFloat = 40
-    private static let focal = cameraBack * cosPitch + cameraHeight * sinPitch
-    private static let riderSy = cameraHeight * cosPitch - cameraBack * sinPitch
-    private static let horizon = 308 - focal * sinPitch / cosPitch - riderSy
-
-    private struct Building {
-        let points: [CGPoint]
-        let nearestY: CGFloat
-        let scale: CGFloat
-        let landmark: Bool
-    }
-
-    var body: some View {
-        Canvas { context, _ in
-            drawBackdrop(&context)
-            for building in projectedBuildings() {
-                draw(building, in: &context)
-            }
-            drawRoads(&context)
-            drawRoute(&context)
-        }
-        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
-        .clipShape(Circle())
-    }
-
-    private func project(_ point: CGPoint) -> CGPoint {
-        let right = point.x - 233
-        let forward = 308 - point.y
-        let z = forward + Self.cameraBack
-        let depth = max(z * Self.cosPitch + Self.cameraHeight * Self.sinPitch, 6)
-        let relativeY = Self.focal *
-            (Self.cameraHeight * Self.cosPitch - z * Self.sinPitch) / depth
-        let x = 233 + Self.focal * right / depth
-        let y = 308 + relativeY - Self.riderSy
-        return CGPoint(x: min(2_000, max(-2_000, x)),
-                       y: min(1_400, max(Self.horizon + 1, y)))
-    }
-
-    private func scale(at screenY: CGFloat) -> CGFloat {
-        let u = (screenY - 308 + Self.riderSy) / Self.focal
-        let denominator = u * Self.cosPitch + Self.sinPitch
-        if denominator <= 0.02 { return 0 }
-        let z = Self.cameraHeight *
-            (Self.cosPitch - u * Self.sinPitch) / denominator
-        let depth = max(z * Self.cosPitch + Self.cameraHeight * Self.sinPitch, 6)
-        return Self.focal / depth
-    }
-
-    private func mix(_ base: UInt32, _ toward: UInt32, _ amount: CGFloat) -> Color {
-        let t = min(1, max(0, amount))
-        func channel(_ shift: UInt32) -> Double {
-            let a = Double((base >> shift) & 0xFF)
-            let b = Double((toward >> shift) & 0xFF)
-            return (a + (b - a) * Double(t)) / 255
-        }
-        return Color(red: channel(16), green: channel(8), blue: channel(0))
-    }
-
-    private func drawBackdrop(_ context: inout GraphicsContext) {
-        let horizon = Self.horizon
-        let sky: UInt32 = day ? 0xD8E7F6 : 0x000000
-        let ground: UInt32 = day ? 0xFFFFFF : 0x000000
-        if horizon > 0 {
-            context.fill(Path(CGRect(x: 0, y: 0, width: 466,
-                                     height: min(466, horizon))),
-                         with: .color(faceColor(sky)))
-        }
-        let groundY = min(466, max(0, horizon))
-        context.fill(Path(CGRect(x: 0, y: groundY, width: 466,
-                                 height: 466 - groundY)),
-                     with: .color(faceColor(ground)))
-        // h=240 时地平线在屏幕外，直接返回可保证顶部完全由地面铺满。
-        guard horizon >= 0, horizon < 466 else { return }
-        if day {
-            for row in 0 ..< 26 {
-                let y = horizon - 26 + CGFloat(row)
-                let color = mix(0xD8E7F6, 0xEEF5FC, CGFloat(row + 1) / 27)
-                context.fill(Path(CGRect(x: 0, y: y, width: 466, height: 1)),
-                             with: .color(color))
-            }
-            context.fill(Path(CGRect(x: 0, y: horizon, width: 466, height: 1)),
-                         with: .color(faceColor(0xC9D4E2)))
-        } else {
-            context.fill(Path(CGRect(x: 0, y: horizon, width: 466, height: 1)),
-                         with: .color(mix(0x000000, 0x333F4C, 0.30)))
-        }
-    }
-
-    private func projectedBuildings() -> [Building] {
-        ride.mapBuildings.compactMap { building in
-            let points = building.points.map(project)
-            guard points.count >= 3 else { return nil }
-            let averageY = points.reduce(CGFloat(0)) { $0 + $1.y } / CGFloat(points.count)
-            return Building(points: points,
-                            nearestY: points.map(\.y).max() ?? averageY,
-                            scale: scale(at: averageY),
-                            landmark: building.buildingClass != "parking")
-        }
-        .sorted { $0.nearestY < $1.nearestY }
-    }
-
-    private func polygon(_ points: [CGPoint]) -> Path {
-        var path = Path()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        for point in points.dropFirst() { path.addLine(to: point) }
-        path.closeSubpath()
-        return path
-    }
-
-    private func draw(_ building: Building, in context: inout GraphicsContext) {
-        let rise = (building.landmark ? CGFloat(44) : 28) * Self.cosPitch * building.scale
-        let haze = day ? min(0.30, max(0, (1 - building.scale) * 0.35)) : 0
-        let roof = mix(day ? 0xE8E8E8 : 0x242E39, 0xFFFFFF, haze)
-        let wall = mix(day ? 0xC8C8C8 : 0x141C24, 0xFFFFFF, haze)
-        if day {
-            let shadow = building.points.map { CGPoint(x: $0.x + 6, y: $0.y + 4) }
-            context.fill(polygon(shadow), with: .color(faceColor(0x141C24, opacity: 0.08)))
-        }
-        if rise > 0.5 {
-            for index in building.points.indices {
-                let next = (index + 1) % building.points.count
-                let b0 = building.points[index]
-                let b1 = building.points[next]
-                let side = [b0, b1,
-                            CGPoint(x: b1.x, y: b1.y - rise),
-                            CGPoint(x: b0.x, y: b0.y - rise)]
-                context.fill(polygon(side), with: .color(wall))
-            }
-        }
-        let roofPoints = building.points.map { CGPoint(x: $0.x, y: $0.y - rise) }
-        context.fill(polygon(roofPoints), with: .color(roof))
-    }
-
-    private func majorRoad(_ kind: String) -> Bool {
-        switch kind {
-        case "motorway", "motorway_link", "trunk", "trunk_link",
-             "primary", "primary_link", "secondary", "secondary_link":
-            return true
-        default:
-            return false
-        }
-    }
-
-    private func drawRoads(_ context: inout GraphicsContext) {
-        for road in ride.mapRoads where road.points.count >= 2 {
-            let major = majorRoad(road.kind)
-            let baseWidth: CGFloat = day ? (major ? 12 : 6) : (major ? 11 : 5.5)
-            let color = faceColor(day ? 0xF7F2E6
-                                      : (major ? 0x3C4959 : 0x333F4C))
-            for index in 1 ..< road.points.count {
-                let a = project(road.points[index - 1])
-                let b = project(road.points[index])
-                let depthScale = min(1.15, max(0.30, scale(at: (a.y + b.y) / 2)))
-                var segment = Path()
-                segment.move(to: a)
-                segment.addLine(to: b)
-                context.stroke(segment, with: .color(color),
-                               style: StrokeStyle(lineWidth: baseWidth * depthScale,
-                                                  lineCap: .round, lineJoin: .round))
-            }
-        }
-    }
-
-    private func drawRoute(_ context: inout GraphicsContext) {
-        guard ride.route.count >= 2 else { return }
-        var path = Path()
-        path.addLines(ride.route.map(project))
-        context.stroke(path, with: .color(faceColor(day ? 0x0B4C97 : 0x0F2E58)),
-                       style: StrokeStyle(lineWidth: 15, lineCap: .round, lineJoin: .round))
-        context.stroke(path, with: .color(faceColor(day ? 0x1A73E8 : 0x1F5BB0)),
-                       style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round))
     }
 }
 

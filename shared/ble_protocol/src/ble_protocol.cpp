@@ -703,8 +703,13 @@ Error validate(const MapScene& value) {
 Error validate(const DisplaySettings& value) {
   if (value.brightness_percent < 1 || value.brightness_percent > 100)
     return Error::OutOfRange;
-  // 0 = 经典夜、17 = 3D 夜；其他主题均已删除，收到即视为非法。
-  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U)
+  // nav_style 线值白名单：0 = 经典夜（墨黑），17 = 3D 夜——3D 夜主题已从固件整体
+  // 删除，收到 17 一律按墨黑处理，保留线值只为兼容旧 App；20 = MotoNav、
+  // 24 = monav（Phase B 新增，固件原样渲染）。其余主题均已删除，收到即视为
+  // 非法。白名单必须和 app_main 的 NVS 恢复、moto_nav_ui 的
+  // set_device_settings_ex / effective_navigation_style 四处一致。
+  if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U &&
+      value.nav_style != 20U && value.nav_style != 24U)
     return Error::InvalidEnum;
   // 0 品牌 / 1 Citroen 字标 / 2 雪铁龙车标 / 3 自定义 / 4 C5X 车模 / 5 镂空车模。
   if (value.has_boot_logo && value.boot_logo > 5U) return Error::InvalidEnum;
@@ -831,8 +836,11 @@ Error validate(const DeviceCommand& value) {
         if (value.value != 0 && value.value != 1) return Error::OutOfRange;
         break;
       case 1:  // 主题。
+        // 固件本地改主题后会用 SettingChanged 把线值上报手机（encode 也走
+        // 这份 validate），所以这里必须与 DisplaySettings 的 nav_style 白名单
+        // 一样放行 20 = MotoNav、24 = monav；16/17/18 为历史线值继续兼容。
         if (value.value != 0 && value.value != 16 && value.value != 17 &&
-            value.value != 18)
+            value.value != 18 && value.value != 20 && value.value != 24)
           return Error::OutOfRange;
         break;
       default:
