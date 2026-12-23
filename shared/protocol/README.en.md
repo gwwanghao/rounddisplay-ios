@@ -23,7 +23,9 @@ the navigation core through the existing RouteBundle/Bluetooth protocol, and the
 not need to hold three long routes at the same time.
 
 `map-scene.v1.schema.json` is the local rolling-window contract between the offline map generator
-and the app: at most 24 roads / 192 road points and 16 buildings / 128 building points. It is not
+and the app: at most 24 roads / 192 road points, 16 buildings / 128 building points, and an
+optional 12 water/green feature polygons / 96 points (the T3 extension, see `ble-navigation-v1.md`
+§6.8). It is not
 a server API, and it does not mean the whole-Jinan data has already been generated; the
 corresponding BLE binary message is `MapScene (0x14)`.
 

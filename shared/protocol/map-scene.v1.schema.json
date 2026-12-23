@@ -61,6 +61,25 @@
         }
       }
     },
+    "features": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["class", "points_e6"],
+        "properties": {
+          "osm_way_id": { "type": "integer", "minimum": 1 },
+          "class": { "enum": ["water", "green"] },
+          "points_e6": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 96,
+            "items": { "$ref": "#/$defs/point" }
+          }
+        }
+      }
+    },
     "source": {
       "type": "object",
       "additionalProperties": false,

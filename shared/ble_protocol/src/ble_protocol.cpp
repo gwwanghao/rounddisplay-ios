@@ -514,6 +514,27 @@ Error validate(const AheadGuidance& value) {
              value.signal_distance_m != 0U) {
     return Error::OutOfRange;
   }
+
+  // T3 扩展尾部 laneBg/laneFr：要么整段缺失（旧包），要么两组都与 lanes
+  // 等长且取值合法。lane_fr 允许 kLaneGroupNotRecommended（本车道不推荐）。
+  if (!value.lane_bg.empty()) {
+    if (value.lanes.empty() || value.lane_bg.size() != value.lanes.size() ||
+        value.lane_fr.size() != value.lanes.size()) {
+      return Error::OutOfRange;
+    }
+    for (std::size_t i = 0; i < value.lane_bg.size(); ++i) {
+      if (!valid_lane_turn(static_cast<LaneTurn>(value.lane_bg[i]))) {
+        return Error::InvalidEnum;
+      }
+      const std::uint8_t fr = value.lane_fr[i];
+      if (fr != kLaneGroupNotRecommended &&
+          !valid_lane_turn(static_cast<LaneTurn>(fr))) {
+        return Error::InvalidEnum;
+      }
+    }
+  } else if (!value.lane_fr.empty()) {
+    return Error::OutOfRange;
+  }
   return Error::None;
 }
 
@@ -692,6 +713,30 @@ Error validate(const MapScene& value) {
       return Error::TooManyItems;
     }
     for (const GeoPointE6& point : building.points) {
+      if (!validate_point(point)) {
+        return Error::OutOfRange;
+      }
+    }
+  }
+  // T3 扩展：水面/绿地 feature 段。空列表（旧包）天然通过；非空时按与
+  // 建筑相同的多边形规则 + 独立的条数/点数预算校验。
+  if (value.features.size() > kMaxMapSceneFeatures) {
+    return Error::TooManyItems;
+  }
+  std::size_t feature_points = 0;
+  for (const MapFeature& feature : value.features) {
+    if (!enum_at_most(feature.feature_class, MapFeatureClass::Green)) {
+      return Error::InvalidEnum;
+    }
+    if (feature.points.size() < 3 || feature.points.size() > 255 ||
+        feature.points.front() == feature.points.back()) {
+      return Error::OutOfRange;
+    }
+    feature_points += feature.points.size();
+    if (feature_points > kMaxMapSceneFeaturePoints) {
+      return Error::TooManyItems;
+    }
+    for (const GeoPointE6& point : feature.points) {
       if (!validate_point(point)) {
         return Error::OutOfRange;
       }
@@ -906,6 +951,119 @@ Error validate(const FaceSettings& value) {
   return (value.mask & ~0x1FFU) != 0U ? Error::OutOfRange : Error::None;
 }
 
+// ---- T3 扩展（Phase C）消息校验 ----
+
+Error validate(const CapabilityExt& value) {
+  // extensions 不做掩码校验：未知位必须被对端按 0 忽略（与 ConnectionStatus
+  // .capabilities 同惯例），这样后续新增能力位无需两端同时升级才能协商。
+  return valid_role(value.role) ? Error::None : Error::InvalidEnum;
+}
+
+Error validate(const RouteCameras& value) {
+  if (value.coordinate_system != CoordinateSystem::Gcj02) {
+    return valid_coordinate_system(value.coordinate_system)
+               ? Error::OutOfRange
+               : Error::InvalidEnum;
+  }
+  if (value.route_token == 0 || value.route_generation == 0) {
+    return Error::OutOfRange;
+  }
+  if (value.cameras.size() > kMaxRouteCameras) return Error::TooManyItems;
+  for (const RouteCamera& camera : value.cameras) {
+    if (!enum_at_most(camera.kind, CameraKind::Other)) {
+      return Error::InvalidEnum;
+    }
+    if (camera.route_offset_m > kMaximumU24 ||
+        !valid_geo_point(camera.position)) {
+      return Error::OutOfRange;
+    }
+  }
+  return Error::None;
+}
+
+Error validate(const RouteLights& value) {
+  if (value.coordinate_system != CoordinateSystem::Gcj02) {
+    return valid_coordinate_system(value.coordinate_system)
+               ? Error::OutOfRange
+               : Error::InvalidEnum;
+  }
+  if (value.route_token == 0 || value.route_generation == 0) {
+    return Error::OutOfRange;
+  }
+  if (value.lights.size() > kMaxRouteLights) return Error::TooManyItems;
+  for (const RouteLight& light : value.lights) {
+    if (light.route_offset_m > kMaximumU24 ||
+        !valid_geo_point(light.position)) {
+      return Error::OutOfRange;
+    }
+  }
+  return Error::None;
+}
+
+Error validate(const GhostRoute& value) {
+  if (value.coordinate_system != CoordinateSystem::Gcj02) {
+    return valid_coordinate_system(value.coordinate_system)
+               ? Error::OutOfRange
+               : Error::InvalidEnum;
+  }
+  if ((value.flags & ~kKnownGhostRouteFlags) != 0U) return Error::OutOfRange;
+  if ((value.flags & kGhostRouteClear) != 0U) {
+    // 清空包（原版 `#o`）：点计数必须全为 0，ghost_token 允许为 0。
+    if (value.ghost_token != 0 || value.chunk_index != 0 ||
+        value.chunk_count != 1 || value.first_point_index != 0 ||
+        value.total_point_count != 0 || !value.points.empty()) {
+      return Error::OutOfRange;
+    }
+    return Error::None;
+  }
+  // 非清空包的分块规则与 RouteGeometry 完全一致。
+  if (value.ghost_token == 0 || value.chunk_count == 0 ||
+      value.chunk_index >= value.chunk_count ||
+      value.total_point_count < 2 ||
+      value.total_point_count > kMaxGhostPointsTotal ||
+      value.chunk_count > value.total_point_count ||
+      value.first_point_index > value.total_point_count ||
+      value.points.empty() || value.points.size() > kMaxGhostPointsPerChunk ||
+      value.first_point_index + value.points.size() >
+          value.total_point_count) {
+    return Error::OutOfRange;
+  }
+  if ((value.chunk_index == 0 && value.first_point_index != 0) ||
+      (value.chunk_index != 0 && value.first_point_index == 0) ||
+      (value.chunk_index + 1 != value.chunk_count &&
+       value.first_point_index + value.points.size() >=
+           value.total_point_count) ||
+      (value.chunk_index + 1 == value.chunk_count &&
+       value.first_point_index + value.points.size() !=
+           value.total_point_count)) {
+    return Error::OutOfRange;
+  }
+  for (const GeoPointE6& point : value.points) {
+    if (!valid_geo_point(point)) return Error::OutOfRange;
+  }
+  if (!valid_geo_point(value.view_origin)) return Error::OutOfRange;
+  return Error::None;
+}
+
+Error validate(const NavExtras& value) {
+  if ((value.flags & ~kKnownNavExtrasFlags) != 0U) return Error::OutOfRange;
+  if ((value.route_token == 0) != (value.route_generation == 0)) {
+    return Error::OutOfRange;
+  }
+  if (value.faster_min > kMaxFasterMin) return Error::OutOfRange;
+  // 到达时刻要么为 0（未知），要么是 2020 年以后的合法 epoch。
+  if (value.arrival_unix_s != 0 &&
+      value.arrival_unix_s < kMinArrivalUnixS) {
+    return Error::OutOfRange;
+  }
+  // 无路线时不允许携带路线相关字段（到达时刻 / 更快路线提示）。
+  if (value.route_token == 0 &&
+      (value.arrival_unix_s != 0 || value.faster_min != 0)) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 template <typename T>
 BytesResult encode_payload(const T& value) {
   const Error validation = validate(value);
@@ -993,6 +1151,72 @@ BytesResult encode_payload(const T& value) {
     writer.u32(value.offset);
     writer.u32(value.total_bytes);
     for (const auto byte : value.data) writer.u8(byte);
+  } else if constexpr (std::is_same_v<T, CapabilityExt>) {
+    writer.u8(static_cast<std::uint8_t>(value.role));
+    writer.u32(value.extensions);
+  } else if constexpr (std::is_same_v<T, RouteCameras>) {
+    writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
+    writer.u32(value.route_token);
+    writer.u32(value.route_generation);
+    writer.u8(static_cast<std::uint8_t>(value.cameras.size()));
+    for (const RouteCamera& camera : value.cameras) {
+      writer.u8(static_cast<std::uint8_t>(camera.kind));
+      writer.u8(camera.limit_kph);
+      writer.u24(camera.route_offset_m);
+      writer.s32(camera.position.latitude_e6);
+      writer.s32(camera.position.longitude_e6);
+    }
+  } else if constexpr (std::is_same_v<T, RouteLights>) {
+    writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
+    writer.u32(value.route_token);
+    writer.u32(value.route_generation);
+    writer.u16(value.lights_ahead);
+    writer.u8(static_cast<std::uint8_t>(value.lights.size()));
+    for (const RouteLight& light : value.lights) {
+      writer.u24(light.route_offset_m);
+      writer.s32(light.position.latitude_e6);
+      writer.s32(light.position.longitude_e6);
+    }
+  } else if constexpr (std::is_same_v<T, GhostRoute>) {
+    writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
+    writer.u32(value.ghost_token);
+    writer.u8(value.flags);
+    writer.u16(value.chunk_index);
+    writer.u16(value.chunk_count);
+    writer.u16(value.first_point_index);
+    writer.u16(value.total_point_count);
+    writer.s32(value.view_origin.latitude_e6);
+    writer.s32(value.view_origin.longitude_e6);
+    writer.u8(static_cast<std::uint8_t>(value.points.size()));
+    if ((value.flags & kGhostRouteClear) == 0U) {
+      // 与 RouteGeometry 相同：首点绝对 GCJ-02，后续点 svarint 相对前一点。
+      writer.s32(value.points.front().latitude_e6);
+      writer.s32(value.points.front().longitude_e6);
+      GeoPointE6 previous = value.points.front();
+      for (std::size_t i = 1; i < value.points.size(); ++i) {
+        const std::int64_t latitude_delta =
+            static_cast<std::int64_t>(value.points[i].latitude_e6) -
+            previous.latitude_e6;
+        const std::int64_t longitude_delta =
+            static_cast<std::int64_t>(value.points[i].longitude_e6) -
+            previous.longitude_e6;
+        if (latitude_delta < std::numeric_limits<std::int32_t>::min() ||
+            latitude_delta > std::numeric_limits<std::int32_t>::max() ||
+            longitude_delta < std::numeric_limits<std::int32_t>::min() ||
+            longitude_delta > std::numeric_limits<std::int32_t>::max()) {
+          return {{}, Error::OutOfRange, i};
+        }
+        writer.signed_varint(static_cast<std::int32_t>(latitude_delta));
+        writer.signed_varint(static_cast<std::int32_t>(longitude_delta));
+        previous = value.points[i];
+      }
+    }
+  } else if constexpr (std::is_same_v<T, NavExtras>) {
+    writer.u32(value.route_token);
+    writer.u32(value.route_generation);
+    writer.u16(value.flags);
+    writer.u32(value.arrival_unix_s);
+    writer.u8(value.faster_min);
   } else if constexpr (std::is_same_v<T, ThemeBackgroundChunk>) {
     writer.u32(value.token);
     writer.u8(value.theme);
@@ -1022,6 +1246,12 @@ BytesResult encode_payload(const T& value) {
     writer.u8(static_cast<std::uint8_t>(value.signal));
     writer.u8(value.signal_countdown_s);
     writer.u16(value.signal_distance_m);
+    // T3 扩展尾部（仅协商 CapabilityExtAheadLaneGroups 后发送）：
+    // laneBg[lane_count] + laneFr[lane_count]。不带扩展时与旧包逐字节一致。
+    if (!value.lane_bg.empty()) {
+      for (const std::uint8_t code : value.lane_bg) writer.u8(code);
+      for (const std::uint8_t code : value.lane_fr) writer.u8(code);
+    }
   } else if constexpr (std::is_same_v<T, RouteGeometry>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.route_token);
@@ -1129,6 +1359,16 @@ BytesResult encode_payload(const T& value) {
     for (const MapBuildingFootprint& building : value.buildings) {
       writer.u8(static_cast<std::uint8_t>(building.building_class));
       write_points(building.points);
+    }
+    // T3 扩展尾部：水面/绿地 feature 段。为空时整段省略，字节与旧包完全
+    // 一致；非空时旧固件按既有惯例以 TrailingPayload 拒收整条 MapScene，
+    // 因此发送端必须先协商 CapabilityExtMapSceneFeatures。
+    if (!value.features.empty()) {
+      writer.u8(static_cast<std::uint8_t>(value.features.size()));
+      for (const MapFeature& feature : value.features) {
+        writer.u8(static_cast<std::uint8_t>(feature.feature_class));
+        write_points(feature.points);
+      }
     }
   } else if constexpr (std::is_same_v<T, DisplaySettings>) {
     writer.u8(value.brightness_percent);
@@ -1452,6 +1692,19 @@ MessageResult decode_ahead_guidance(ByteView payload) {
     value.signal = static_cast<SignalState>(reader.u8());
     value.signal_countdown_s = reader.u8();
     value.signal_distance_m = reader.u16();
+    // T3 扩展尾部（可选）：laneBg + laneFr 各 lane_count 字节。旧包到这里
+    // 就结束（remaining==0），两组保持为空，固件沿用 lanes+recommended_mask。
+    if (reader.ok() && lane_count > 0 &&
+        reader.remaining() >= 2U * lane_count) {
+      value.lane_bg.reserve(lane_count);
+      value.lane_fr.reserve(lane_count);
+      for (std::size_t i = 0; i < lane_count && reader.ok(); ++i) {
+        value.lane_bg.push_back(reader.u8());
+      }
+      for (std::size_t i = 0; i < lane_count && reader.ok(); ++i) {
+        value.lane_fr.push_back(reader.u8());
+      }
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1643,6 +1896,34 @@ MessageResult decode_map_scene(ByteView payload) {
         }
         read_points(point_count, building.points);
         value.buildings.push_back(std::move(building));
+      }
+      // T3 扩展尾部（可选）：feature 段。旧包到这里就结束（remaining==0），
+      // features 保持为空；新包带 feature 时旧固件按既有惯例以 TrailingPayload
+      // 拒收整条消息（发送端须先协商 CapabilityExtMapSceneFeatures）。
+      if (reader.ok() && reader.remaining() > 0) {
+        const std::size_t feature_count = reader.u8();
+        if (reader.ok() && feature_count > kMaxMapSceneFeatures) {
+          reader.fail(Error::TooManyItems);
+        }
+        if (reader.ok()) {
+          value.features.reserve(feature_count);
+          std::size_t feature_point_count = 0;
+          for (std::size_t i = 0; i < feature_count && reader.ok(); ++i) {
+            MapFeature feature;
+            feature.feature_class = static_cast<MapFeatureClass>(reader.u8());
+            const std::size_t point_count = reader.u8();
+            feature_point_count += point_count;
+            if (point_count < 3 ||
+                feature_point_count > kMaxMapSceneFeaturePoints) {
+              reader.fail(feature_point_count > kMaxMapSceneFeaturePoints
+                              ? Error::TooManyItems
+                              : Error::OutOfRange);
+              break;
+            }
+            read_points(point_count, feature.points);
+            value.features.push_back(std::move(feature));
+          }
+        }
       }
       reader.require_end();
     }
@@ -1876,6 +2157,151 @@ MessageResult decode_device_command(ByteView payload) {
       value.setting_id = reader.u8();
       value.value = reader.s32();
     }
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_capability_ext(ByteView payload) {
+  Reader reader(payload);
+  CapabilityExt value;
+  if (begin_payload(reader)) {
+    value.role = static_cast<EndpointRole>(reader.u8());
+    value.extensions = reader.u32();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_route_cameras(ByteView payload) {
+  Reader reader(payload);
+  RouteCameras value;
+  if (begin_payload(reader)) {
+    value.coordinate_system = static_cast<CoordinateSystem>(reader.u8());
+    value.route_token = reader.u32();
+    value.route_generation = reader.u32();
+    const std::size_t camera_count = reader.u8();
+    if (reader.ok() && camera_count > kMaxRouteCameras) {
+      reader.fail(Error::TooManyItems);
+    }
+    if (reader.ok()) {
+      value.cameras.reserve(camera_count);
+      for (std::size_t i = 0; i < camera_count && reader.ok(); ++i) {
+        RouteCamera camera;
+        camera.kind = static_cast<CameraKind>(reader.u8());
+        camera.limit_kph = reader.u8();
+        camera.route_offset_m = reader.u24();
+        camera.position = {reader.s32(), reader.s32()};
+        if (!reader.ok()) {
+          break;
+        }
+        value.cameras.push_back(camera);
+      }
+      reader.require_end();
+    }
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_route_lights(ByteView payload) {
+  Reader reader(payload);
+  RouteLights value;
+  if (begin_payload(reader)) {
+    value.coordinate_system = static_cast<CoordinateSystem>(reader.u8());
+    value.route_token = reader.u32();
+    value.route_generation = reader.u32();
+    value.lights_ahead = reader.u16();
+    const std::size_t light_count = reader.u8();
+    if (reader.ok() && light_count > kMaxRouteLights) {
+      reader.fail(Error::TooManyItems);
+    }
+    if (reader.ok()) {
+      value.lights.reserve(light_count);
+      for (std::size_t i = 0; i < light_count && reader.ok(); ++i) {
+        RouteLight light;
+        light.route_offset_m = reader.u24();
+        light.position = {reader.s32(), reader.s32()};
+        if (!reader.ok()) {
+          break;
+        }
+        value.lights.push_back(light);
+      }
+      reader.require_end();
+    }
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_ghost_route(ByteView payload) {
+  Reader reader(payload);
+  GhostRoute value;
+  if (begin_payload(reader)) {
+    value.coordinate_system = static_cast<CoordinateSystem>(reader.u8());
+    value.ghost_token = reader.u32();
+    value.flags = reader.u8();
+    value.chunk_index = reader.u16();
+    value.chunk_count = reader.u16();
+    value.first_point_index = reader.u16();
+    value.total_point_count = reader.u16();
+    value.view_origin = {reader.s32(), reader.s32()};
+    const std::size_t point_count = reader.u8();
+    if (reader.ok() && point_count > kMaxGhostPointsPerChunk) {
+      reader.fail(Error::TooManyItems);
+    }
+    if (reader.ok()) {
+      if ((value.flags & kGhostRouteClear) != 0U) {
+        // 清空包不携带任何点字节。
+        if (point_count != 0) {
+          reader.fail(Error::OutOfRange);
+        }
+      } else if (point_count == 0) {
+        reader.fail(Error::OutOfRange);
+      } else {
+        value.points.reserve(point_count);
+        GeoPointE6 point{reader.s32(), reader.s32()};
+        if (reader.ok()) {
+          value.points.push_back(point);
+        }
+        for (std::size_t i = 1; i < point_count && reader.ok(); ++i) {
+          const std::int32_t latitude_delta = reader.signed_varint();
+          const std::int32_t longitude_delta = reader.signed_varint();
+          const std::int64_t latitude =
+              static_cast<std::int64_t>(point.latitude_e6) + latitude_delta;
+          const std::int64_t longitude =
+              static_cast<std::int64_t>(point.longitude_e6) + longitude_delta;
+          if (latitude < std::numeric_limits<std::int32_t>::min() ||
+              latitude > std::numeric_limits<std::int32_t>::max() ||
+              longitude < std::numeric_limits<std::int32_t>::min() ||
+              longitude > std::numeric_limits<std::int32_t>::max()) {
+            reader.fail(Error::OutOfRange);
+            break;
+          }
+          point = {static_cast<std::int32_t>(latitude),
+                   static_cast<std::int32_t>(longitude)};
+          if (!valid_geo_point(point)) {
+            reader.fail(Error::OutOfRange);
+            break;
+          }
+          value.points.push_back(point);
+        }
+      }
+    }
+    if (reader.ok()) {
+      reader.require_end();
+    }
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_nav_extras(ByteView payload) {
+  Reader reader(payload);
+  NavExtras value;
+  if (begin_payload(reader)) {
+    value.route_token = reader.u32();
+    value.route_generation = reader.u32();
+    value.flags = reader.u16();
+    value.arrival_unix_s = reader.u32();
+    value.faster_min = reader.u8();
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2378,10 +2804,12 @@ bool ZoneState::operator==(const ZoneState& rhs) const noexcept {
 
 bool AheadGuidance::operator==(const AheadGuidance& rhs) const noexcept {
   return std::tie(flags, route_token, route_generation, recommended_mask,
-                  lanes, signal, signal_countdown_s, signal_distance_m) ==
+                  lanes, signal, signal_countdown_s, signal_distance_m,
+                  lane_bg, lane_fr) ==
          std::tie(rhs.flags, rhs.route_token, rhs.route_generation,
                   rhs.recommended_mask, rhs.lanes, rhs.signal,
-                  rhs.signal_countdown_s, rhs.signal_distance_m);
+                  rhs.signal_countdown_s, rhs.signal_distance_m,
+                  rhs.lane_bg, rhs.lane_fr);
 }
 
 bool GeoPointE6::operator==(const GeoPointE6& rhs) const noexcept {
@@ -2447,9 +2875,10 @@ bool MapBuildingFootprint::operator==(
 
 bool MapScene::operator==(const MapScene& rhs) const noexcept {
   return std::tie(coordinate_system, scene_revision, view_origin, radius_m,
-                  roads, buildings) ==
+                  roads, buildings, features) ==
          std::tie(rhs.coordinate_system, rhs.scene_revision,
-                  rhs.view_origin, rhs.radius_m, rhs.roads, rhs.buildings);
+                  rhs.view_origin, rhs.radius_m, rhs.roads, rhs.buildings,
+                  rhs.features);
 }
 
 bool DeviceCommand::operator==(const DeviceCommand& rhs) const noexcept {
@@ -2524,6 +2953,16 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::LyricStyle;
         } else if constexpr (std::is_same_v<T, CustomAssetChunk>) {
           return MessageType::CustomAsset;
+        } else if constexpr (std::is_same_v<T, CapabilityExt>) {
+          return MessageType::CapabilityExt;
+        } else if constexpr (std::is_same_v<T, RouteCameras>) {
+          return MessageType::RouteCameras;
+        } else if constexpr (std::is_same_v<T, RouteLights>) {
+          return MessageType::RouteLights;
+        } else if constexpr (std::is_same_v<T, GhostRoute>) {
+          return MessageType::GhostRoute;
+        } else if constexpr (std::is_same_v<T, NavExtras>) {
+          return MessageType::NavExtras;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -2583,6 +3022,16 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_lyric_style(payload);
     case MessageType::CustomAsset:
       return decode_custom_asset(payload);
+    case MessageType::CapabilityExt:
+      return decode_capability_ext(payload);
+    case MessageType::RouteCameras:
+      return decode_route_cameras(payload);
+    case MessageType::RouteLights:
+      return decode_route_lights(payload);
+    case MessageType::GhostRoute:
+      return decode_ghost_route(payload);
+    case MessageType::NavExtras:
+      return decode_nav_extras(payload);
   }
   return {{}, Error::UnknownMessageType, 0};
 }

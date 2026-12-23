@@ -104,6 +104,12 @@ back-pressure.
 6. When either end receives a different `session_id` it must clear the old route window, the
    command deduplication table, unfinished fragments and the sequence base, and then handshake
    again.
+7. After the handshake completes, the phone may send `CapabilityExt(role=Phone)` to advertise its
+   extended capability bits; the display replies with `CapabilityExt(role=Device)` only after it
+   has received that message. Neither side ever broadcasts the message to an unknown peer: an old
+   phone never sends it and therefore can never receive the device's reply (an unknown
+   device-to-phone message type makes the old app start a transport recovery, see §6.12). A side
+   that receives no reply treats the extended capabilities as 0 and only uses the intersection.
 
 With no v1 version intersection, reply `state=Closing` and disconnect. Capability bits only
 indicate the features that may be used; a sender may only use messages in the intersection of
@@ -193,6 +199,11 @@ Byte 0 of every logical payload is `payload_revision=1`.
 | `0x14` | MapScene | phone→device | after about 100 m of travel, on crossing an offline tile, or on a route change |
 | `0x15` | ActionCameraState | phone→device | when the camera state changes, with periodic refreshes while connected |
 | `0x20` | DeviceCommand | device→phone | user action, ACK_REQUESTED+URGENT |
+| `0x29` | CapabilityExt | both ways | once after the handshake (phone first, device replies) |
+| `0x2A` | RouteCameras | phone→device | when the route or the camera list changes |
+| `0x2B` | RouteLights | phone→device | when the route or the traffic lights change |
+| `0x2C` | GhostRoute | phone→device | when the original route appears, changes or is cleared |
+| `0x2D` | NavExtras | phone→device | on value change (low frequency) |
 
 ## 6. Payload encoding
 
@@ -212,6 +223,11 @@ u16 heartbeat_interval_ms  >=250
 
 Capability bits: bit0 navigation, bit1 route geometry, bit2 traffic, bit3 media state, bit4
 touch commands, bit5 music commands, bit6 command ACK, bit7 map scene, bit8 display page layout, bit9 map browse, bit10 action camera.
+
+`capabilities` is a u32 whose bits 0..31 are all taken (bit31 = settings page sync), so there is
+no room left for the T3 features. Extended capabilities are negotiated with the u32 `extensions`
+of `CapabilityExt (0x29)`, renumbered from bit0 (see §6.12); undeclared bits must be ignored as
+0, matching this field's existing convention.
 
 ### 6.2 Heartbeat (`0x02`, fixed 11 bytes)
 
@@ -354,6 +370,11 @@ the complete route. When token/generation do not match the current snapshot the 
 discarded. RouteInvalidated immediately clears the committed geometry; Rerouting switches the
 display state to rerouting until a later complete `NavigationSnapshot` confirms the new state.
 
+The `segments` of this message are the protocol home of the segmented traffic overlay (start/end
+metres + level, the original `#c`/`#u` feature): the phone sends slow/congested/severe stretches
+by route offset and the firmware recolours only the covered parts. The single `traffic` value in
+`NavigationSnapshot` remains the global summary; both coexist without changing meaning.
+
 ### 6.7 MediaState (`0x13`)
 
 ```text
@@ -413,6 +434,15 @@ repeat building_count:
   repeat point_count:
     svarint lat_delta_e6     relative to view_origin
     svarint lon_delta_e6
+
+u8  feature_count            0..12; the whole section is omitted when empty (the old format)
+
+repeat feature_count:
+  u8 feature_class           0 water, 1 green
+  u8 point_count             3..255; total feature points in the frame <=96
+  repeat point_count:
+    svarint lat_delta_e6     relative to view_origin
+    svarint lon_delta_e6
 ```
 
 The last building point must not repeat the first point; the renderer adds the closing edge. All
@@ -421,6 +451,16 @@ origin; the app should still do the actual circular/rectangular clipping by `rad
 complete payload should carry `ACK_REQUESTED` and is Acked only after validation, decoding and a
 successful commit. A higher `scene_revision` atomically replaces the old window; an old
 revision, a partial packet and a CRC error all leave the screen unchanged.
+
+T3 extension (feature section): the water/green polygons are an **optional trailing section**,
+appended only after both peers negotiate `CapabilityExtMapSceneFeatures`. A payload whose
+`features` are empty is byte-identical to the old format and interoperates directly in both
+directions; an old firmware that receives a MapScene with the feature section rejects the whole
+message with `TrailingPayload` per the existing convention (it does not crash and leaves the
+screen unchanged), so the section must never be sent without negotiation. Feature polygons follow
+the same rule as buildings (the last point must not repeat the first; the renderer closes the
+ring). Layering (water below the road network, green between roads and buildings) belongs to the
+firmware renderer (T3b).
 
 This encoding is usually about 1.3–2.2 KiB for 192 road points + 128 building points; under a
 185-byte GATT value that is about 8–14 protocol fragments. It must not be sent at the
@@ -471,6 +511,229 @@ u8[] name                UTF-8, no NUL
 ```
 
 States 10 and 11 represent the last recording action acknowledged by the camera. The phone issues a new `camera_token` when switching cameras and rejects commands for previous sessions. The display manages page selection locally.
+
+### 6.11 AheadGuidance (`0x18`)
+
+The junction lane and signal-light overlay, independent of `NavigationSnapshot`; it does not
+change the fixed v1 layout.
+
+```text
+u8  revision
+u16 flags                bit0 lanes present, bit1 signal present; other bits must be 0
+u32 route_token          same as NavigationSnapshot, non-zero
+u32 route_generation     same as NavigationSnapshot, non-zero
+u8  lane_count           0..5
+u8  recommended_mask     bit i marks lane i recommended; bits >= lane_count must be 0
+u8  lane_turns[lane_count] 0 unknown, 1 left, 2 slight left, 3 straight,
+                          4 slight right, 5 right, 6 uturn
+u8  signal_state         0 unknown, 1 red, 2 yellow, 3 green
+u8  signal_countdown_s   0..60, 0 means no countdown
+u16 signal_distance_m    0..5000
+```
+
+- Lanes are ordered left to right from the rider's viewpoint; bit0 is the first lane in the list.
+- With bit0 clear in `flags`, `lane_count` and `recommended_mask` must be 0; with bit1 clear the
+  lamp colour, countdown and distance must be 0.
+- The device only applies the message while `route_generation` matches the current navigation
+  snapshot, and clears it on arrival or a route change.
+- Old firmware drops `0x18` as an unknown type, which does not affect existing navigation.
+
+T3 trailing extension (sent only after both peers negotiate `CapabilityExtAheadLaneGroups`):
+
+```text
+u8 lane_bg[lane_count]      direction each lane can take, 0..6 like lane_turns
+u8 lane_fr[lane_count]      recommended direction per lane; 15 (0x0F) = not recommended
+```
+
+Both groups have exactly `lane_count` entries and correspond to the original `laneBg[]` (grey
+base layer: the directions this lane can take) and `laneFr[]` (white recommended direction).
+Old packets do not carry these bytes, so decoding keeps the existing `lanes` +
+`recommended_mask` semantics (both layers draw the same direction). The phone must not send the
+extension without negotiation, otherwise old firmware rejects the whole message with
+`TrailingPayload`. Rendering the two layers differently is firmware work (T3b); the protocol only
+carries the two direction arrays down.
+
+### 6.12 CapabilityExt (`0x29`, both ways, fixed 6 bytes)
+
+```text
+u8  revision
+u8  role                 1 Phone, 2 Device
+u32 extensions           extended capability bits, see the table below
+```
+
+`ConnectionStatus.capabilities` (u32) has taken every bit 0..31, so from T3 on new capabilities
+are negotiated with `extensions` in this message, renumbered from bit0:
+
+| bit | Name | Feature enabled |
+| ---: | --- | --- |
+| 0 | RouteCameras | `RouteCameras (0x2A)` speed-camera / enforcement list |
+| 1 | RouteLights | `RouteLights (0x2B)` traffic-light list and ahead count |
+| 2 | MapSceneFeatures | the optional water/green feature section of `MapScene` |
+| 3 | GhostRoute | `GhostRoute (0x2C)` the original (ghost) route |
+| 4 | NavExtras | `NavExtras (0x2D)` curveOn/progOn/tripOn/cleanOn, arrival time, FASTER ROUTE |
+| 5 | AheadLaneGroups | the laneBg/laneFr trailing section of `AheadGuidance` |
+
+Negotiation and compatibility:
+
+- After the handshake the **phone sends first** `CapabilityExt(role=Phone)`; the display replies
+  with `CapabilityExt(role=Device)` only after receiving it.
+- The device never broadcasts the message unconditionally: an old phone never sends it and can
+  therefore never receive a reply — an old app that receives an unknown device-to-phone message
+  type starts a transport recovery (reconnect), so new device→phone messages may only be sent
+  once the peer is known to be new.
+- A phone that receives no reply treats `extensions` as 0: it sends no T3 message and no
+  extension section, and both old firmware and old apps behave exactly as before.
+- Unknown bits in `extensions` must be ignored as 0 and the mask is not validated, so later
+  capability bits can be negotiated without both ends upgrading at once.
+- Re-negotiate after every reconnect / new `session_id`.
+
+### 6.13 RouteCameras (`0x2A`, phone→device)
+
+The list of speed cameras / enforcement points on the route — the original `#c` (up to six
+camera icons on the mini-map) and `#k` (speed-limit sign plus the `distText(camDist)` distance
+row); monav uses it for the camera card and secondary chip (distance, icon, limit sign).
+Fully-replacing semantics: `camera_count = 0` clears the list.
+
+```text
+u8  revision
+u8  coordinate_system       fixed 2 = GCJ-02
+u32 route_token             same as NavigationSnapshot, non-zero
+u32 route_generation        same as NavigationSnapshot, non-zero
+u8  camera_count            0..16
+repeat camera_count:
+  u8  kind                  0 Fixed, 1 Mobile, 2 RedLight, 3 Section,
+                            4 Distance, 5 Other
+  u8  limit_kph             speed limit km/h; 0 = unknown
+  u24 route_offset_m        metres from the start of the full route, the same
+                            basis as route_progress_m
+  i32 position_lat_e6       absolute GCJ-02
+  i32 position_lon_e6
+```
+
+- The device derives the distance: `distance ahead = route_offset_m -
+  NavigationSnapshot.route_progress_m`; points behind the current progress count as passed.
+- `kind` matches monav's `CamKind` value for value, so the firmware maps it directly.
+- The message is dropped as a whole when token/generation do not match the current snapshot; the
+  phone sends `camera_count = 0` when navigation ends or the route changes, and the firmware also
+  clears the list when the snapshot loses its route.
+- ACK is not recommended: the list supersedes itself like a snapshot.
+- Compatibility: old firmware drops the unknown message type per the existing convention; the
+  message must not be sent before negotiation.
+
+### 6.14 RouteLights (`0x2B`, phone→device)
+
+The traffic-light positions on the route plus the number of lights ahead — the original
+light segment at the end of the route points (`drawMapLights`), the trip-line `#e` light count
+and the `#g` next-light distance. The lamp colour/countdown of the nearest light still travels
+in `AheadGuidance` (it only covers the next light).
+
+```text
+u8  revision
+u8  coordinate_system       fixed 2 = GCJ-02
+u32 route_token             same as NavigationSnapshot, non-zero
+u32 route_generation        same as NavigationSnapshot, non-zero
+u16 lights_ahead            total lights still ahead (not passed); 0 = none/unknown
+u8  light_count             0..32 entries carried by this message
+repeat light_count:
+  u24 route_offset_m        metres from the start of the full route
+  i32 position_lat_e6       absolute GCJ-02
+  i32 position_lon_e6
+```
+
+- The trip line's light count is exactly `lights_ahead`: it counts every remaining light and may
+  therefore exceed `light_count` when the list only carries the near stretch.
+- Lights with `route_offset_m < route_progress_m` count as passed and are not drawn; the first
+  remaining light is the monav light chip target (its colour/countdown comes from
+  `AheadGuidance.signal*`).
+- `light_count = 0` clears the list; a token/generation mismatch drops the message.
+- Compatibility as with RouteCameras: dropped by old firmware, never sent before negotiation.
+
+### 6.15 GhostRoute (`0x2C`, phone→device)
+
+The ghost of the original route (the original `#Q` routeGhost / `parseGhost`): before a reroute
+the previous route is drawn as a thin orange line beneath the navigation route. The encoding
+follows `RouteGeometry` — chunk fields, an absolute GCJ-02 first point and svarint deltas
+relative to the previous point; `ghost_token` is this message's own atomic-replacement token
+(unrelated to `route_token`).
+
+```text
+u8  revision
+u8  coordinate_system       fixed 2 = GCJ-02
+u32 ghost_token             non-zero for each new original route; 0 for a clear
+u8  flags                   bit0 clear = drop the committed ghost (original `#o`);
+                            other bits must be 0
+u16 chunk_index             starting from 0
+u16 chunk_count             >=1
+u16 first_point_index
+u16 total_point_count       2..6000 (the original GHOST_PTS)
+i32 view_origin_lat_e6
+i32 view_origin_lon_e6
+u8  point_count             0..128; must be 0 for a clear
+[not clear] i32 first_lat_e6
+[not clear] i32 first_lon_e6
+[not clear] svarint remaining_lat_delta_e6[]
+[not clear] svarint remaining_lon_delta_e6[]
+```
+
+- The chunk rules are identical to `RouteGeometry`: in-order arrival, `first_point_index=0` on
+  the first chunk, the last chunk ends exactly at `total_point_count`, and the committed ghost is
+  replaced atomically only after every chunk agrees on token, origin and counts; a chunk 0 with a
+  higher token may abandon the old staging.
+- `flags bit0 = 1` is the clear packet: every point count is 0 and `ghost_token = 0`; the device
+  drops the committed ghost and is done (the equivalent of the original `#o`).
+- On a route change the phone either sends the complete chunked ghost under a new `ghost_token`
+  or a clear packet; the firmware also clears the ghost when the snapshot loses its route.
+- Compatibility: unknown message type on old firmware is dropped per the existing convention; do
+  not send before `CapabilityExtGhostRoute` is negotiated.
+
+### 6.16 NavExtras (`0x2D`, phone→device, fixed 16 bytes)
+
+Navigation-page extension state: the single home of the original `#Q curveOn`, `#M1/#M0
+progOn`, `#e tripOn`, `#w cleanOn`, `#f fasterAt/fasterMin` and the ETA arrival time. Everything
+else the trip line needs already lives in existing messages: remaining metres
+`remaining_distance_m`, total metres `total_distance_m`, light count
+`RouteLights.lights_ahead`.
+
+```text
+u8  revision
+u32 route_token             0 = no route (global switches only)
+u32 route_generation        both 0 or both non-zero with route_token
+u16 flags                   bit0 curveOn, bit1 progOn, bit2 tripOn,
+                            bit3 cleanOn; other bits must be 0
+u32 arrival_unix_s          ETA arrival time (unix seconds), 0 = unknown;
+                            a non-zero value must be >= 1600000000
+u8  faster_min              FASTER ROUTE -Nmin, 0 = no hint, 1..240 minutes
+```
+
+- With a non-zero `route_token/generation`, `arrival_unix_s` and `faster_min` only take effect
+  while they match the current snapshot; with `route_token = 0` both must be 0.
+- `flags` are display switches applied on receipt regardless of route matching (`cleanOn` is
+  valid without a route); the phone resends the current values on a route change and when
+  navigation ends.
+- `arrival_unix_s` is pushed by the phone directly; when the device clock is below 1600000000
+  the firmware falls back to computing from `remaining_duration_s` (existing behaviour).
+- The transition of `faster_min` is the hint trigger: the device stamps fasterAt on the
+  "0 → non-zero" edge (matching the original, which stamps on receiving `#f`), keeps counting
+  while the value stays the same, hides the banner after 30 s and clears it on `faster_min = 0`.
+  The original clears it on reroute by setting `faster_min` to 0 from the phone.
+- Compatibility: unknown message type on old firmware is dropped per the existing convention; do
+  not send before `CapabilityExtNavExtras` is negotiated.
+
+### 6.17 Compatibility summary of the T3 extension
+
+- Every new message (`0x29`..`0x2D`) is a new message number: old firmware drops unknown types
+  per the existing convention without affecting navigation, and `CapabilityExt` guarantees a new
+  phone never sends them before the device is known to support them.
+- Existing messages only gain **optional trailing sections** (`MapScene` features,
+  `AheadGuidance` laneBg/laneFr): old packets do not carry those bytes and decode
+  byte-identically on the new firmware; an extended packet is only sent after negotiation, and an
+  old firmware that does receive one rejects that single message with `TrailingPayload` — no
+  crash, no partial update.
+- `validate()` keeps accepting every existing value (including `nav_style` 0/17/20/24 and all
+  legacy `Maneuver`/`TrafficLevel`/`LaneTurn` codes) and range-checks only the new fields; old
+  packets from old phones behave unchanged on the new firmware.
+- Item 12 of the T3 list (the trip line's translucent backing and split colours) is pure
+  firmware rendering with no protocol field and is implemented by T3b.
 
 ## 7. Display Snapshot to the shared NavSnapshot
 

@@ -59,6 +59,23 @@ constexpr std::size_t kMaxMapSceneBuildingPoints = 128;
 constexpr std::size_t kMaxAheadLanes = 5;
 constexpr std::uint8_t kMaxSignalCountdownS = 60;
 constexpr std::uint16_t kMaxSignalDistanceM = 5'000;
+// T3 扩展（ble-navigation-v1.md §6.12..6.16）：路线测速点 / 红绿灯列表条数上限。
+constexpr std::size_t kMaxRouteCameras = 16;
+constexpr std::size_t kMaxRouteLights = 32;
+// MapScene 尾部水面/绿地 feature 段：最多 12 个多边形、合计 96 个点，
+// 让扩展后的整包仍留在 4096 B 重组上限以内。
+constexpr std::size_t kMaxMapSceneFeatures = 12;
+constexpr std::size_t kMaxMapSceneFeaturePoints = 96;
+// ghost 原路线：与原版 MotoNav GHOST_PTS 对齐（6000 点），128 点/片分块下发。
+constexpr std::size_t kMaxGhostPointsPerChunk = 128;
+constexpr std::size_t kMaxGhostPointsTotal = 6'000;
+// FASTER ROUTE -Nmin 的分钟数上限（原版无界，协议层给出合理范围）。
+constexpr std::uint8_t kMaxFasterMin = 240;
+// laneFr 中表示「本车道无推荐方向」的码值（原版 laneFr 用 0xF 表示不推荐）。
+constexpr std::uint8_t kLaneGroupNotRecommended = 0x0FU;
+// ETA 到达时刻的合法下界：小于该值视为没有可用时钟（沿用固件
+// time() < 1600000000 时退回剩余时长的惯例）。
+constexpr std::uint32_t kMinArrivalUnixS = 1'600'000'000U;
 constexpr std::size_t kMaxNavFrameBytes = 96 * 1024;
 // 手机个人热点凭据上限：SSID 32 字节、密码 64 字节（WPA2 上限）。
 constexpr std::size_t kMaxHotspotSsidBytes = 32;
@@ -153,6 +170,19 @@ enum class MessageType : std::uint8_t {
   // 手机→圆屏：通用自定义资产（图标组的 5 张入口图标 / 表情页的 3 段视频帧），
   // 分块上传。category + slot 决定落到哪个资产位，token 变化表示一次新上传。
   CustomAsset = 0x28,
+  // T3 扩展（Phase C，见 ble-navigation-v1.md §6.12..6.16）：
+  // 手机↔圆屏的扩展能力协商。ConnectionStatus 的 u32 capabilities 已在
+  // bit0..31 全部占用，新能力改经本消息的 u32 extensions 协商。
+  CapabilityExt = 0x29,
+  // 手机→圆屏：路线测速点/电子眼列表（drawMapCams、测速牌距离行、monav 电子眼卡）。
+  RouteCameras = 0x2A,
+  // 手机→圆屏：路线红绿灯位置列表 + 前方灯数（drawMapLights、行程行灯数）。
+  RouteLights = 0x2B,
+  // 手机→圆屏：ghost 原路线折线（原版 #Q routeGhost / parseGhost）。
+  GhostRoute = 0x2C,
+  // 手机→圆屏：导航页扩展状态（curveOn/progOn/tripOn/cleanOn、ETA 到达时刻、
+  // FASTER ROUTE -Nmin 提示）。
+  NavExtras = 0x2D,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -349,6 +379,47 @@ enum Capability : std::uint32_t {
 };
 
 constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
+
+// T3 扩展能力位：ConnectionStatus 的 u32 capabilities 已在 bit0..31 全部占用
+// （bit31 = CapabilitySettingsPage），同一条线上已无法继续分配新位。双方改用
+// CapabilityExt (0x29) 协商 u32 capabilities_ext，编号从 bit0 重新起算；
+// 本批全部为手机→圆屏消息，圆屏只在收到手机的 CapabilityExt 后回送自己的
+// 扩展能力——旧手机从不发送本消息，因此永远不会收到设备的应答（设备→手机的
+// 未知消息号会让旧 App 走传输恢复，绝不能无条件广播）。
+// 对端没有声明的位一律视为 0；未知位必须忽略，与 ConnectionStatus.capabilities
+// 的既有惯例一致，因此后续新增能力不需要再动消息格式。
+enum CapabilityExtension : std::uint32_t {
+  // bit0：RouteCameras (0x2A) 路线测速点/电子眼列表。
+  CapabilityExtRouteCameras = 1U << 0U,
+  // bit1：RouteLights (0x2B) 路线红绿灯位置列表与前方灯数。
+  CapabilityExtRouteLights = 1U << 1U,
+  // bit2：MapScene 尾部水面/绿地 feature 段。
+  CapabilityExtMapSceneFeatures = 1U << 2U,
+  // bit3：GhostRoute (0x2C) ghost 原路线。
+  CapabilityExtGhostRoute = 1U << 3U,
+  // bit4：NavExtras (0x2D) curveOn/progOn/tripOn/cleanOn、ETA 到达时刻、
+  //       FASTER ROUTE -Nmin。
+  CapabilityExtNavExtras = 1U << 4U,
+  // bit5：AheadGuidance 尾部 laneBg/laneFr 两组车道方向。
+  CapabilityExtAheadLaneGroups = 1U << 5U,
+};
+
+// 本批已定义的扩展能力位全集。发送方只应置这些位；接收方对未知位按 0 处理。
+constexpr std::uint32_t kKnownCapabilityExt =
+    CapabilityExtRouteCameras | CapabilityExtRouteLights |
+    CapabilityExtMapSceneFeatures | CapabilityExtGhostRoute |
+    CapabilityExtNavExtras | CapabilityExtAheadLaneGroups;
+
+// 扩展能力协商消息（0x29，双向）。握手完成后手机先发，圆屏仅回送自己的
+// extensions；没有任何一侧会向未知对端主动广播本消息。
+struct CapabilityExt {
+  EndpointRole role = EndpointRole::Phone;
+  std::uint32_t extensions = 0;
+
+  bool operator==(const CapabilityExt& rhs) const noexcept {
+    return role == rhs.role && extensions == rhs.extensions;
+  }
+};
 
 struct ConnectionStatus {
   EndpointRole role = EndpointRole::Phone;
@@ -559,6 +630,12 @@ struct AheadGuidance {
   // Zero means the lamp colour is known but no countdown is available.
   std::uint8_t signal_countdown_s = 0;
   std::uint16_t signal_distance_m = 0;
+  // T3 扩展尾部（仅当双方协商 CapabilityExtAheadLaneGroups 后才发送）：
+  // 两组车道方向，对应原版 laneBg[]（这条车道能走的方向，底层灰色）与
+  // laneFr[]（推荐方向，白色；kLaneGroupNotRecommended = 本车道不推荐）。
+  // 两组都与 lanes 等长；旧包没有这段字节时两端保持现状（两层画同一方向）。
+  std::vector<std::uint8_t> lane_bg;
+  std::vector<std::uint8_t> lane_fr;
 
   bool operator==(const AheadGuidance& rhs) const noexcept;
 };
@@ -617,6 +694,145 @@ struct TrafficDeviation {
   std::vector<TrafficSegment> segments;
 
   bool operator==(const TrafficDeviation& rhs) const noexcept;
+};
+
+// T3 扩展：路线测速点/电子眼列表 (0x2A)。对应原版 `#c`（小地图电子眼图标，
+// 最多 6 个）与 `#k`（测速牌限速 + 距离行）；monav 侧供图标、距离与限速牌。
+// 类型编号与 monav 的 CamKind 逐项对齐，便于固件直接映射。
+enum class CameraKind : std::uint8_t {
+  Fixed = 0,     // 固定测速
+  Mobile = 1,    // 移动测速
+  RedLight = 2,  // 闯红灯 / 电子眼
+  Section = 3,   // 区间测速（起点标记）
+  Distance = 4,  // 距离测速（区间/移动测速提示牌）
+  Other = 5,     // 其他/未分类
+};
+
+struct RouteCamera {
+  CameraKind kind = CameraKind::Other;
+  // 限速 km/h；0 = 未知（原版 camLimit=0 时不画超速红圈）。
+  std::uint8_t limit_kph = 0;
+  // 沿完整路线距起点的米数，与 NavigationSnapshot.route_progress_m、
+  // TrafficDeviation.segments 同一基准；固件用 offset - progress 得到前方距离。
+  std::uint32_t route_offset_m = 0;
+  // 绝对 GCJ-02，供小地图定位画图标。
+  GeoPointE6 position;
+
+  bool operator==(const RouteCamera& rhs) const noexcept {
+    return kind == rhs.kind && limit_kph == rhs.limit_kph &&
+           route_offset_m == rhs.route_offset_m && position == rhs.position;
+  }
+};
+
+struct RouteCameras {
+  CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+  std::uint32_t route_token = 0;
+  std::uint32_t route_generation = 0;
+  // 完整替换语义：camera_count=0 清空列表（原版只有 `#c` 也表示清空）。
+  std::vector<RouteCamera> cameras;
+
+  bool operator==(const RouteCameras& rhs) const noexcept {
+    return coordinate_system == rhs.coordinate_system &&
+           route_token == rhs.route_token &&
+           route_generation == rhs.route_generation && cameras == rhs.cameras;
+  }
+};
+
+// T3 扩展：路线红绿灯位置列表 + 前方灯数 (0x2B)。对应原版路线点尾部的
+// 红绿灯段（drawMapLights 画图标、`#e` 行程行的灯数、`#g` 下一个灯距离）。
+// 灯的灯色/倒计时仍走 AheadGuidance（只覆盖最近一个灯）。
+struct RouteLight {
+  // 与 RouteCamera.route_offset_m 同基准；小于当前 route_progress 视为已通过。
+  std::uint32_t route_offset_m = 0;
+  GeoPointE6 position;  // 绝对 GCJ-02
+
+  bool operator==(const RouteLight& rhs) const noexcept {
+    return route_offset_m == rhs.route_offset_m && position == rhs.position;
+  }
+};
+
+struct RouteLights {
+  CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+  std::uint32_t route_token = 0;
+  std::uint32_t route_generation = 0;
+  // 前方（未通过）红绿灯总数，行程行「灯数」直接用它；可以大于本消息条数
+  // （列表只发前方一段时总数仍准确）。0 = 无或未知。
+  std::uint16_t lights_ahead = 0;
+  std::vector<RouteLight> lights;
+
+  bool operator==(const RouteLights& rhs) const noexcept {
+    return coordinate_system == rhs.coordinate_system &&
+           route_token == rhs.route_token &&
+           route_generation == rhs.route_generation &&
+           lights_ahead == rhs.lights_ahead && lights == rhs.lights;
+  }
+};
+
+// T3 扩展：ghost 原路线 (0x2C)，原版 `#Q` 的 routeGhost / parseGhost。
+// 编码沿用 RouteGeometry 的分块 + 首点绝对、其余 svarint 相对前一点的模式；
+// ghost_token 是本消息自己的替换令牌（与 route_token 无关）。
+struct GhostRoute {
+  CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+  // 每次新原路线非零；clear 时为 0。
+  std::uint32_t ghost_token = 0;
+  // bit0 clear：清空已提交的 ghost（原版 `#o`），此时所有点计数必须为 0。
+  std::uint8_t flags = 0;
+  std::uint16_t chunk_index = 0;
+  std::uint16_t chunk_count = 1;
+  std::uint16_t first_point_index = 0;
+  std::uint16_t total_point_count = 0;
+  GeoPointE6 view_origin;
+  std::vector<GeoPointE6> points;
+
+  bool operator==(const GhostRoute& rhs) const noexcept {
+    return coordinate_system == rhs.coordinate_system &&
+           ghost_token == rhs.ghost_token && flags == rhs.flags &&
+           chunk_index == rhs.chunk_index && chunk_count == rhs.chunk_count &&
+           first_point_index == rhs.first_point_index &&
+           total_point_count == rhs.total_point_count &&
+           view_origin == rhs.view_origin && points == rhs.points;
+  }
+};
+
+constexpr std::uint8_t kGhostRouteClear = 1U << 0U;
+constexpr std::uint8_t kKnownGhostRouteFlags = kGhostRouteClear;
+
+// T3 扩展：导航页扩展状态 (0x2D)。原版 `#Q curveOn`、`#M1/#M0 progOn`、
+// `#e tripOn`、`#w cleanOn`、`#f fasterAt/fasterMin` 与 ETA 到达时刻的落点。
+enum NavExtrasFlag : std::uint16_t {
+  // 弯道急缓上色（原版 v6.1 curveOn）。
+  NavExtrasCurveOn = 1U << 0U,
+  // 路程进度环开关（原版 v7.3 progOn）。
+  NavExtrasProgOn = 1U << 1U,
+  // 底部行程行开关（原版 v3.1 tripOn；行程行的剩余米/全程米/灯数/到达时刻
+  // 分别来自 NavigationSnapshot、total_distance_m、RouteLights 与本消息）。
+  NavExtrasTripOn = 1U << 2U,
+  // 清爽模式（原版 v4.9 cleanOn：藏行程环/超速红圈/测速牌/底部行程）。
+  NavExtrasCleanOn = 1U << 3U,
+};
+
+constexpr std::uint16_t kKnownNavExtrasFlags =
+    NavExtrasCurveOn | NavExtrasProgOn | NavExtrasTripOn | NavExtrasCleanOn;
+
+struct NavExtras {
+  // 路线相关字段（arrival/faster）只在与当前快照 token/generation 一致时生效；
+  // token = 0 表示无路线，此时只携带全局开关（如 cleanOn）。
+  std::uint32_t route_token = 0;
+  std::uint32_t route_generation = 0;
+  std::uint16_t flags = 0;
+  // ETA 到达时刻（unix 秒，手机直接下发）；0 = 未知。设备本地时钟小于
+  // kMinArrivalUnixS 时退回 remaining_duration_s 现算（原行为不变）。
+  std::uint32_t arrival_unix_s = 0;
+  // FASTER ROUTE -Nmin：0 = 无提示。设备把「0 -> 非 0 的跳变」当作 fasterAt
+  // 起点（与原版收到 `#f` 即盖时间戳一致），保持同一数值不刷新计时。
+  std::uint8_t faster_min = 0;
+
+  bool operator==(const NavExtras& rhs) const noexcept {
+    return route_token == rhs.route_token &&
+           route_generation == rhs.route_generation && flags == rhs.flags &&
+           arrival_unix_s == rhs.arrival_unix_s &&
+           faster_min == rhs.faster_min;
+  }
 };
 
 enum MediaFlag : std::uint8_t {
@@ -831,6 +1047,23 @@ struct MapBuildingFootprint {
   bool operator==(const MapBuildingFootprint& rhs) const noexcept;
 };
 
+// T3 扩展：MapScene 尾部的水面/绿地多边形 feature 段（原版地图样式里的
+// 水面与绿地图层）。只编码在包尾；features 为空时整段省略，字节与旧包一致。
+enum class MapFeatureClass : std::uint8_t {
+  Water = 0,  // 水面（河流/湖泊/海）
+  Green = 1,  // 绿地（公园/植被/林地）
+};
+
+struct MapFeature {
+  MapFeatureClass feature_class = MapFeatureClass::Water;
+  // 闭合多边形：最后一点不重复第一点，闭合边由渲染器补上（与建筑一致）。
+  std::vector<GeoPointE6> points;
+
+  bool operator==(const MapFeature& rhs) const noexcept {
+    return feature_class == rhs.feature_class && points == rhs.points;
+  }
+};
+
 struct MapScene {
   CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
   std::uint32_t scene_revision = 0;
@@ -838,6 +1071,8 @@ struct MapScene {
   std::uint16_t radius_m = 0;
   std::vector<MapRoadPolyline> roads;
   std::vector<MapBuildingFootprint> buildings;
+  // 可选 feature 段（需协商 CapabilityExtMapSceneFeatures）；空 = 旧格式。
+  std::vector<MapFeature> features;
 
   bool operator==(const MapScene& rhs) const noexcept;
 };
@@ -1309,7 +1544,12 @@ using Message = std::variant<ConnectionStatus,
                              FaceSettings,
                              WeatherInfo,
                              LyricStyle,
-                             CustomAssetChunk>;
+                             CustomAssetChunk,
+                             CapabilityExt,
+                             RouteCameras,
+                             RouteLights,
+                             GhostRoute,
+                             NavExtras>;
 
 using MessageResult = Result<Message>;
 

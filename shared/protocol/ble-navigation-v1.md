@@ -88,6 +88,11 @@ Write Without Response；握手或需要链路层确认的低频控制可使用 
    发送显示数据。不能把 GATT 写成功或首次 Device Ready 当作整个握手完成。
 6. 任一端收到不同 `session_id`，都必须清除旧的路线窗口、命令去重表、未完成
    分片及序号基准，再重新握手。
+7. 握手完成后，手机可发送 `CapabilityExt(role=Phone)` 通告自己的扩展能力位；
+   圆屏仅在收到该消息后回送 `CapabilityExt(role=Device)`。两端都绝不向未知
+   对端主动广播本消息：旧手机不发送，也就永远不会收到设备的应答（设备→手机
+   的未知消息号在旧 App 里会触发传输恢复，见 §6.12）。未收到应答的一方按
+   扩展能力为 0 处理，只使用双方交集中的功能。
 
 没有 v1 版本交集时回 `state=Closing` 并断开。能力位只表示可使用的功能；发送方
 只能使用双方能力交集中的消息。
@@ -166,6 +171,11 @@ START 当且仅当 `fragment_offset == 0`。END 当且仅当
 | `0x15` | ActionCameraState | 手机→设备 | 相机状态变化时，连接期间定期刷新 |
 | `0x18` | AheadGuidance | 手机→设备 | 进入路口前约 500 m 内，值变化或倒计时跳秒时 |
 | `0x20` | DeviceCommand | 设备→手机 | 用户动作，ACK_REQUESTED+URGENT |
+| `0x29` | CapabilityExt | 双向 | 握手完成后一次（手机先发，设备应答） |
+| `0x2A` | RouteCameras | 手机→设备 | 路线或测速点变化时 |
+| `0x2B` | RouteLights | 手机→设备 | 路线或红绿灯变化时 |
+| `0x2C` | GhostRoute | 手机→设备 | 原路线出现、变化或清除时 |
+| `0x2D` | NavExtras | 手机→设备 | 值变化时（低频） |
 
 ## 6. Payload 编码
 
@@ -187,6 +197,11 @@ u16 heartbeat_interval_ms  >=250
 bit4 touch commands、bit5 music commands、bit6 command ACK、bit7 map scene、
 bit8 display page layout、bit9 map browse、bit10 action camera、
 bit14 ahead guidance。
+
+`capabilities` 是 u32，bit0..31 已全部分配（bit31 = 设置页同步），没有空位给
+T3 的新功能。扩展能力改经 `CapabilityExt (0x29)` 的 u32 `extensions` 协商，
+编号从 bit0 重新起算（见 §6.12）；两端对未声明的位一律按 0 忽略，与本字段的
+既有惯例一致。
 
 ### 6.2 Heartbeat (`0x02`, 固定 11 字节)
 
@@ -321,6 +336,10 @@ segment 按 `start_offset_m` 升序、不可重叠，偏移相对完整路线起
 不匹配当前快照时整条消息丢弃。RouteInvalidated 会立即清除已提交几何；Rerouting
 会把显示状态切到 rerouting，直到后续完整 `NavigationSnapshot` 确认新状态。
 
+本消息的 `segments` 就是「路况分段」的协议落点（起止米数 + 等级，对应原版
+`#u`）：手机按路线偏移分段下发缓行/拥堵/严重拥堵，固件只给被覆盖的路段换色；
+`NavigationSnapshot.traffic` 的单值仍是全局概览，两者并存、语义不变。
+
 ### 6.7 MediaState (`0x13`)
 
 ```text
@@ -376,12 +395,28 @@ repeat building_count:
   repeat point_count:
     svarint lat_delta_e6     相对 view_origin
     svarint lon_delta_e6
+
+u8  feature_count            0..12；features 为空时整段省略（即旧格式）
+
+repeat feature_count:
+  u8 feature_class           0 water 水面, 1 green 绿地
+  u8 point_count             3..255；全帧 feature 点合计 <=96
+  repeat point_count:
+    svarint lat_delta_e6     相对 view_origin
+    svarint lon_delta_e6
 ```
 
 建筑最后一点不得重复第一点，闭合边由渲染器补上。所有点必须在 origin 的经纬各
 `±100000 E6` 安全界内；App 仍应按 `radius_m` 做实际圆/矩形裁剪。完整 payload
 建议带 `ACK_REQUESTED`，在校验、解码并提交成功后才回复 Ack。更高
 `scene_revision` 原子替换旧窗口；旧 revision、半包和 CRC 错误均不改变屏幕。
+
+T3 扩展（feature 段）：水面/绿地多边形是包尾的**可选段**，仅当双方协商
+`CapabilityExtMapSceneFeatures` 后手机才追加。`features` 为空的包与旧格式
+逐字节一致，新旧两端直接互通；旧固件收到带 feature 段的 MapScene 会按既有
+惯例以 `TrailingPayload` 拒收整条消息（不崩溃、不动屏幕），因此未协商时
+绝不能发送该段。feature 多边形与建筑同样「最后一点不重复第一点」，闭合边由
+渲染器补上；水面画在路网之下、绿地图层在路网与建筑之间（分层属固件渲染，T3b）。
 
 本编码对 192 个道路点 + 128 个建筑点通常约 1.3–2.2 KiB；在 185-byte GATT value
 下约 8–14 个协议分片。它不应按定位帧率发送：前进约 100 m、靠近窗口边缘或跨
@@ -452,6 +487,194 @@ u16 signal_distance_m    0..5000
   未置 bit1 时灯色、倒计时和距离必须为 0。
 - 设备只在 `route_generation` 与当前导航快照一致时应用；到达或换路后清除。
 - 旧固件把 `0x18` 当作未知类型丢弃，不影响既有导航。
+
+T3 扩展尾部（仅当双方协商 `CapabilityExtAheadLaneGroups` 后才发送）：
+
+```text
+u8 lane_bg[lane_count]      每条车道能走的方向，0..6 与 lane_turns 同码表
+u8 lane_fr[lane_count]      每条车道的推荐方向；15(0x0F) = 本车道不推荐
+```
+
+两组都与 `lane_count` 等长，对应原版 `laneBg[]`（底层灰色：这条车道能走的
+方向）与 `laneFr[]`（推荐方向白色）。旧包没有这段字节，解码结果保持
+`lanes` + `recommended_mask` 的现有语义（两层画同一方向）；未协商时手机
+不得发送，否则旧固件以 `TrailingPayload` 拒收整条消息。固件侧两层的绘制
+差异属 T3b 渲染，本协议只负责把两组方向码带下去。
+
+### 6.12 CapabilityExt (`0x29`, 双向, 固定 6 字节)
+
+```text
+u8  revision
+u8  role                 1 Phone, 2 Device
+u32 extensions           扩展能力位，见下表
+```
+
+`ConnectionStatus.capabilities`（u32）的 bit0..31 已全部分配，无法再容纳新位，
+T3 起新能力使用本消息的 `extensions`，编号从 bit0 重新起算：
+
+| bit | 名称 | 使能的功能 |
+| ---: | --- | --- |
+| 0 | RouteCameras | `RouteCameras (0x2A)` 测速点/电子眼列表 |
+| 1 | RouteLights | `RouteLights (0x2B)` 红绿灯列表与灯数 |
+| 2 | MapSceneFeatures | `MapScene` 尾部水面/绿地 feature 段 |
+| 3 | GhostRoute | `GhostRoute (0x2C)` ghost 原路线 |
+| 4 | NavExtras | `NavExtras (0x2D)` curveOn/progOn/tripOn/cleanOn、到达时刻、FASTER ROUTE |
+| 5 | AheadLaneGroups | `AheadGuidance` 尾部 laneBg/laneFr 两组车道方向 |
+
+协商流程与兼容性：
+
+- 握手完成后**手机先发** `CapabilityExt(role=Phone)`；圆屏只在收到手机的
+  `CapabilityExt` 后回送 `CapabilityExt(role=Device)`。
+- 设备绝不无条件广播本消息：旧手机从不发送，也就永远收不到设备应答——
+  旧 App 收到未知消息号会触发传输恢复（重连），因此设备→手机的新消息
+  只能在确认对端是新版本后发送。
+- 手机未收到应答时按 `extensions = 0` 处理：不发送任何 T3 新消息与扩展段，
+  旧固件与旧 App 的行为完全不变。
+- `extensions` 的未知位必须按 0 忽略，不校验掩码：后续新增能力位时，
+  旧端仍可与新端完成协商（只是不启用新功能）。
+- 重连/换 `session_id` 后必须重新协商。
+
+### 6.13 RouteCameras (`0x2A`, 手机→设备)
+
+路线上的测速点/电子眼列表，对应原版 `#c`（小地图电子眼图标，最多 6 个）与
+`#k`（测速牌限速 + 距离行 `distText(camDist)`）；monav 侧供电子眼主卡与
+secondary chip 的距离、图标与限速牌。完整替换语义：`camera_count = 0` 清空。
+
+```text
+u8  revision
+u8  coordinate_system       固定 2 = GCJ-02
+u32 route_token             与 NavigationSnapshot 一致，非零
+u32 route_generation        与 NavigationSnapshot 一致，非零
+u8  camera_count            0..16
+repeat camera_count:
+  u8  kind                  0 Fixed 固定测速, 1 Mobile 移动测速,
+                            2 RedLight 闯红灯/电子眼, 3 Section 区间测速,
+                            4 Distance 距离测速, 5 Other
+  u8  limit_kph             限速 km/h；0 = 未知
+  u24 route_offset_m        沿完整路线距起点，与 route_progress_m 同基准
+  i32 position_lat_e6       绝对 GCJ-02
+  i32 position_lon_e6
+```
+
+- 距离由设备算：`前方距离 = route_offset_m - NavigationSnapshot.route_progress_m`；
+  小于当前进度的点视为已通过（测速牌距离行、monav `camD` 同源）。
+- `kind` 编号与 monav `CamKind` 逐项对齐，固件可直接映射，无需再转换。
+- token/generation 不匹配当前快照时整条消息丢弃；导航结束或换路由时手机
+  发 `camera_count = 0` 清空，固件也应在快照失去路线时自行清空。
+- 建议不请求 ACK：列表与快照一样新者覆盖旧者。
+- 兼容性：未知消息号在旧固件按既有惯例记日志丢弃；本消息未协商时不应发送。
+
+### 6.14 RouteLights (`0x2B`, 手机→设备)
+
+路线上的红绿灯位置列表 + 前方灯数，对应原版路线点尾部的红绿灯段
+（`drawMapLights` 画图标）、行程行 `#e` 的灯数与 `#g` 的下一个灯距离。
+单灯的灯色/倒计时仍走 `AheadGuidance`（只覆盖最近一个灯）。
+
+```text
+u8  revision
+u8  coordinate_system       固定 2 = GCJ-02
+u32 route_token             与 NavigationSnapshot 一致，非零
+u32 route_generation        与 NavigationSnapshot 一致，非零
+u16 lights_ahead            前方（未通过）红绿灯总数；0 = 无或未知
+u8  light_count             0..32（本消息携带的条数）
+repeat light_count:
+  u24 route_offset_m        沿完整路线距起点，与 route_progress_m 同基准
+  i32 position_lat_e6       绝对 GCJ-02
+  i32 position_lon_e6
+```
+
+- 行程行的「灯数」直接用 `lights_ahead`：它统计的是剩余路线上的全部灯，
+  可以大于 `light_count`（列表只发前方一段时总数仍准确）。
+- `route_offset_m < route_progress_m` 的灯视为已通过，`drawMapLights` 不画；
+  最近一个未通过的灯即 monav light chip 的对象（灯色/倒计时取
+  `AheadGuidance.signal*`）。
+- `light_count = 0` 清空；token/generation 不匹配时整条丢弃。
+- 兼容性同 RouteCameras：旧固件按未知消息号丢弃，未协商不发送。
+
+### 6.15 GhostRoute (`0x2C`, 手机→设备)
+
+ghost 原路线（原版 `#Q` 的 routeGhost / `parseGhost`）：换路前的原路线以
+橙色细线画在导航路线之下。编码沿用 `RouteGeometry` 的模式——分块字段 +
+首点绝对 GCJ-02、后续点 svarint 相对前一点；`ghost_token` 是本消息自己的
+原子替换令牌（与 `route_token` 无关）。
+
+```text
+u8  revision
+u8  coordinate_system       固定 2 = GCJ-02
+u32 ghost_token             每次新原路线非零；clear 时为 0
+u8  flags                   bit0 clear = 清空已提交 ghost（原版 `#o`）；
+                            其余位必须为 0
+u16 chunk_index             从 0 开始
+u16 chunk_count             >=1
+u16 first_point_index
+u16 total_point_count       2..6000（与原版 GHOST_PTS 对齐）
+i32 view_origin_lat_e6
+i32 view_origin_lon_e6
+u8  point_count             0..128；clear 时必须为 0
+[非 clear] i32 first_lat_e6
+[非 clear] i32 first_lon_e6
+[非 clear] svarint remaining_lat_delta_e6[]
+[非 clear] svarint remaining_lon_delta_e6[]
+```
+
+- 分块规则与 `RouteGeometry` 完全一致：按序到达、首块 `first_point_index=0`、
+  末块正好结束在 `total_point_count`，全部 chunk 的 token/origin/count 一致后
+  才原子替换已提交 ghost；更高 token 的 chunk 0 可放弃旧 staging。
+- `flags bit0 = 1` 是清空包：所有点计数为 0、`ghost_token = 0`，设备清掉
+  已提交 ghost 后即可丢弃（原版 `#o` 的等价物）。
+- 换路时手机发新 `ghost_token` 的完整分块，或发清空包；固件在快照失去
+  路线时也应自行清空。
+- 兼容性：未知消息号在旧固件按既有惯例丢弃；未协商 `CapabilityExtGhostRoute`
+  时不应发送。
+
+### 6.16 NavExtras (`0x2D`, 手机→设备, 固定 16 字节)
+
+导航页扩展状态：原版 `#Q curveOn`、`#M1/#M0 progOn`、`#e tripOn`、
+`#w cleanOn`、`#f fasterAt/fasterMin` 与 ETA 到达时刻的统一落点。
+行程行所需的其余数据都在既有消息里：剩余米 `remaining_distance_m`、
+全程米 `total_distance_m`、灯数 `RouteLights.lights_ahead`。
+
+```text
+u8  revision
+u32 route_token             0 = 无路线（只携带全局开关）
+u32 route_generation        与 route_token 同为 0 或同为非零
+u16 flags                   bit0 curveOn 弯道着色
+                            bit1 progOn 路程进度环
+                            bit2 tripOn 底部行程行
+                            bit3 cleanOn 清爽模式
+                            其余位必须为 0
+u32 arrival_unix_s          ETA 到达时刻（unix 秒），0 = 未知；
+                            非 0 必须 >= 1600000000
+u8  faster_min              FASTER ROUTE -Nmin，0 = 无提示，1..240 分钟
+```
+
+- `route_token/generation` 非零时，`arrival_unix_s`、`faster_min` 只在与当前
+  快照一致时生效；`route_token = 0` 时这两个字段必须为 0（无路线不谈到达）。
+- `flags` 是显示开关，收到即应用，不依赖路线匹配（`cleanOn` 在无路线时也
+  有效）；手机应在换路、结束导航时重发当前值。
+- `arrival_unix_s` 由手机直接下发；设备本地时钟小于 1600000000 时退回
+  `remaining_duration_s` 现算（既有行为不变）。
+- `faster_min` 的跳变即提示时机：设备把「0 → 非 0」的跳变当作 fasterAt
+  起点（与原版收到 `#f` 就盖时间戳一致），保持同一数值不刷新计时，
+  30 秒后由固件自行隐藏；`faster_min = 0` 清除提示。原版在重算路线时
+  由手机把 `faster_min` 置 0。
+- 兼容性：未知消息号在旧固件按既有惯例丢弃；未协商
+  `CapabilityExtNavExtras` 时不应发送。
+
+### 6.17 T3 扩展的兼容性总述
+
+- 本批新增消息（`0x29`..`0x2D`）全部是新消息号：旧固件对未知消息号按
+  既有惯例记日志丢弃，不影响既有导航；`CapabilityExt` 又保证新手机在
+  确认设备支持之前根本不会发送它们。
+- 既有消息只做**包尾可选段**扩展（`MapScene` feature 段、`AheadGuidance`
+  laneBg/laneFr）：旧包不带这些字节，新固件解码结果与旧格式逐字节一致；
+  带扩展的包只有在协商后才发送，旧固件即使收到也只以 `TrailingPayload`
+  拒收该条消息，不会崩溃、不会部分更新。
+- `validate()` 继续接受所有既有取值（含 `nav_style` 的 0/17/20/24、
+  `Maneuver`/`TrafficLevel`/`LaneTurn` 全部旧码值），只对新增字段做
+  范围校验；旧手机发的旧包在新固件上行为不变。
+- 未在本批出现的第 12 项（行程行半透明底与分色）是纯固件绘制，不需要
+  协议字段，由 T3b 实现。
 
 ## 7. Display Snapshot 到共享 NavSnapshot
 
