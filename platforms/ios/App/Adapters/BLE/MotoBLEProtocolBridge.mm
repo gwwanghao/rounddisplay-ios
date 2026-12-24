@@ -29,6 +29,44 @@ std::int32_t CoordinateE6(double value) {
       std::clamp(std::round(value * 1'000'000.0), minimum, maximum));
 }
 
+// ---- T3 扩展（0x29..0x2D）入参闸门 ----
+// ble_protocol.cpp:13 的 kMaximumU24 是编译单元私有常量，头文件里没有，
+// 所以桥接层自己写死同一个值：u24 是 route_offset_m 的线上宽度。
+constexpr std::uint32_t kBridgeMaximumU24 = 0x00FF'FFFFU;
+
+// CoordinateE6 会把越界值静默钳到 int32 边界，等于把「这个点不在地球上」
+// 伪装成一个合法坐标。shared 的 valid_geo_point（ble_protocol.cpp:293-298）
+// 只认 ±90'000'000 / ±180'000'000，这里在转换成 E6 之前先按同一区间判一次。
+bool ValidDegrees(double latitude_deg, double longitude_deg) {
+  return std::isfinite(latitude_deg) && std::isfinite(longitude_deg) &&
+         latitude_deg >= -90.0 && latitude_deg <= 90.0 &&
+         longitude_deg >= -180.0 && longitude_deg <= 180.0;
+}
+
+// 沿整条路线的绝对米 → 线上 u24。NaN/Inf/负数/超过 0xFFFFFF 一律拒绝，
+// 免得固件拿一个被截断的偏移算「前方距离」。
+bool ValidRouteOffsetM(double value, std::uint32_t &out) {
+  if (!std::isfinite(value) || value < 0.0 ||
+      value > static_cast<double>(kBridgeMaximumU24)) {
+    return false;
+  }
+  out = static_cast<std::uint32_t>(std::round(value));
+  return true;
+}
+
+// 手机端数据问题（条数超上限、偏移超 u24、坐标非有限）在桥接层就返回 NSError：
+// encode_message 一旦跑起来就会消耗一个消息序号，失败还要在 Swift 侧触发一次
+// 传输恢复，为一条本该丢掉的脏数据重连整条链路并不划算。
+NSError *InputError(moto::ble::Error error, NSString *reason) {
+  return [NSError errorWithDomain:kMotoBLEErrorDomain
+                             code:static_cast<NSInteger>(error)
+                         userInfo:@{
+                           NSLocalizedDescriptionKey :
+                               [NSString stringWithFormat:@"BLE v1 input: %@",
+                                                          reason ?: @"rejected"]
+                         }];
+}
+
 // 通知正文常被 App 写成几百字节；按协议上限截断到完整 UTF-8 边界，
 // 避免 validator 直接拒绝整条消息。
 std::string TruncateUTF8(NSString *value, std::size_t limit) {
@@ -324,6 +362,11 @@ moto::ble::MapBuildingClass MapBuildingClassFromName(NSString *name) {
   return moto::ble::MapBuildingClass::Generic;
 }
 
+moto::ble::MapFeatureClass MapFeatureClassFromName(NSString *name) {
+  if ([name isEqualToString:@"green"]) return moto::ble::MapFeatureClass::Green;
+  return moto::ble::MapFeatureClass::Water;
+}
+
 moto::ble::MapScene MapSceneFromInput(MotoBLEMapSceneInput *input) {
   moto::ble::MapScene scene;
   scene.scene_revision = input.sceneRevision;
@@ -349,6 +392,16 @@ moto::ble::MapScene MapSceneFromInput(MotoBLEMapSceneInput *input) {
       building.points.push_back({point.latitudeE6, point.longitudeE6});
     }
     scene.buildings.push_back(std::move(building));
+  }
+  scene.features.reserve(input.features.count);
+  for (MotoBLEMapFeatureInput *source in input.features) {
+    moto::ble::MapFeature feature;
+    feature.feature_class = MapFeatureClassFromName(source.className);
+    feature.points.reserve(source.points.count);
+    for (MotoBLEMapPointInput *point in source.points) {
+      feature.points.push_back({point.latitudeE6, point.longitudeE6});
+    }
+    scene.features.push_back(std::move(feature));
   }
   return scene;
 }
@@ -521,6 +574,17 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
 }
 @end
 
+@implementation MotoBLEMapFeatureInput
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _className = @"water";
+    _points = @[];
+  }
+  return self;
+}
+@end
+
 @implementation MotoBLEAheadGuidanceInput
 
 - (instancetype)init {
@@ -540,6 +604,67 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   if (self) {
     _roads = @[];
     _buildings = @[];
+    _features = @[];
+  }
+  return self;
+}
+@end
+
+@implementation MotoBLECapabilityExtInput
+@end
+
+@implementation MotoBLECameraItem
+@end
+
+@implementation MotoBLERouteCamerasInput
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    // 空数组 = 完整替换语义下的「清空列表」（ble-navigation-v1.md:558）。
+    _cameras = @[];
+  }
+  return self;
+}
+@end
+
+@implementation MotoBLERouteLightItem
+@end
+
+@implementation MotoBLERouteLightsInput
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _lights = @[];
+  }
+  return self;
+}
+@end
+
+@implementation MotoBLEGhostRouteInput
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    // 非 clear 包的最小合法分块就是一块装全部点；clear 包这几个字段由
+    // encodeGhostRoute: 强制改写成 0/1/0/0。
+    _chunkCount = 1;
+    _points = @[];
+  }
+  return self;
+}
+@end
+
+@implementation MotoBLENavExtrasInput
+@end
+
+@implementation MotoBLERasterTileChunkInput
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _mosaicWidth = moto::ble::kRasterMosaicSize;
+    _mosaicHeight = moto::ble::kRasterMosaicSize;
+    _pixelsPerMeterX100 = 57;
+    _format = 1;
+    _data = [NSData data];
   }
   return self;
 }
@@ -614,6 +739,8 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
 @property(nonatomic, readwrite, nullable) MotoBLEAcknowledgement *acknowledgement;
 @property(nonatomic, readwrite, nullable) MotoBLEDeviceCommand *deviceCommand;
 @property(nonatomic, readwrite, nullable) MotoBLETouchGesture *touchGesture;
+@property(nonatomic, readwrite) BOOL hasCapabilityExt;
+@property(nonatomic, readwrite) uint32_t peerExtensions;
 @end
 
 @implementation MotoBLEInboundMessage
@@ -705,6 +832,75 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
 
 + (uint32_t)navigationThemeGtaCapability {
   return moto::ble::CapabilityNavigationThemeGta;
+}
+
+// T3 扩展能力位：0x29 CapabilityExt 的 u32 extensions，编号从 bit0 重新起算
+// （ble_protocol.hpp:391-406）。这些位不在 ConnectionStatus.capabilities 里，
+// 只有设备回送 CapabilityExt 之后才可以按位取用。
++ (uint32_t)routeCamerasExtension {
+  return moto::ble::CapabilityExtRouteCameras;  // hpp:393 bit0
+}
+
++ (uint32_t)routeLightsExtension {
+  return moto::ble::CapabilityExtRouteLights;  // hpp:395 bit1
+}
+
++ (uint32_t)mapSceneFeaturesExtension {
+  return moto::ble::CapabilityExtMapSceneFeatures;  // hpp:397 bit2
+}
+
++ (uint32_t)ghostRouteExtension {
+  return moto::ble::CapabilityExtGhostRoute;  // hpp:399 bit3
+}
+
++ (uint32_t)navExtrasExtension {
+  return moto::ble::CapabilityExtNavExtras;  // hpp:402 bit4
+}
+
++ (uint32_t)aheadLaneGroupsExtension {
+  return moto::ble::CapabilityExtAheadLaneGroups;  // hpp:404 bit5
+}
+
++ (uint32_t)rasterTilesExtension {
+  return moto::ble::CapabilityExtRasterTiles;
+}
+
++ (uint32_t)knownCapabilityExtensions {
+  return moto::ble::kKnownCapabilityExt;  // hpp:408-411
+}
+
+// 容量与取值下限：与上面 encode 分支里的拒绝判据同源（hpp:63-78），调用方按它们
+// 截断，避免整条消息因为多一个点被 validator 丢掉。
++ (NSUInteger)maximumRouteCameras {
+  return moto::ble::kMaxRouteCameras;  // hpp:63
+}
+
++ (NSUInteger)maximumRouteLights {
+  return moto::ble::kMaxRouteLights;  // hpp:64
+}
+
++ (NSUInteger)maximumGhostPointsPerChunk {
+  return moto::ble::kMaxGhostPointsPerChunk;  // hpp:70
+}
+
++ (NSUInteger)maximumGhostPointsTotal {
+  return moto::ble::kMaxGhostPointsTotal;  // hpp:71
+}
+
++ (uint8_t)maximumFasterMin {
+  return moto::ble::kMaxFasterMin;  // hpp:73
+}
+
++ (uint32_t)minimumArrivalUnixS {
+  return moto::ble::kMinArrivalUnixS;  // hpp:78
+}
+
++ (uint8_t)maximumCameraKind {
+  return static_cast<uint8_t>(moto::ble::CameraKind::Other);  // hpp:702-709
+}
+
++ (double)maximumRouteOffsetMetres {
+  return static_cast<double>(kBridgeMaximumU24);  // 与 ValidRouteOffsetM 同源
 }
 
 + (uint32_t)cameraPreRecordingCapability {
@@ -966,6 +1162,19 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   style.time_format = input.timeFormat;
   style.time_size = input.timeSize;
   style.time_color = input.timeColor & 0xFFFFFFU;
+  style.progress_arc_pos = input.progressArcPos;
+  style.speed_size = input.speedSize;
+  style.road_name_size = input.roadNameSize;
+  style.hide_mask = input.hideMask;
+  style.arc_dot_px = input.arcDotPx;
+  style.arc_margin_px = input.arcMarginPx;
+  style.arc_dot_color = input.arcDotColor & 0xFFFFFFU;
+  style.map_block = input.mapBlock & 0xFFFFFFU;
+  style.map_park = input.mapPark & 0xFFFFFFU;
+  style.map_water = input.mapWater & 0xFFFFFFU;
+  style.route_shadow = input.routeShadow & 0xFFFFFFU;
+  style.remain_border_px = input.remainBorderPx;
+  style.remain_border = input.remainBorder & 0xFFFFFFU;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{style},
                        0, error);
@@ -1222,6 +1431,376 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
                        error);
 }
 
+// ---- T3 扩展（0x29..0x2D）编码入口 ----
+// 五条消息的二进制拼接全部由 moto::ble::encode_message 完成（见上面的
+// EncodeMessage），这里只做 ObjC 输入 → shared 结构体成员的映射与入参闸门。
+
+- (NSArray<NSData *> *)encodeCapabilityExt:(MotoBLECapabilityExtInput *)input
+                                              error:(NSError **)error {
+  // ble_protocol.hpp:415-422
+  //   struct CapabilityExt {
+  //     EndpointRole role = EndpointRole::Phone;
+  //     std::uint32_t extensions = 0;
+  //   };
+  moto::ble::CapabilityExt ext;
+  // 手机先发是协商的前提：固件只在收到 role=Phone 的本消息后才回送自己的
+  // extensions（ble-navigation-v1.md:525-529），且 role 必须落在
+  // EndpointRole::Phone/Device 之内（ble_protocol.cpp:956-960）。
+  ext.role = moto::ble::EndpointRole::Phone;
+  ext.extensions = static_cast<std::uint32_t>(input.extensions);
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{ext}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeRouteCameras:(MotoBLERouteCamerasInput *)input
+                                             error:(NSError **)error {
+  // ble_protocol.hpp:711-739
+  //   struct RouteCamera {
+  //     CameraKind kind = CameraKind::Other;
+  //     std::uint8_t limit_kph = 0;
+  //     std::uint32_t route_offset_m = 0;
+  //     GeoPointE6 position;
+  //   };
+  //   struct RouteCameras {
+  //     CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+  //     std::uint32_t route_token = 0;
+  //     std::uint32_t route_generation = 0;
+  //     std::vector<RouteCamera> cameras;
+  //   };
+  if (input.routeToken == 0 || input.routeGeneration == 0) {
+    // 固件对 token/generation 为 0 或与当前快照不同代的整条消息直接丢弃
+    // （ble_protocol.cpp:966-968），所以没有路线时根本不该发这条消息。
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"route cameras needs the snapshot's token/generation");
+    }
+    return nil;
+  }
+  if (input.cameras.count > moto::ble::kMaxRouteCameras) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::TooManyItems,
+                          @"route cameras count exceeds kMaxRouteCameras(16)");
+    }
+    return nil;
+  }
+  moto::ble::RouteCameras message;
+  message.coordinate_system = moto::ble::CoordinateSystem::Gcj02;
+  message.route_token = input.routeToken;
+  message.route_generation = input.routeGeneration;
+  message.cameras.reserve(input.cameras.count);
+  for (MotoBLECameraItem *item in input.cameras) {
+    if (item.kind > static_cast<uint8_t>(moto::ble::CameraKind::Other)) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::InvalidEnum,
+                            @"camera kind must be 0..5 (CameraKind)");
+      }
+      return nil;
+    }
+    if (item.limitKPH > 0xFFU) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"camera limit_kph does not fit in u8");
+      }
+      return nil;
+    }
+    std::uint32_t offset_m = 0;
+    if (!ValidRouteOffsetM(item.routeOffsetM, offset_m)) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"camera route_offset_m must be finite and <= u24");
+      }
+      return nil;
+    }
+    if (!ValidDegrees(item.latitudeDeg, item.longitudeDeg)) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"camera position is not a finite GCJ-02 degree pair");
+      }
+      return nil;
+    }
+    moto::ble::RouteCamera camera;
+    camera.kind = static_cast<moto::ble::CameraKind>(item.kind);
+    camera.limit_kph = static_cast<std::uint8_t>(item.limitKPH);
+    camera.route_offset_m = offset_m;
+    camera.position = {CoordinateE6(item.latitudeDeg),
+                       CoordinateE6(item.longitudeDeg)};
+    message.cameras.push_back(camera);
+  }
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(message)}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeRouteLights:(MotoBLERouteLightsInput *)input
+                                            error:(NSError **)error {
+  // ble_protocol.hpp:744-769
+  //   struct RouteLight {
+  //     std::uint32_t route_offset_m = 0;
+  //     GeoPointE6 position;  // 绝对 GCJ-02
+  //   };
+  //   struct RouteLights {
+  //     CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+  //     std::uint32_t route_token = 0;
+  //     std::uint32_t route_generation = 0;
+  //     std::uint16_t lights_ahead = 0;
+  //     std::vector<RouteLight> lights;
+  //   };
+  if (input.routeToken == 0 || input.routeGeneration == 0) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"route lights needs the snapshot's token/generation");
+    }
+    return nil;
+  }
+  if (input.lights.count > moto::ble::kMaxRouteLights) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::TooManyItems,
+                          @"route lights count exceeds kMaxRouteLights(32)");
+    }
+    return nil;
+  }
+  moto::ble::RouteLights message;
+  message.coordinate_system = moto::ble::CoordinateSystem::Gcj02;
+  message.route_token = input.routeToken;
+  message.route_generation = input.routeGeneration;
+  message.lights_ahead = input.lightsAhead;
+  message.lights.reserve(input.lights.count);
+  for (MotoBLERouteLightItem *item in input.lights) {
+    std::uint32_t offset_m = 0;
+    if (!ValidRouteOffsetM(item.routeOffsetM, offset_m)) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"light route_offset_m must be finite and <= u24");
+      }
+      return nil;
+    }
+    if (!ValidDegrees(item.latitudeDeg, item.longitudeDeg)) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"light position is not a finite GCJ-02 degree pair");
+      }
+      return nil;
+    }
+    moto::ble::RouteLight light;
+    light.route_offset_m = offset_m;
+    light.position = {CoordinateE6(item.latitudeDeg),
+                      CoordinateE6(item.longitudeDeg)};
+    message.lights.push_back(light);
+  }
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(message)}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeGhostRoute:(MotoBLEGhostRouteInput *)input
+                                           error:(NSError **)error {
+  // ble_protocol.hpp:774-795
+  //   struct GhostRoute {
+  //     CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+  //     std::uint32_t ghost_token = 0;
+  //     std::uint8_t flags = 0;
+  //     std::uint16_t chunk_index = 0;
+  //     std::uint16_t chunk_count = 1;
+  //     std::uint16_t first_point_index = 0;
+  //     std::uint16_t total_point_count = 0;
+  //     GeoPointE6 view_origin;
+  //     std::vector<GeoPointE6> points;
+  //   };
+  moto::ble::GhostRoute message;
+  message.coordinate_system = moto::ble::CoordinateSystem::Gcj02;
+  // 两种包在线上都要带 view_origin，所以先统一判一次：非有限的 double 转 E6
+  // 是未定义行为，绝不能带着 NaN 进 CoordinateE6。
+  if (!ValidDegrees(input.viewOriginLatitudeDeg, input.viewOriginLongitudeDeg)) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"ghost view_origin is not a finite GCJ-02 degree pair");
+    }
+    return nil;
+  }
+  if (input.clear) {
+    // 清空包（原版 `#o`）：ble_protocol.cpp:1010-1017 要求 ghost_token/chunk_index/
+    // first_point_index/total_point_count 全为 0、chunk_count = 1、points 为空。
+    if (input.points.count != 0 || input.totalPointCount != 0 ||
+        input.chunkIndex != 0 || input.chunkCount != 1 ||
+        input.firstPointIndex != 0 || input.ghostToken != 0) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"ghost clear packet must carry zero point counts");
+      }
+      return nil;
+    }
+    message.ghost_token = 0;
+    message.flags = moto::ble::kGhostRouteClear;  // hpp:797 bit0
+    message.chunk_index = 0;
+    message.chunk_count = 1;
+    message.first_point_index = 0;
+    message.total_point_count = 0;
+    message.view_origin = {CoordinateE6(input.viewOriginLatitudeDeg),
+                           CoordinateE6(input.viewOriginLongitudeDeg)};
+    return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                         moto::ble::Message{std::move(message)}, 0, error);
+  }
+
+  // 非清空包：分块规则与 RouteGeometry 完全一致，逐条对齐
+  // ble_protocol.cpp:1019-1046，任何一条不满足就整块拒绝——固件对失配块
+  // 直接 InvalidState 并丢掉整个 staging，半截 ghost 永远不该出门。
+  const std::size_t point_count = input.points.count;
+  if (input.ghostToken == 0 || input.chunkCount == 0 ||
+      input.chunkIndex >= input.chunkCount) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"ghost token/chunk_index/chunk_count is invalid");
+    }
+    return nil;
+  }
+  if (input.totalPointCount < 2 ||
+      input.totalPointCount > moto::ble::kMaxGhostPointsTotal) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"ghost total_point_count must be 2..6000");
+    }
+    return nil;
+  }
+  if (input.chunkCount > input.totalPointCount ||
+      input.firstPointIndex > input.totalPointCount || point_count == 0 ||
+      point_count > moto::ble::kMaxGhostPointsPerChunk ||
+      static_cast<std::size_t>(input.firstPointIndex) + point_count >
+          input.totalPointCount) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"ghost chunk window exceeds total_point_count or 128 points");
+    }
+    return nil;
+  }
+  const bool is_last_chunk =
+      static_cast<std::uint32_t>(input.chunkIndex) + 1 == input.chunkCount;
+  const std::size_t end_index =
+      static_cast<std::size_t>(input.firstPointIndex) + point_count;
+  if ((input.chunkIndex == 0 && input.firstPointIndex != 0) ||
+      (input.chunkIndex != 0 && input.firstPointIndex == 0) ||
+      (!is_last_chunk && end_index >= input.totalPointCount) ||
+      (is_last_chunk && end_index != input.totalPointCount)) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"ghost chunks must be contiguous and end exactly at total_point_count");
+    }
+    return nil;
+  }
+  message.ghost_token = input.ghostToken;
+  message.flags = 0;
+  message.chunk_index = input.chunkIndex;
+  message.chunk_count = input.chunkCount;
+  message.first_point_index = input.firstPointIndex;
+  message.total_point_count = input.totalPointCount;
+  message.view_origin = {CoordinateE6(input.viewOriginLatitudeDeg),
+                         CoordinateE6(input.viewOriginLongitudeDeg)};
+  message.points.reserve(point_count);
+  for (MotoNavPointValue *point in input.points) {
+    if (!ValidDegrees(point.latitudeDeg, point.longitudeDeg)) {
+      if (error != nullptr) {
+        *error = InputError(moto::ble::Error::OutOfRange,
+                            @"ghost point is not a finite GCJ-02 degree pair");
+      }
+      return nil;
+    }
+    message.points.push_back(
+        {CoordinateE6(point.latitudeDeg), CoordinateE6(point.longitudeDeg)});
+  }
+  // 请求 ACK：固件装配 ghost 的分块是严格首尾相接的，任何一块错位就返回
+  // AckStatus::InvalidState 并清空 staging（phone_nav_bridge.cpp consume_ghost）。
+  // 手机只有拿到这个状态才能「整条重发」，静默丢块会让圆屏永远缺一条 ghost。
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(message)},
+                       moto::ble::AckRequested, error);
+}
+
+- (NSArray<NSData *> *)encodeNavExtras:(MotoBLENavExtrasInput *)input
+                                          error:(NSError **)error {
+  // ble_protocol.hpp:817-836
+  //   struct NavExtras {
+  //     std::uint32_t route_token = 0;
+  //     std::uint32_t route_generation = 0;
+  //     std::uint16_t flags = 0;
+  //     std::uint32_t arrival_unix_s = 0;
+  //     std::uint8_t faster_min = 0;
+  //   };
+  if ((input.flags & ~moto::ble::kKnownNavExtrasFlags) != 0U) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"nav extras flags has unknown bits (bit0..3 only)");
+    }
+    return nil;
+  }
+  if ((input.routeToken == 0) != (input.routeGeneration == 0)) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"nav extras token/generation must both be zero or both non-zero");
+    }
+    return nil;
+  }
+  if (input.fasterMin > moto::ble::kMaxFasterMin) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"nav extras faster_min exceeds kMaxFasterMin(240)");
+    }
+    return nil;
+  }
+  // 到达时刻要么 0（未知，固件退回 remaining_duration_s 现算），要么是已经
+  // 同步过的 epoch（ble_protocol.cpp:1058-1061）。
+  if (input.arrivalUnixS != 0 &&
+      input.arrivalUnixS < moto::ble::kMinArrivalUnixS) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"nav extras arrival_unix_s must be 0 or >= 1600000000");
+    }
+    return nil;
+  }
+  if (input.routeToken == 0 &&
+      (input.arrivalUnixS != 0 || input.fasterMin != 0)) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::OutOfRange,
+                          @"nav extras without a route must not carry arrival/faster");
+    }
+    return nil;
+  }
+  moto::ble::NavExtras extras;
+  extras.route_token = input.routeToken;
+  extras.route_generation = input.routeGeneration;
+  extras.flags = input.flags;
+  extras.arrival_unix_s = input.arrivalUnixS;
+  extras.faster_min = input.fasterMin;
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{extras}, 0, error);
+}
+
+- (NSArray<NSData *> *)encodeRasterTileChunk:(MotoBLERasterTileChunkInput *)input
+                                       error:(NSError **)error {
+  if (input == nil) {
+    if (error != nullptr) {
+      *error = InputError(moto::ble::Error::InvalidArgument,
+                          @"raster tile input is nil");
+    }
+    return nil;
+  }
+  moto::ble::RasterTileChunk chunk;
+  chunk.revision = input.revision;
+  chunk.tile_x = input.tileX;
+  chunk.tile_y = input.tileY;
+  chunk.mosaic_width = input.mosaicWidth;
+  chunk.mosaic_height = input.mosaicHeight;
+  chunk.offset = input.offset;
+  chunk.total_bytes = input.totalBytes;
+  chunk.origin_lat_e6 = input.originLatE6;
+  chunk.origin_lon_e6 = input.originLonE6;
+  chunk.pixels_per_meter_x100 = input.pixelsPerMeterX100;
+  chunk.format = input.format;
+  chunk.flags = input.flags;
+  if (input.data.length > 0) {
+    const auto *bytes = static_cast<const std::uint8_t *>(input.data.bytes);
+    chunk.data.assign(bytes, bytes + input.data.length);
+  }
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{chunk}, 0, error);
+}
+
 - (NSData *)encodeNavigationPayloadForGoldenCheck:(MotoBLENavigationSnapshotInput *)input
                                               error:(NSError **)error {
   const auto payload =
@@ -1310,6 +1889,23 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
     value.y = gesture->y;
     value.scale = gesture->scale;
     inbound.touchGesture = value;
+    return inbound;
+  }
+
+  if (const auto *ext =
+          std::get_if<moto::ble::CapabilityExt>(&decoded.value)) {
+    // ble_protocol.hpp:415-422
+    //   struct CapabilityExt {
+    //     EndpointRole role = EndpointRole::Phone;
+    //     std::uint32_t extensions = 0;
+    //   };
+    // 解码由 shared 完成（ble_protocol.cpp:2165-2172 与 dispatch 3025-3026），
+    // 这里只取字段。手机的宣告是 role=Phone 自己发的，只有 role=Device 这一份
+    // 才是设备的能力清单；万一收到别的 role 就整条忽略，peerExtensions 保持 0。
+    if (ext->role == moto::ble::EndpointRole::Device) {
+      inbound.hasCapabilityExt = YES;
+      inbound.peerExtensions = ext->extensions;
+    }
     return inbound;
   }
 

@@ -1,4 +1,5 @@
 import Foundation
+import MotoNavigationCore
 import XCTest
 @testable import MOTO_GPS
 
@@ -243,6 +244,62 @@ final class BLEWritePumpPolicyTests: XCTestCase {
             sequence: UInt16(frame[4]) | (UInt16(frame[5]) << 8),
             isStart: frame[3] & 0x01 != 0
         )
+    }
+
+    /// 0x2C 的分块接龙：`first_point_index` 必须等于前面所有块的点数之和，且
+    /// chunk_count/total_point_count 与切块结果自洽，否则固件按
+    /// ble-navigation-v1.md:606-621 整条丢弃。
+    func testGhostChunkingKeepsContiguousIndexChain() {
+        func points(_ count: Int) -> [GCJ02Point] {
+            (0 ..< count).map {
+                GCJ02Point(longitudeDeg: 116.0 + Double($0) * 0.0001,
+                           latitudeDeg: 39.0 + Double($0) * 0.0001)
+            }
+        }
+        let source = points(300)
+        let chunks = ESP32BLECentral.ghostChunks(source, perChunk: 128)
+        XCTAssertEqual(chunks.map(\.count), [128, 128, 44])
+        var firstPointIndex = 0
+        for chunk in chunks {
+            // 每块的首点对得上接龙位置，正是固件判定「这块属于这条 ghost」的依据。
+            XCTAssertEqual(chunk.first!, source[firstPointIndex])
+            firstPointIndex += chunk.count
+        }
+        XCTAssertEqual(firstPointIndex, 300)
+        XCTAssertEqual(chunks.flatMap { $0 }, source)
+    }
+
+    func testGhostChunkingCoversExactMultipleAndShortInputs() {
+        XCTAssertEqual(ESP32BLECentral.ghostChunks([], perChunk: 128).count, 0)
+        XCTAssertEqual(ESP32BLECentral.ghostChunks(
+            (0 ..< 2).map { GCJ02Point(longitudeDeg: Double($0), latitudeDeg: 0) },
+            perChunk: 128
+        ).map(\.count), [2])
+        XCTAssertEqual(ESP32BLECentral.ghostChunks(
+            (0 ..< 256).map { GCJ02Point(longitudeDeg: Double($0), latitudeDeg: 0) },
+            perChunk: 128
+        ).map(\.count), [128, 128])
+    }
+
+    /// 链路预算降采样：只删点，首尾必须保留，否则 ghost 的起点/终点会漂移。
+    func testGhostDecimationKeepsEndpointsAndOrder() {
+        let source = (0 ..< 1000).map {
+            GCJ02Point(longitudeDeg: Double($0) * 0.0001, latitudeDeg: 0)
+        }
+        let thinned = ESP32BLECentral.decimate(source, to: 512)
+        XCTAssertEqual(thinned.count, 512)
+        XCTAssertEqual(thinned.first!, source.first!)
+        XCTAssertEqual(thinned.last!, source.last!)
+        XCTAssertGreaterThan(thinned.count, 1)
+        // 顺序单调（不重排），且是原序列的子序列。
+        var cursor = 0
+        for point in thinned {
+            guard let found = source[cursor...].firstIndex(of: point) else {
+                return XCTFail("降采样引入了不在原序列中的点")
+            }
+            cursor = found
+        }
+        XCTAssertEqual(ESP32BLECentral.decimate(source, to: 1000).count, 1000)
     }
 
     private enum FrameParseError: Error {

@@ -184,6 +184,70 @@ public struct TrafficSegment: Codable, Equatable, Sendable {
     }
 }
 
+/// A speed camera / enforcement point on the route, for `RouteCameras (0x2A)`
+/// (shared/protocol/ble-navigation-v1.md:537-566).
+///
+/// `kind` deliberately stays a raw `UInt8` so it maps 1:1 onto
+/// `moto::ble::CameraKind`
+/// (shared/ble_protocol/include/moto/ble_protocol/ble_protocol.hpp:702-709):
+/// 0 Fixed 固定测速, 1 Mobile 移动测速, 2 RedLight 闯红灯/电子眼,
+/// 3 Section 区间测速, 4 Distance 距离测速, 5 Other.
+/// Providers must never invent a kind: an unmappable camera is dropped.
+public struct RouteCamera: Codable, Equatable, Sendable {
+    public let kind: UInt8
+    /// km/h; `nil` means unknown, which the wire encodes as `limit_kph = 0`
+    /// (ble_protocol.hpp:713-714) so the round display omits the speed sign.
+    public let limitKPH: UInt16?
+    /// Metres from the start of the complete route, the same datum as
+    /// `NavigationSnapshot.route_progress_m` (ble-navigation-v1.md:554).
+    public let routeOffsetM: Double
+    /// GCJ-02: AMap returns every coordinate in GCJ-02, the same datum as
+    /// `RoutePlan.polyline`, so no `ChinaCoordinateTransform` is applied here.
+    public let location: GCJ02Point
+
+    public init(
+        kind: UInt8,
+        limitKPH: UInt16?,
+        routeOffsetM: Double,
+        location: GCJ02Point
+    ) {
+        self.kind = kind
+        self.limitKPH = limitKPH
+        self.routeOffsetM = routeOffsetM
+        self.location = location
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case limitKPH = "limit_kph"
+        case routeOffsetM = "route_offset_m"
+        case location
+    }
+}
+
+/// Speed-limit stretch expressed on the same absolute route offsets as
+/// `TrafficSegment`. There is no per-segment wire field yet: the snapshot only
+/// carries the global `speed_limit_kph` (ble-navigation-v1.md:256), so the BLE
+/// sender picks the segment covering `route_progress_m` and uses it to update
+/// that single value while the rider advances.
+public struct SpeedLimitSegment: Codable, Equatable, Sendable {
+    public let startOffsetM: Double
+    public let endOffsetM: Double
+    public let limitKPH: UInt16
+
+    public init(startOffsetM: Double, endOffsetM: Double, limitKPH: UInt16) {
+        self.startOffsetM = startOffsetM
+        self.endOffsetM = endOffsetM
+        self.limitKPH = limitKPH
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case startOffsetM = "start_offset_m"
+        case endOffsetM = "end_offset_m"
+        case limitKPH = "limit_kph"
+    }
+}
+
 public struct RoutePlan: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let routeID: String
@@ -198,6 +262,20 @@ public struct RoutePlan: Codable, Equatable, Sendable {
     public let polyline: [GCJ02Point]
     public let maneuvers: [RouteManeuver]
     public let traffic: [TrafficSegment]
+    /// Enforced list for `RouteCameras (0x2A)`. Empty means "no cameras":
+    /// the sender then emits `camera_count = 0`, which the firmware treats as a
+    /// full clear (ble-navigation-v1.md:541, 563). The wire caps the list at
+    /// `kMaxRouteCameras = 16` (ble_protocol.hpp:63).
+    public let cameras: [RouteCamera]
+    /// Per-stretch limits when the provider supplies them; `speedLimitKPH`
+    /// repeats the stretch covering the route origin so the global field is
+    /// never left at 0 by a provider that has segmented data.
+    public let speedLimitSegments: [SpeedLimitSegment]
+    /// Number of signals on the whole route, when known. AMap only reports this
+    /// count (`cost.traffic_lights`), never positions, hence the separate
+    /// OpenStreetMap lookup in `RouteTrafficLightProvider`. Used by the sender as
+    /// `RouteLights.lights_ahead` (ble-navigation-v1.md:578, ble_protocol.hpp:758-761).
+    public let trafficLightCount: UInt16?
 
     public init(
         routeID: String,
@@ -209,7 +287,10 @@ public struct RoutePlan: Codable, Equatable, Sendable {
         speedLimitKPH: UInt16? = nil,
         polyline: [GCJ02Point],
         maneuvers: [RouteManeuver],
-        traffic: [TrafficSegment]
+        traffic: [TrafficSegment],
+        cameras: [RouteCamera] = [],
+        speedLimitSegments: [SpeedLimitSegment] = [],
+        trafficLightCount: UInt16? = nil
     ) {
         schemaVersion = 1
         self.routeID = routeID
@@ -222,6 +303,9 @@ public struct RoutePlan: Codable, Equatable, Sendable {
         self.polyline = polyline
         self.maneuvers = maneuvers
         self.traffic = traffic
+        self.cameras = cameras
+        self.speedLimitSegments = speedLimitSegments
+        self.trafficLightCount = trafficLightCount
     }
 
     enum CodingKeys: String, CodingKey {
@@ -236,6 +320,9 @@ public struct RoutePlan: Codable, Equatable, Sendable {
         case polyline
         case maneuvers
         case traffic
+        case cameras
+        case speedLimitSegments = "speed_limit_segments"
+        case trafficLightCount = "traffic_light_count"
     }
 }
 

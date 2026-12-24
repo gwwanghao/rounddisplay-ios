@@ -77,6 +77,20 @@ constexpr std::uint8_t kLaneGroupNotRecommended = 0x0FU;
 // time() < 1600000000 时退回剩余时长的惯例）。
 constexpr std::uint32_t kMinArrivalUnixS = 1'600'000'000U;
 constexpr std::size_t kMaxNavFrameBytes = 96 * 1024;
+// T4 raster 底图：OSM 离线包在手机本地渲染的北向 512x512 马赛克，切成
+// 4x4 张 128x128 JPEG。单条消息载荷不超过 2048 B（协议整包重组上限 4096 B），
+// 一张 JPEG 分片分多条 RasterTileChunk 发送。
+constexpr std::uint16_t kRasterTileSize = 128;
+constexpr std::uint8_t kRasterMosaicGrid = 4;
+constexpr std::uint16_t kRasterMosaicSize =
+    static_cast<std::uint16_t>(kRasterTileSize * kRasterMosaicGrid);
+constexpr std::size_t kMaxRasterTileJpegBytes = 16'384;
+constexpr std::size_t kMaxRasterChunkBytes = 2'048;
+constexpr std::uint8_t kRasterFlagTileEnd = 1U << 0U;
+constexpr std::uint8_t kRasterFlagReset = 1U << 1U;
+constexpr std::uint8_t kRasterFlagMosaicEnd = 1U << 2U;
+constexpr std::uint8_t kRasterKnownFlags =
+    kRasterFlagTileEnd | kRasterFlagReset | kRasterFlagMosaicEnd;
 // 手机个人热点凭据上限：SSID 32 字节、密码 64 字节（WPA2 上限）。
 constexpr std::size_t kMaxHotspotSsidBytes = 32;
 constexpr std::size_t kMaxHotspotPasswordBytes = 64;
@@ -183,6 +197,8 @@ enum class MessageType : std::uint8_t {
   // 手机→圆屏：导航页扩展状态（curveOn/progOn/tripOn/cleanOn、ETA 到达时刻、
   // FASTER ROUTE -Nmin 提示）。
   NavExtras = 0x2D,
+  // T4：OSM 离线包本地渲染的 raster 底图瓦片（北向 4x4 马赛克，JPEG 分片）。
+  RasterTileChunk = 0x2E,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -402,13 +418,16 @@ enum CapabilityExtension : std::uint32_t {
   CapabilityExtNavExtras = 1U << 4U,
   // bit5：AheadGuidance 尾部 laneBg/laneFr 两组车道方向。
   CapabilityExtAheadLaneGroups = 1U << 5U,
+  // bit6：T4 raster 瓦片底图（0x2E RasterTileChunk），OSM 离线包本地渲染。
+  CapabilityExtRasterTiles = 1U << 6U,
 };
 
 // 本批已定义的扩展能力位全集。发送方只应置这些位；接收方对未知位按 0 处理。
 constexpr std::uint32_t kKnownCapabilityExt =
     CapabilityExtRouteCameras | CapabilityExtRouteLights |
     CapabilityExtMapSceneFeatures | CapabilityExtGhostRoute |
-    CapabilityExtNavExtras | CapabilityExtAheadLaneGroups;
+    CapabilityExtNavExtras | CapabilityExtAheadLaneGroups |
+    CapabilityExtRasterTiles;
 
 // 扩展能力协商消息（0x29，双向）。握手完成后手机先发，圆屏仅回送自己的
 // extensions；没有任何一侧会向未知对端主动广播本消息。
@@ -1479,6 +1498,33 @@ struct ThemeStyle {
   std::uint8_t time_format = 0;  // 0 = 24 小时制；1 = 12 小时制
   std::uint8_t time_size = 0;    // 字体缩放百分比 50..200，0 = 默认 100
   std::uint32_t time_color = 0;  // 时间颜色 0xRRGGBB，0 = 跟随固件默认
+  // v4 扩展（包尾）：墨黑进度弧位置 + MotoNav 元素级设置。
+  // progress_arc_pos: 0 = 默认（右上弧），1 = 上，2 = 下，3 = 左，4 = 右。
+  // speed_size / road_name_size: 字号缩放百分比 50..200，0 = 默认。
+  // hide_mask: MotoNav 元素隐藏位：bit0 车速、bit1 路名、bit2 转向箭头、
+  //   bit3 剩余里程与红绿灯、bit4 车道条、bit5 边缘环、bit6 测速牌。
+  std::uint8_t progress_arc_pos = 0;
+  std::uint8_t speed_size = 0;
+  std::uint8_t road_name_size = 0;
+  std::uint8_t hide_mask = 0;
+  // v5 扩展（包尾）：进度弧端点圆点、弧距边距离、MotoNav 地图配色。
+  // arc_dot_px: 端点圆点直径像素 1..24，0 = 不画。
+  // arc_margin_px: 弧外缘距屏幕边缘的像素 0..40，0 = 跟随固件默认。
+  // arc_dot_color / map_block / map_park / map_water / route_shadow:
+  //   0xRRGGBB，0 = 跟随主题默认。
+  std::uint8_t arc_dot_px = 0;
+  std::uint8_t arc_margin_px = 0;
+  std::uint32_t arc_dot_color = 0;
+  std::uint32_t map_block = 0;
+  std::uint32_t map_park = 0;
+  std::uint32_t map_water = 0;
+  std::uint32_t route_shadow = 0;
+  // v6 扩展（包尾）：MotoNav 底部「剩余米数」字体描边，与车头箭头的
+  // position_border_px / position_border 同一套语义。
+  // remain_border_px: 描边宽度像素 0..12，0 = 跟随固件默认（2px）。
+  // remain_border: 描边颜色 0xRRGGBB，0 = 跟随固件默认（黑）。
+  std::uint8_t remain_border_px = 0;
+  std::uint32_t remain_border = 0;
   bool operator==(const ThemeStyle& rhs) const noexcept {
     return theme == rhs.theme && flags == rhs.flags &&
            position_border_px == rhs.position_border_px &&
@@ -1496,7 +1542,48 @@ struct ThemeStyle {
            maneuver_size == rhs.maneuver_size &&
            remain_size == rhs.remain_size &&
            time_format == rhs.time_format && time_size == rhs.time_size &&
-           time_color == rhs.time_color;
+           time_color == rhs.time_color &&
+           progress_arc_pos == rhs.progress_arc_pos &&
+           speed_size == rhs.speed_size &&
+           road_name_size == rhs.road_name_size && hide_mask == rhs.hide_mask &&
+           arc_dot_px == rhs.arc_dot_px &&
+           arc_margin_px == rhs.arc_margin_px &&
+           arc_dot_color == rhs.arc_dot_color && map_block == rhs.map_block &&
+           map_park == rhs.map_park && map_water == rhs.map_water &&
+           route_shadow == rhs.route_shadow &&
+           remain_border_px == rhs.remain_border_px &&
+           remain_border == rhs.remain_border;
+  }
+};
+
+// 0x2E：512x512 北向 OSM 底图马赛克中的一块 128x128 JPEG 分片。
+// origin 是马赛克中心（GCJ-02 E6），pixels_per_meter_x100 是底图分辨率
+// （例如 57 = 0.57 px/m，与固件投影的 0.44*466/360 = 0.5698 px/m 对齐）。
+// 固件按 (revision, tile_x, tile_y) 重组 JPEG，解码成 RGB565_BE 后写进
+// PSRAM 马赛克，再依 ui.map_projection 逆仿射合成到地图画布。
+struct RasterTileChunk {
+  std::uint32_t revision = 0;
+  std::uint16_t tile_x = 0;
+  std::uint16_t tile_y = 0;
+  std::uint16_t mosaic_width = kRasterMosaicSize;
+  std::uint16_t mosaic_height = kRasterMosaicSize;
+  std::uint32_t offset = 0;
+  std::uint32_t total_bytes = 0;
+  std::int32_t origin_lat_e6 = 0;
+  std::int32_t origin_lon_e6 = 0;
+  std::uint16_t pixels_per_meter_x100 = 57;
+  std::uint8_t format = 1;  // 1 = JPEG
+  std::uint8_t flags = 0;   // kRasterFlagTileEnd / Reset / MosaicEnd
+  Bytes data;
+  bool operator==(const RasterTileChunk& rhs) const noexcept {
+    return revision == rhs.revision && tile_x == rhs.tile_x &&
+           tile_y == rhs.tile_y && mosaic_width == rhs.mosaic_width &&
+           mosaic_height == rhs.mosaic_height && offset == rhs.offset &&
+           total_bytes == rhs.total_bytes &&
+           origin_lat_e6 == rhs.origin_lat_e6 &&
+           origin_lon_e6 == rhs.origin_lon_e6 &&
+           pixels_per_meter_x100 == rhs.pixels_per_meter_x100 &&
+           format == rhs.format && flags == rhs.flags && data == rhs.data;
   }
 };
 
@@ -1549,7 +1636,8 @@ using Message = std::variant<ConnectionStatus,
                              RouteCameras,
                              RouteLights,
                              GhostRoute,
-                             NavExtras>;
+                             NavExtras,
+                             RasterTileChunk>;
 
 using MessageResult = Result<Message>;
 

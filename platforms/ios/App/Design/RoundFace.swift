@@ -90,8 +90,26 @@ struct RoundFace: Equatable {
     }
 
     var content: Content
+
     /// 圆屏导航主题：只剩墨黑（0），与固件连线的 style 数值一致；线值 17 已归一为 0。
     var theme: FaceTheme = .ink
+
+    /// 进度弧的手机端主题设置（方位 / 粗细 / 边距 / 端点圆点）。
+    /// 12-24：预览必须和固件一致，固件的弧中心线半径、方位、线宽、圆点全部来自
+    /// 「主题设置」，这里原样带进来。声明必须放在 theme 之后，memberwise init 才
+    /// 允许 `RoundFace(content:theme:arc:)` 的调用顺序。
+    var arc: ArcStyle = ArcStyle()
+
+    struct ArcStyle: Equatable {
+        var position = 0        // 0 默认 / 1 上 / 2 下 / 3 左 / 4 右
+        var linePx: CGFloat = 5 // 弧身粗细（固件默认 5）
+        var borderPx: CGFloat = 0
+        var marginPx: CGFloat = 0
+        var dotPx: CGFloat = 10 // 端点圆点直径（固件默认 10）
+        var solidHex = 0xF1E7D6
+        var borderHex = 0xFFFFFF
+        var dotHex = 0          // 0 = 跟随弧身色
+    }
 
     static let canvas: CGFloat = 466
     /// Rider anchor: the current-position dart rides the route start
@@ -119,6 +137,7 @@ extension RoundFace {
     @MainActor
     static func current(for model: AppModel, overview: Bool = false) -> RoundFace {
         let theme = FaceTheme(rawValue: model.displayTheme) ?? .ink
+        let arc = arcStyle(for: model, theme: theme)
         if model.isNavigationActive {
             let snapshot = model.navigation
             switch snapshot.stateName {
@@ -145,20 +164,36 @@ extension RoundFace {
                                                            overview: overview,
                                                            anchor: vehicle(theme))
                 }
-                return RoundFace(content: .ride(ride), theme: theme)
+                return RoundFace(content: .ride(ride), theme: theme, arc: arc)
             default:
-                return RoundFace(content: .lifecycle(.planning), theme: theme)
+                return RoundFace(content: .lifecycle(.planning), theme: theme, arc: arc)
             }
         }
         switch model.device.connection {
         case .connected:
             return RoundFace(content: .lifecycle(model.deviceReady ? .ready : .connected),
-                             theme: theme)
+                             theme: theme, arc: arc)
         case .connecting:
-            return RoundFace(content: .lifecycle(.connecting), theme: theme)
+            return RoundFace(content: .lifecycle(.connecting), theme: theme, arc: arc)
         case .idle, .scanning, .failed, .bluetoothUnavailable:
-            return RoundFace(content: .lifecycle(.phoneOffline), theme: theme)
+            return RoundFace(content: .lifecycle(.phoneOffline), theme: theme, arc: arc)
         }
+    }
+
+    /// 把手机端「主题设置 → 进度弧」原样搬进预览；没设置过的项跟随固件默认。
+    @MainActor
+    static func arcStyle(for model: AppModel, theme: FaceTheme) -> ArcStyle {
+        var arc = ArcStyle()
+        guard let values = model.themeStyleOptions[theme.rawValue] else { return arc }
+        arc.position = values.progressArcPos
+        if values.progressArcPx > 0 { arc.linePx = CGFloat(values.progressArcPx) }
+        if values.progressBorderPx > 0 { arc.borderPx = CGFloat(values.progressBorderPx) }
+        arc.marginPx = CGFloat(values.arcMarginPx)
+        if values.arcDotPx > 0 { arc.dotPx = CGFloat(values.arcDotPx) }
+        if values.progressArc != 0 { arc.solidHex = values.progressArc }
+        if values.progressBorder != 0 { arc.borderHex = values.progressBorder }
+        arc.dotHex = values.arcDotColor
+        return arc
     }
 
     private static func ride(from snapshot: MotoNavCoreSnapshot,
@@ -475,9 +510,15 @@ struct RoundFaceView: View {
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
-            RoundFaceCanvas(face: face, realMap: realMap)
-                .scaleEffect(side / RoundFace.canvas, anchor: .center)
-                .frame(width: proxy.size.width, height: proxy.size.height)
+            Group {
+                if face.theme == .motoNav, case let .ride(ride) = face.content {
+                    MotoNavFaceCanvas(ride: ride)
+                } else {
+                    RoundFaceCanvas(face: face, realMap: realMap)
+                }
+            }
+            .scaleEffect(side / RoundFace.canvas, anchor: .center)
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(Circle())
@@ -492,11 +533,14 @@ struct RoundFaceView: View {
 /// 浅色板与日间布局开关恒为关闭。
 enum FaceTheme: Int, CaseIterable, Identifiable {
     case ink = 0
+    /// 固件 nav_style 20。版式与墨黑完全不同（顶部大号车速、整圈边缘环、地图底），
+    /// 由 `MotoNavFaceCanvas` 按固件常量单独渲染，不走 RoundFaceCanvas。
+    case motoNav = 20
 
     var id: Int { rawValue }
     var isLight: Bool { false }
     var usesStreetLayout: Bool { false }
-    var title: String { "墨黑" }
+    var title: String { self == .motoNav ? "MotoNav" : "墨黑" }
     var shortTitle: String { title }
     var palette: FacePalette { .ink }
     var metrics: FaceMetrics { .ink }
@@ -1551,53 +1595,86 @@ struct RoundFaceCanvas: View {
         }
     }
 
-    // MARK: Top progress arc, r 212 · 112° · 16 px glowing capsule
+    // MARK: 进度弧（与固件 arc_shape / canvas_progress_arc 逐项对应）
 
-    /// 严格按参考图：带辉光的粗胶囊弧，已走段实心，未走段只剩细描边空心轮廓。
+    /// 12-24：这里原先画的是「r212 · 112° · 16px 带辉光的胶囊弧」，和固件完全不是
+    /// 一回事（固件是 r216.5、跨度 84°、弧身 5px、无辉光、带端点圆点）。现在按固件
+    /// `arc_shape()` 的同一套几何重画，并吃手机端主题设置（方位 / 粗细 / 边距 / 圆点）。
+    ///
+    /// 固件角度约定：屏幕坐标 y 向下、顺时针为正；弧段占 [arc_start - 84, arc_start]，
+    /// 实心段表示*剩余*路程，端头 head 从右端往左退。
     @ViewBuilder
     private func progressArc(_ ride: RoundFace.Ride) -> some View {
         let progress = CGFloat(min(1_000, max(0, ride.progressPermille))) / 1_000
+        let a = face.arc
         Canvas { context, _ in
-            let radius: CGFloat = 212
-            let start: CGFloat = 214
-            let span: CGFloat = 112
-            let travelled = span * progress
+            let span: CGFloat = 84
+            let half = a.linePx / 2
+            let line = a.borderPx / 2
+            let ramp: CGFloat = 1.4
+            let bandOuter: CGFloat = a.borderPx > 0.05
+                ? (half + line) + line + 0.5 * ramp
+                : half + ramp
+            // 方位：0 默认 / 1 上 / 2 下 / 3 左 / 4 右 —— 中心分别落在 270/90/180/0°。
+            let center: CGFloat
+            switch a.position {
+            case 1: center = 270
+            case 2: center = 90
+            case 3: center = 180
+            case 4: center = 0
+            default: center = 270
+            }
+            let arcStart = center + span / 2
+            // 距屏幕边缘的距离：0 = 默认（弧中心线半径 216.5）。
+            let margin = a.marginPx > 0 ? a.marginPx : (233 - 216.5 - bandOuter)
+            let mid = 233 - margin - bandOuter
+            let pathFrom = arcStart - span + half / mid * 57.2958
+            let pathTo = arcStart - half / mid * 57.2958
+            let head = pathFrom + (pathTo - pathFrom) * (1 - progress)
+
             func arcPath(_ from: CGFloat, _ to: CGFloat) -> Path {
                 var path = Path()
                 var first = true
                 var degrees = from
                 while degrees < to {
-                    appendArcPoint(&path, degrees: degrees, radius: radius,
-                                   first: &first)
-                    degrees += 2
+                    appendArcPoint(&path, degrees: degrees, radius: mid, first: &first)
+                    degrees += 1
                 }
-                appendArcPoint(&path, degrees: to, radius: radius, first: &first)
+                appendArcPoint(&path, degrees: to, radius: mid, first: &first)
                 return path
             }
-            let glow = arcPath(start, start + span)
-            // 辉光：同一段弧叠三层更宽、更淡的描边，近似参考图的光晕。
-            for layer in [(34.0 as CGFloat, 0.05), (26.0, 0.09), (20.0, 0.15)] {
-                context.stroke(
-                    glow,
-                    with: .color(P.arcSolid.opacity(layer.1)),
-                    style: StrokeStyle(lineWidth: layer.0, lineCap: .round)
-                )
+
+            let solid = Color(red: Double((a.solidHex >> 16) & 0xFF) / 255,
+                              green: Double((a.solidHex >> 8) & 0xFF) / 255,
+                              blue: Double(a.solidHex & 0xFF) / 255)
+            // 常驻弧框（手机端显式设了边框才画）。
+            if a.borderPx > 0.05 {
+                let ring = Color(red: Double((a.borderHex >> 16) & 0xFF) / 255,
+                                 green: Double((a.borderHex >> 8) & 0xFF) / 255,
+                                 blue: Double(a.borderHex & 0xFF) / 255)
+                context.stroke(arcPath(pathFrom, pathTo),
+                               with: .color(ring),
+                               style: StrokeStyle(lineWidth: a.linePx + a.borderPx * 2,
+                                                  lineCap: .round))
             }
-            // 未走段：细描边空心轮廓（内部留空）。
-            if travelled < span - 0.5 {
-                context.stroke(
-                    arcPath(start + travelled, start + span),
-                    with: .color(P.arcSolid.opacity(0.55)),
-                    style: StrokeStyle(lineWidth: 2, lineCap: .round)
-                )
-            }
-            // 已走段：实心粗胶囊。
-            if travelled > 0.5 {
-                context.stroke(
-                    arcPath(start, start + travelled),
-                    with: .color(P.arcSolid),
-                    style: StrokeStyle(lineWidth: 16, lineCap: .round)
-                )
+            // 实心段 = 剩余路程。
+            if head > pathFrom + 0.01 {
+                context.stroke(arcPath(pathFrom, head),
+                               with: .color(solid),
+                               style: StrokeStyle(lineWidth: a.linePx, lineCap: .round))
+                // v5：端点圆点，跟着 head 走。
+                if a.dotPx > 0.5 {
+                    let rad = head * .pi / 180
+                    let dotHex = a.dotHex != 0 ? a.dotHex : a.solidHex
+                    let dotColor = Color(red: Double((dotHex >> 16) & 0xFF) / 255,
+                                         green: Double((dotHex >> 8) & 0xFF) / 255,
+                                         blue: Double(dotHex & 0xFF) / 255)
+                    let r = a.dotPx / 2
+                    let rect = CGRect(x: 233 + mid * cos(rad) - r,
+                                      y: 233 + mid * sin(rad) - r,
+                                      width: r * 2, height: r * 2)
+                    context.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                }
             }
         }
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)

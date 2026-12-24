@@ -766,3 +766,17 @@ cmake --build build/native --target ble_protocol_tests
 双端均声明 bit 12 和媒体能力时，手机在 MediaState 后按行发送对应曲目的封面。每个 MediaArtwork 的载荷依次为修订号 1、小端 u32 非零 track_token、u8 起始行和 1–8 行小端 RGB565 像素，每行 40 个像素、80 字节。从第 0 行开始，接收齐全部 40 行后替换显示。起始行 0 且像素为空表示清除。手机换曲和重连时重新发送，圆屏在换曲和断开时清除旧图。两条消息均使用正常的有序 BLE 传输，无需应用层逐片确认。
 
 双端声明 bit 13 时，ActionCameraState.state 的值 12 表示预录缓冲。圆屏显示 PRE-REC、允许手动开始录制，并保持导航录制指示灯熄灭。连接旧端时手机发送 Idle。
+
+### 6.17 T4 · RasterTileChunk（0x2E，卫星影像离线瓦片底图）
+
+`CapabilityExt` bit6（`CapabilityExtRasterTiles`）由设备回送后，手机才下发 0x2E。
+手机从随包卫星影像离线库 `xian-sat-v1.sqlite`（高德影像，GCJ-02，z16/z17 拼接，覆盖西安
+核心区约 12 km × 14 km）离线拼出 512×512 北向底图（缺瓦片处填 #131920），
+切成 4×4 张 128×128 JPEG（format=1），按中心向外顺序、每片拆成 ≤1536 B 分片发送。
+每条 payload 依次是：revision u32、tile_x u16、tile_y u16、mosaic_width u16、mosaic_height u16、
+offset u32、total_bytes u32、origin_lat_e6 s32、origin_lon_e6 s32、pixels_per_meter_x100 u16、
+format u8、flags u8、JPEG 数据。flags：bit0 tileEnd、bit1 reset（空载荷清旧底图）、
+bit2 mosaicEnd。revision 变化即清空旧马赛克；相同 revision 下按 (tile_x, tile_y, offset)
+连续重组，收齐后由 `esp_new_jpeg` 解码成面板字节序 RGB565_BE 写入 PSRAM 马赛克。
+UI 仅对 monav(24) 以 `map_projection` 逆仿射采样铺在路网/路线之下，使瓦片与矢量几何
+像素级对齐；MotoNav(20) 与经典主题不叠瓦片。

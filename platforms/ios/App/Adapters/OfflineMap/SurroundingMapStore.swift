@@ -54,10 +54,32 @@ struct MapTileDocument: Codable, Sendable {
     let roads: [OfflineMapRoad]
     let buildings: [OfflineMapBuilding]
     let source: OfflineMapSource
+    /// Water / green polygons for the 0x21 map-scene feature tail. Optional so
+    /// tiles cached before this layer existed still decode: `decode` failures
+    /// delete the cached tile, which would force a redownload of the whole pack.
+    let features: [OfflineMapFeature]?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version", coordinateSystem = "coordinate_system"
-        case tile, roads, buildings, source
+        case tile, roads, buildings, source, features
+    }
+
+    init(
+        schemaVersion: Int,
+        coordinateSystem: String,
+        tile: MapTileID,
+        roads: [OfflineMapRoad],
+        buildings: [OfflineMapBuilding],
+        source: OfflineMapSource,
+        features: [OfflineMapFeature]? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.coordinateSystem = coordinateSystem
+        self.tile = tile
+        self.roads = roads
+        self.buildings = buildings
+        self.source = source
+        self.features = features
     }
 
     static let maximumBytes = 8 * 1_024 * 1_024
@@ -68,6 +90,7 @@ struct MapTileDocument: Codable, Sendable {
         guard expectedTile.isValid, value.tile == expectedTile,
               value.schemaVersion == 1, value.coordinateSystem == "GCJ-02",
               value.roads.count + value.buildings.count <= 12_000,
+              (value.features ?? []).count <= 12_000,
               value.source.provider.count <= 1_024,
               value.source.licence.count <= 1_024,
               value.source.attributionURL.count <= 2_048,
@@ -89,7 +112,11 @@ struct MapTileDocument: Codable, Sendable {
               value.buildings.allSatisfy({
                   buildingClasses.contains($0.buildingClass) && ($0.name?.count ?? 0) <= 1_024 &&
                   validPoints($0.points, minimum: 3) && $0.points.first != $0.points.last
-              })
+              }),
+              value.features?.allSatisfy({
+                  OfflineMapFeature.knownClasses.contains($0.featureClass) &&
+                  validPoints($0.points, minimum: 3) && $0.points.first != $0.points.last
+              }) ?? true
         else { throw SurroundingMapError.invalidResponse }
         return value
     }
@@ -1022,7 +1049,8 @@ final class SurroundingMapStore: ObservableObject {
             // Deterministic tile order keeps equally ranked features stable
             // when the same cached tiles finish in a different order.
             let sorted = documents.values.sorted { $0.tile.filename < $1.tile.filename }
-            var roadKeys = Set<RoadKey>(), buildingKeys = Set<RoadKey>()
+            var roadKeys = Set<RoadKey>(), buildingKeys = Set<RoadKey>(),
+                featureKeys = Set<RoadKey>()
             let roads = (sorted.flatMap(\.roads) + (backup?.roads ?? []) + (retained?.roads ?? [])).filter { road in
                 roadKeys.insert(RoadKey(id: road.osmWayID, kind: road.roadClass, points: road.points)).inserted
             }
@@ -1031,17 +1059,27 @@ final class SurroundingMapStore: ObservableObject {
                 buildingKeys.insert(RoadKey(id: building.osmWayID, kind: building.buildingClass,
                                             points: building.points)).inserted
             }
+            // Water / green polygons travel with the tiles, so they need no extra
+            // "late overlay replay" path like `refreshBuildings`: the next emit
+            // picks them up as soon as the tile lands in the cache.
+            let features = (sorted.flatMap { $0.features ?? [] } + (backup?.features ?? []) +
+                            (retained?.features ?? [])).filter { feature in
+                featureKeys.insert(RoadKey(id: nil, kind: feature.featureClass,
+                                           points: feature.points)).inserted
+            }
             let document = OfflineMapSceneDocument(schemaVersion: 1, coordinateSystem: "GCJ-02",
                 sceneRevision: currentRevision, viewOrigin: origin, radiusM: radius,
                 roads: roads, buildings: buildings,
                 source: OfflineMapSource(provider: "map-tiles", licence: "ODbL-1.0",
                                          attributionURL: "https://www.openstreetmap.org/copyright",
-                                         retrievedAt: "", bboxWGS84: nil))
+                                         retrievedAt: "", bboxWGS84: nil),
+                features: features)
             return InMemoryOfflineMapSceneIndex(document: document).query(around: origin, radiusM: radius,
                 revision: currentRevision, priorities: anchors)
         }.value
         guard request == generation, !Task.isCancelled else { return false }
-        let hasGeometry = !window.roads.isEmpty || !window.buildings.isEmpty
+        let hasGeometry = !window.roads.isEmpty || !window.buildings.isEmpty ||
+            !window.features.isEmpty
         if browseFocus == nil && (hasGeometry || !includeFallback) { ridingWindow = window }
         onScene?(window)
         return hasGeometry

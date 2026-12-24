@@ -150,19 +150,19 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
         AppModel.restoredPreference("DisplayBootLogo", valid: 0...5, fallback: 0)
-    /// 圆屏导航主题线值：0 = 墨黑、20 = MotoNav、24 = monav，与固件
+    /// 圆屏导航主题线值：0 = 墨黑、20 = MotoNav，与固件
     /// `moto_nav_style_t` 一一对应（固件 DisplaySettings.nav_style 白名单
-    /// 已放行 0/17/20/24）。16 经典白、17 3D 夜、18 3D 白、19 暗夜象牙
+    /// 只放行 0/20）。16 经典白、17 3D 夜、18 3D 白、19 暗夜象牙、24 monav
     /// 均已删除，收到或存有这些旧值一律归一为 0 = 墨黑。
     @Published private(set) var displayTheme: Int =
         AppModel.normalizedTheme(
             AppModel.restoredPreference("DisplayTheme", valid: 0...24, fallback: 0)
         )
-    /// 主题卡片槽位 → 圆屏导航主题线值，顺序与设置页三张卡片一致：
-    /// 槽位 0 → 墨黑(0)、1 → MotoNav(20)、2 → monav(24)。
-    static let displayThemeSlots = [0, 20, 24]
-    /// 页面沿用「主题卡片槽位」选择：0 = 墨黑、1 = MotoNav、2 = monav。
-    /// 槽位是 0/1/2，线值是 0/20/24，二者不能混用（否则会按 20/24 越界）。
+    /// 主题卡片槽位 → 圆屏导航主题线值，顺序与设置页两张卡片一致：
+    /// 槽位 0 → 墨黑(0)、1 → MotoNav(20)。
+    static let displayThemeSlots = [0, 20]
+    /// 页面沿用「主题卡片槽位」选择：0 = 墨黑、1 = MotoNav。
+    /// 槽位是 0/1，线值是 0/20，二者不能混用（否则会按 20 越界）。
     var displayThemePair: Int {
         AppModel.displayThemeSlots.firstIndex(of: displayTheme) ?? 0
     }
@@ -907,6 +907,12 @@ final class AppModel: ObservableObject {
         )
         isNavigationActive = started
         if started {
+            // 12-24：开始导航后清掉搜索框文字（onChange 在 isNavigationActive 为
+            // true 时会直接 return，不会动 selectedPlace）。否则导航中点返回最小化后，
+            // HomeScreen.isSearching 仍因 destinationQuery 非空而落到搜索页。
+            destinationQuery = ""
+            placeResults = []
+            isSearchingPlaces = false
             // Live rides rotate both the phone map and the round display with
             // the device orientation, so turning responds immediately even
             // while the bike is stationary.
@@ -947,6 +953,9 @@ final class AppModel: ObservableObject {
         )
         isNavigationActive = started
         if started {
+            destinationQuery = ""
+            placeResults = []
+            isSearchingPlaces = false
             deviceHeading.start()
             runtime.setDeviceHeading(deviceHeadingDeg)
         } else {
@@ -970,6 +979,14 @@ final class AppModel: ObservableObject {
         bluetooth.navigationRoadNameFallback = nil
         // 退出导航/演示时立即撤掉区间卡，圆屏把该位置还给当前路名。
         bluetooth.sendZoneState(active: false, avgKPH: 0, limitKPH: 0, progress: 0)
+        // 同步撤掉 ghost：0x2C 的 clear 包不带路线令牌，不依赖当前快照，圆屏才会
+        // 真的把上一条偏航前路线摘掉，而不是等下一次 route_generation 递增才失效。
+        bluetooth.sendGhostRoute(token: 0, polyline: [])
+        // NavExtras 同样要显式收尾：token/generation 一起给 0 是协议允许的「无路线」
+        // 形态（ble_protocol.cpp:1048-1067），比留着上一条的到达时刻更诚实。
+        bluetooth.sendNavExtras(routeID: "", routeGeneration: 0, arrivalUnixS: 0,
+                                fasterMin: 0, tripOn: false, progressOn: false,
+                                curveOn: false)
         loadTrafficLights(for: nil)
         surroundingMap.reset()
         // Ending navigation used to leave selectedPlace set, so the app stuck
@@ -1245,12 +1262,15 @@ final class AppModel: ObservableObject {
 
     /// 连接建立后自动重推所有主题背景与配色；固件会把两者都落盘，重启后保留。
     private func handleThemeBackgroundConnection(_ snapshot: BLEDeviceSnapshot) {
-        if case .connected = snapshot.connection, snapshot.supportsThemeBackground {
+        if case .connected = snapshot.connection {
             guard !themeBackgroundAutoSynced else { return }
             themeBackgroundAutoSynced = true
-            syncThemeBackgrounds()
+            // 主题背景与主题调色盘是两个独立能力：旧固件可能不支持背景上传，
+            // 但仍然需要接收颜色/字号/显隐与车速页时间设置。
+            if snapshot.supportsThemeBackground {
+                syncThemeBackgrounds()
+            }
             syncThemeStyles()
-        } else if case .connected = snapshot.connection {
         } else {
             themeBackgroundAutoSynced = false
         }
@@ -1423,6 +1443,9 @@ final class AppModel: ObservableObject {
         timeSettings = settings
         // 时间是系统级：把全部主题样式按新时间值重推一遍（幂等）。
         syncThemeStyles(force: true)
+        // 同时重发 DisplaySettings，确保 clock_unix 与本次设置一起到达；
+        // 否则圆屏即使应用了 12/24 小时制，也可能一直显示未同步的 "--"。
+        synchronizeDisplaySettings()
     }
 
     func setDisplayBootLogo(_ logo: Int) {
@@ -1433,21 +1456,20 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    /// 线值白名单：只放行 0 = 墨黑、20 = MotoNav、24 = monav（与固件
-    /// `moto_nav_style_t` 对应）；其余线值（含已删除的 16/17/18/19 与未知值）
-    /// 一律归到 0 = 墨黑，旧固件/App 写下的 17 也按墨黑显示与处理。
+    /// 线值白名单：只放行 0 = 墨黑、20 = MotoNav（与固件
+    /// `moto_nav_style_t` 对应）；其余线值（含已删除的 16/17/18/19/24 与未知值）
+    /// 一律归到 0 = 墨黑，旧固件/App 写下的旧值也按墨黑显示与处理。
     private static func normalizedTheme(_ raw: Int) -> Int {
         switch raw {
-        case 20, 24: return raw
+        case 20: return 20
         default: return 0
         }
     }
 
-    /// 主题名与线值一致：0 → 墨黑、20 → MotoNav、24 → monav。
+    /// 主题名与线值一致：0 → 墨黑、20 → MotoNav。
     var displayThemeName: String {
         switch displayTheme {
         case 20: return "MotoNav"
-        case 24: return "monav"
         default: return "墨黑"
         }
     }
@@ -1896,13 +1918,15 @@ final class AppModel: ObservableObject {
 
     func setDisplayTheme(_ theme: Int) {
         let value = AppModel.normalizedTheme(theme)
-        guard value != displayTheme else { return }
+        // 即使用户点了当前选中的卡片也重发一次：圆屏可能刚在本地设置页
+        // 改过主题，或上一次 DisplaySettings 因队列拥塞被丢弃，UI 选中态
+        // 并不等于设备实际状态。
         displayTheme = value
         UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayTheme")
         synchronizeDisplaySettings()
     }
 
-    /// 按卡片槽位切主题：0 → 墨黑、1 → MotoNav、2 → monav；越界落到墨黑。
+    /// 按卡片槽位切主题：0 → 墨黑、1 → MotoNav；越界落到墨黑。
     func setDisplayThemePair(_ pair: Int) {
         let slots = AppModel.displayThemeSlots
         setDisplayTheme(slots.indices.contains(pair) ? slots[pair] : 0)
@@ -2131,7 +2155,7 @@ final class AppModel: ObservableObject {
         bluetooth.updateDisplaySettings(
             brightness: UInt8(effectiveDisplayBrightness),
             order: displayPages.extendedOrder(),
-            // nav_style 直接下发线值：0 = 墨黑、20 = MotoNav、24 = monav，
+            // nav_style 直接下发线值：0 = 墨黑、20 = MotoNav，
             // 与固件 moto_nav_style_t 对应；displayTheme 已经过白名单归一。
             navStyle: UInt8(displayTheme),
             bootLogo: UInt8(displayBootLogo),
@@ -2247,6 +2271,7 @@ final class AppModel: ObservableObject {
                     longitudeDeg: gcj.longitudeDeg
                 )
             }
+            self?.pushNavigationExtensions(for: snapshot)
         }
         runtime.onFailure = { [weak self] message in
             self?.navigationFailure = message
@@ -2268,6 +2293,87 @@ final class AppModel: ObservableObject {
             around: OfflineMapPointE6(latitudeE6: Int32((latitude * 1_000_000).rounded()),
                                       longitudeE6: Int32((longitude * 1_000_000).rounded()))
         )
+    }
+
+    /// 投影后的路线红绿灯（绝对路线偏移 + 绝对 GCJ-02），连同它所属路线的缓存键。
+    /// OSM 给的是 WGS-84 点位、没有偏移，而 0x2B 要求两者，所以在这里一次性投影并
+    /// 缓存：快照是 10 Hz 连续重发的，逐帧重算一条几百点的折线纯属浪费。
+    private var projectedTrafficLights: (key: String, lights: [BLERouteLight])?
+
+    /// 0x2A/0x2B/0x2C/0x2D 的取数与时机。四个发送器都按内容签名去重（见
+    /// ESP32BLECentral 的 sent*Signature），所以这里可以每帧调用；能力位没协商下来时
+    /// 发送器自己就会 return，未确认前不会往队列里塞任何扩展消息。
+    private func pushNavigationExtensions(for snapshot: MotoNavCoreSnapshot) {
+        guard let runtime, snapshot.hasRouteView, !snapshot.routeID.isEmpty,
+              snapshot.routeGeneration != 0
+        else { return }
+        bluetooth.sendRouteCameras(
+            routeID: snapshot.routeID,
+            routeGeneration: snapshot.routeGeneration,
+            cameras: runtime.activeRouteCameras
+        )
+        let ahead = projectedLights(snapshot, runtime)
+        bluetooth.sendRouteLights(
+            routeID: snapshot.routeID,
+            routeGeneration: snapshot.routeGeneration,
+            ahead: UInt16(clamping: ahead.count),
+            lights: ahead
+        )
+        // ghost 只在同一导航会话内的重路由/换备选时才有；没有就发 clear 包，
+        // 圆屏才会真的把上一条 ghost 摘掉（ble-navigation-v1.md:604-623）。
+        bluetooth.sendGhostRoute(
+            token: runtime.ghostToken,
+            polyline: runtime.ghostPolyline ?? []
+        )
+        // 到达时刻：NavCore 只给剩余秒数，绝对钟点由手机时钟现算；手机钟没同步时
+        // 算出来会低于协议下限，发送器会把它压成 0 让固件退回 remaining_duration_s。
+        let remainingS = snapshot.remainingDurationS
+        let arrival: UInt32 = remainingS > 0
+            ? UInt32(clamping: Int(Date().timeIntervalSince1970.rounded()) + Int(remainingS))
+            : 0
+        bluetooth.sendNavExtras(
+            routeID: snapshot.routeID,
+            routeGeneration: snapshot.routeGeneration,
+            arrivalUnixS: arrival,
+            fasterMin: 0,  // 高德当前不给「更快路线省几分钟」的差值，如实发 0
+            tripOn: true,
+            progressOn: true,
+            curveOn: false
+        )
+    }
+
+    /// 把 OSM 的 WGS-84 灯位投到当前 GCJ-02 路线上，并按 `route_progress_m` 只保留
+    /// 前方未通过的灯——固件行程行的灯数与雷达圈里的灯都取这一个数
+    /// （ble-navigation-v1.md:578-586）。缓存键含路线与灯表长度，重路由自动失效。
+    private func projectedLights(_ snapshot: MotoNavCoreSnapshot,
+                                _ runtime: SharedNavigationRuntime) -> [BLERouteLight] {
+        let polyline = runtime.activeRoutePolyline
+        let key = "\(snapshot.routeID)|\(snapshot.routeGeneration)|"
+            + "\(polyline.count)|\(routeTrafficLights.count)"
+        let projected: [BLERouteLight]
+        if let cached = projectedTrafficLights, cached.key == key {
+            projected = cached.lights
+        } else {
+            let vertices = RoutePolylineGeometry.vertices(polyline)
+            let cumulative = RoutePolylineGeometry.cumulative(vertices)
+            let maximumSnapM = 60.0  // 与 RouteTrafficLightProvider 的吸附容差同源
+            projected = routeTrafficLights.compactMap { light in
+                let gcj = ChinaCoordinateTransform.wgs84ToGCJ02(light.location)
+                guard let snapped = RoutePolylineGeometry.nearest(
+                    RoutePolylineGeometry.Vertex(
+                        latitudeDeg: gcj.latitudeDeg, longitudeDeg: gcj.longitudeDeg
+                    ),
+                    polyline: vertices,
+                    cumulative: cumulative
+                ), snapped.distanceM <= maximumSnapM else { return nil }
+                return BLERouteLight(routeOffsetM: snapped.offsetM,
+                                     latitudeDeg: gcj.latitudeDeg,
+                                     longitudeDeg: gcj.longitudeDeg)
+            }
+            projectedTrafficLights = (key, projected)
+        }
+        guard snapshot.routeProgressM.isFinite else { return projected }
+        return projected.filter { $0.routeOffsetM >= snapshot.routeProgressM }
     }
 
     private func beginRoutePreviewRequestIfPossible() {
@@ -2360,6 +2466,8 @@ final class AppModel: ObservableObject {
     private func loadTrafficLights(for route: RoutePlan?) {
         trafficLightTask?.cancel()
         trafficLightTask = nil
+        // 灯表变了，按灯表长度缓存的投影结果必须一起作废，否则 0x2B 会拿旧偏移。
+        projectedTrafficLights = nil
         guard let route else {
             trafficLightKey = nil
             routeTrafficLights = []

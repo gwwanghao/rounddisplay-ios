@@ -628,19 +628,25 @@ Error validate(const MediaLyrics& value) {
 }
 
 Error validate(const ThemeStyle& value) {
-  if (value.theme >= kThemeBackgroundThemeCount) return Error::OutOfRange;
+  // 0 = 经典墨黑, 20 = MotoNav（固件桥接再映射到 NVS 槽位 1）
+  if (value.theme != 0U && value.theme != 20U) return Error::OutOfRange;
   if ((value.flags & static_cast<std::uint8_t>(
            ~(kThemeSpeedBorderFlag | kThemeStyleResetFlag))) != 0U) {
     return Error::OutOfRange;
   }
+  if (value.remain_border_px > 12U) return Error::OutOfRange;
   if (value.position_border_px > 12U || value.speed_border_px > 12U) {
+    return Error::OutOfRange;
+  }
+  if (value.progress_arc_pos > 4U) return Error::OutOfRange;
+  if (value.arc_dot_px > 24U || value.arc_margin_px > 40U) {
     return Error::OutOfRange;
   }
   const std::uint32_t colors[] = {
       value.progress_arc, value.road_name,     value.route,
       value.road_net,     value.maneuver,      value.remain_distance,
       value.position_marker, value.position_border, value.speed,
-      value.speed_border,
+      value.speed_border, value.remain_border,
   };
   for (const std::uint32_t color : colors) {
     if (color > 0xFFFFFFU) return Error::OutOfRange;
@@ -754,7 +760,7 @@ Error validate(const DisplaySettings& value) {
   // 非法。白名单必须和 app_main 的 NVS 恢复、moto_nav_ui 的
   // set_device_settings_ex / effective_navigation_style 四处一致。
   if (value.has_nav_style && value.nav_style != 0U && value.nav_style != 17U &&
-      value.nav_style != 20U && value.nav_style != 24U)
+      value.nav_style != 20U)
     return Error::InvalidEnum;
   // 0 品牌 / 1 Citroen 字标 / 2 雪铁龙车标 / 3 自定义 / 4 C5X 车模 / 5 镂空车模。
   if (value.has_boot_logo && value.boot_logo > 5U) return Error::InvalidEnum;
@@ -1064,6 +1070,42 @@ Error validate(const NavExtras& value) {
   return Error::None;
 }
 
+Error validate(const RasterTileChunk& value) {
+  if ((value.flags & ~kRasterKnownFlags) != 0U || value.format != 1U) {
+    return Error::OutOfRange;
+  }
+  if (value.mosaic_width != kRasterMosaicSize ||
+      value.mosaic_height != kRasterMosaicSize ||
+      value.pixels_per_meter_x100 == 0U ||
+      value.pixels_per_meter_x100 > 500U) {
+    return Error::OutOfRange;
+  }
+  if (value.tile_x >= kRasterMosaicGrid ||
+      value.tile_y >= kRasterMosaicGrid) {
+    return Error::OutOfRange;
+  }
+  if (!valid_geo_point({value.origin_lat_e6, value.origin_lon_e6})) {
+    return Error::OutOfRange;
+  }
+  if (value.data.empty()) {
+    // flags=Reset 的空包用于清掉旧底图，不带任何图像载荷。
+    return (value.flags & kRasterFlagReset) != 0U &&
+                   value.total_bytes == 0U && value.offset == 0U
+               ? Error::None
+               : Error::OutOfRange;
+  }
+  if (value.total_bytes == 0U ||
+      value.total_bytes > kMaxRasterTileJpegBytes ||
+      value.data.size() > kMaxRasterChunkBytes) {
+    return Error::OutOfRange;
+  }
+  if (value.offset > value.total_bytes ||
+      value.data.size() > value.total_bytes - value.offset) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 template <typename T>
 BytesResult encode_payload(const T& value) {
   const Error validation = validate(value);
@@ -1217,6 +1259,20 @@ BytesResult encode_payload(const T& value) {
     writer.u16(value.flags);
     writer.u32(value.arrival_unix_s);
     writer.u8(value.faster_min);
+  } else if constexpr (std::is_same_v<T, RasterTileChunk>) {
+    writer.u32(value.revision);
+    writer.u16(value.tile_x);
+    writer.u16(value.tile_y);
+    writer.u16(value.mosaic_width);
+    writer.u16(value.mosaic_height);
+    writer.u32(value.offset);
+    writer.u32(value.total_bytes);
+    writer.s32(value.origin_lat_e6);
+    writer.s32(value.origin_lon_e6);
+    writer.u16(value.pixels_per_meter_x100);
+    writer.u8(value.format);
+    writer.u8(value.flags);
+    for (const auto byte : value.data) writer.u8(byte);
   } else if constexpr (std::is_same_v<T, ThemeBackgroundChunk>) {
     writer.u32(value.token);
     writer.u8(value.theme);
@@ -1334,6 +1390,22 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.time_format);
     writer.u8(value.time_size);
     writer.u24(value.time_color);
+    // v4 扩展尾部：进度弧位置 + MotoNav 元素设置。
+    writer.u8(value.progress_arc_pos);
+    writer.u8(value.speed_size);
+    writer.u8(value.road_name_size);
+    writer.u8(value.hide_mask);
+    // v5 扩展尾部：进度弧圆点/边距 + MotoNav 地图配色。
+    writer.u8(value.arc_dot_px);
+    writer.u8(value.arc_margin_px);
+    writer.u24(value.arc_dot_color);
+    writer.u24(value.map_block);
+    writer.u24(value.map_park);
+    writer.u24(value.map_water);
+    writer.u24(value.route_shadow);
+    // v6 扩展尾部：MotoNav 剩余米数字体描边。
+    writer.u8(value.remain_border_px);
+    writer.u24(value.remain_border);
   } else if constexpr (std::is_same_v<T, MapScene>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.scene_revision);
@@ -2134,6 +2206,47 @@ MessageResult decode_theme_style(ByteView payload) {
     if (reader.ok() && payload.size - reader.offset() >= 3) {
       value.time_color = reader.u24();
     }
+    // v4 扩展尾部（可选）：逐字节读，旧包缺省按 0=默认处理。
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.progress_arc_pos = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.speed_size = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.road_name_size = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.hide_mask = reader.u8();
+    }
+    // v5 扩展尾部（可选）：逐项读，旧包缺省按 0=默认处理。
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.arc_dot_px = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.arc_margin_px = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.arc_dot_color = reader.u24();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.map_block = reader.u24();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.map_park = reader.u24();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.map_water = reader.u24();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.route_shadow = reader.u24();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 1) {
+      value.remain_border_px = reader.u8();
+    }
+    if (reader.ok() && payload.size - reader.offset() >= 3) {
+      value.remain_border = reader.u24();
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2302,6 +2415,61 @@ MessageResult decode_nav_extras(ByteView payload) {
     value.flags = reader.u16();
     value.arrival_unix_s = reader.u32();
     value.faster_min = reader.u8();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_raster_tile_chunk(ByteView payload) {
+  Reader reader(payload);
+  RasterTileChunk value;
+  if (begin_payload(reader)) {
+    value.revision = reader.u32();
+    value.tile_x = reader.u16();
+    value.tile_y = reader.u16();
+    value.mosaic_width = reader.u16();
+    value.mosaic_height = reader.u16();
+    value.offset = reader.u32();
+    value.total_bytes = reader.u32();
+    value.origin_lat_e6 = reader.s32();
+    value.origin_lon_e6 = reader.s32();
+    value.pixels_per_meter_x100 = reader.u16();
+    value.format = reader.u8();
+    value.flags = reader.u8();
+    if (reader.ok()) {
+      if (value.mosaic_width != kRasterMosaicSize ||
+          value.mosaic_height != kRasterMosaicSize ||
+          value.tile_x >= kRasterMosaicGrid ||
+          value.tile_y >= kRasterMosaicGrid ||
+          value.pixels_per_meter_x100 == 0U ||
+          value.pixels_per_meter_x100 > 500U ||
+          (value.flags & ~kRasterKnownFlags) != 0U || value.format != 1U) {
+        reader.fail(Error::OutOfRange);
+      } else if (!valid_geo_point(
+                     {value.origin_lat_e6, value.origin_lon_e6})) {
+        reader.fail(Error::OutOfRange);
+      } else {
+        const std::size_t remaining = reader.remaining();
+        if (remaining > kMaxRasterChunkBytes) {
+          reader.fail(Error::OutOfRange);
+        } else {
+          value.data.reserve(remaining);
+          while (reader.ok() && reader.remaining()) {
+            value.data.push_back(reader.u8());
+          }
+          if (reader.ok() && (value.flags & kRasterFlagReset) != 0U &&
+              value.total_bytes == 0U && value.data.empty()) {
+            // 清屏包允许无载荷。
+          } else if (reader.ok() &&
+                     (value.total_bytes == 0U ||
+                      value.total_bytes > kMaxRasterTileJpegBytes ||
+                      value.offset > value.total_bytes ||
+                      value.data.size() > value.total_bytes - value.offset)) {
+            reader.fail(Error::OutOfRange);
+          }
+        }
+      }
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -2963,6 +3131,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::GhostRoute;
         } else if constexpr (std::is_same_v<T, NavExtras>) {
           return MessageType::NavExtras;
+        } else if constexpr (std::is_same_v<T, RasterTileChunk>) {
+          return MessageType::RasterTileChunk;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -3032,6 +3202,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_ghost_route(payload);
     case MessageType::NavExtras:
       return decode_nav_extras(payload);
+    case MessageType::RasterTileChunk:
+      return decode_raster_tile_chunk(payload);
   }
   return {{}, Error::UnknownMessageType, 0};
 }

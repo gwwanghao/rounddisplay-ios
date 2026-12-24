@@ -3,6 +3,9 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @class MotoNavCoreSnapshot;
+/// 折线点的既有类型（Adapters/Navigation/MotoNavCoreBridge.h:5-8，绝对经纬度）。
+/// GhostRoute 的 points 沿用它，与 encodeRouteGeometryFromSnapshot: 读的同一种点。
+@class MotoNavPointValue;
 
 @interface MotoBLENavigationSnapshotInput : NSObject
 @property(nonatomic, copy) NSString *stateName;
@@ -61,7 +64,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *artistName;
 @end
 
-/// 主题设置调色盘：theme 0 墨黑 / 1 街景。颜色 0xRRGGBB，0 表示跟随主题。
+/// 主题设置调色盘：theme 0 墨黑 / 20 MotoNav。颜色 0xRRGGBB，0 表示跟随主题。
 @interface MotoBLEThemeStyleInput : NSObject
 @property(nonatomic) uint8_t theme;
 @property(nonatomic) BOOL resetToDefault;
@@ -88,6 +91,22 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) uint8_t timeFormat;  // 0 = 24 小时制；1 = 12 小时制
 @property(nonatomic) uint8_t timeSize;    // 字号缩放百分比 50..200
 @property(nonatomic) uint32_t timeColor;  // 0xRRGGBB
+/// v4 扩展：进度弧位置 + MotoNav 元素设置。
+@property(nonatomic) uint8_t progressArcPos;  // 0 默认 / 1 上 / 2 下 / 3 左 / 4 右
+@property(nonatomic) uint8_t speedSize;       // 车速字号缩放 50..200
+@property(nonatomic) uint8_t roadNameSize;    // 路名字号缩放 50..200
+@property(nonatomic) uint8_t hideMask;        // MotoNav 元素隐藏位
+/// v5 扩展：进度弧端点圆点、弧距边距离、MotoNav 地图配色。
+@property(nonatomic) uint8_t arcDotPx;        // 圆点直径 1..24，0 = 固件默认
+@property(nonatomic) uint8_t arcMarginPx;     // 弧距边缘 0..40，0 = 固件默认
+@property(nonatomic) uint32_t arcDotColor;    // 0xRRGGBB
+@property(nonatomic) uint32_t mapBlock;       // MotoNav 地图底色
+@property(nonatomic) uint32_t mapPark;        // MotoNav 绿地
+@property(nonatomic) uint32_t mapWater;       // MotoNav 水面
+@property(nonatomic) uint32_t routeShadow;    // 路径描边色
+/// v6 扩展：MotoNav 剩余米数字体描边。
+@property(nonatomic) uint8_t remainBorderPx;     // 0 = 固件默认 2px
+@property(nonatomic) uint32_t remainBorder;      // 0 = 固件默认黑
 @end
 
 @interface MotoBLEMediaLyricsInput : NSObject
@@ -225,6 +244,11 @@ typedef NS_ENUM(uint8_t, MotoBLECameraRecordingState) {
 @property(nonatomic, copy) NSArray<MotoBLEMapPointInput *> *points;
 @end
 
+@interface MotoBLEMapFeatureInput : NSObject
+@property(nonatomic, copy) NSString *className;
+@property(nonatomic, copy) NSArray<MotoBLEMapPointInput *> *points;
+@end
+
 @interface MotoBLEMapSceneInput : NSObject
 @property(nonatomic) uint32_t sceneRevision;
 @property(nonatomic) int32_t originLatitudeE6;
@@ -232,6 +256,7 @@ typedef NS_ENUM(uint8_t, MotoBLECameraRecordingState) {
 @property(nonatomic) uint16_t radiusM;
 @property(nonatomic, copy) NSArray<MotoBLEMapRoadInput *> *roads;
 @property(nonatomic, copy) NSArray<MotoBLEMapBuildingInput *> *buildings;
+@property(nonatomic, copy) NSArray<MotoBLEMapFeatureInput *> *features;
 @end
 
 typedef NS_ENUM(uint8_t, MotoBLELaneTurn) {
@@ -262,6 +287,173 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic) MotoBLESignalState signalState;
 @property(nonatomic) uint8_t signalCountdownSeconds;
 @property(nonatomic) uint16_t signalDistanceMeters;
+@end
+
+// ---- T3 扩展（shared/protocol/ble-navigation-v1.md §6.12..§6.16）----
+// 结构体成员名一律照抄 shared/ble_protocol/include/moto/ble_protocol/ble_protocol.hpp，
+// 二进制布局只在 shared 的 C++ 编码器里存在一份，这里不重复任何线上格式。
+
+/// 0x29 CapabilityExt。ble_protocol.hpp:415-422
+///   struct CapabilityExt {
+///     EndpointRole role = EndpointRole::Phone;
+///     std::uint32_t extensions = 0;
+///   };
+/// role 由桥接层固定成 Phone：固件只有在收到手机的 CapabilityExt 之后才回送
+/// 自己的扩展位（ble-navigation-v1.md:525-529），设备绝不主动广播。
+@interface MotoBLECapabilityExtInput : NSObject
+/// MotoBLEProtocolCodec 的 *Extension 常量按位或。shared 侧不做掩码校验
+/// （未知位由对端按 0 忽略），所以这里原样下发。
+@property(nonatomic) NSUInteger extensions;
+@end
+
+/// 0x2A RouteCameras 的单条测速点/电子眼。ble_protocol.hpp:711-725
+///   struct RouteCamera {
+///     CameraKind kind = CameraKind::Other;
+///     std::uint8_t limit_kph = 0;
+///     std::uint32_t route_offset_m = 0;
+///     GeoPointE6 position;
+///   };
+/// 字节表：kind u8 / limit_kph u8 / route_offset_m u24 /
+/// position_lat_e6 i32 / position_lon_e6 i32（ble-navigation-v1.md:546-556）。
+@interface MotoBLECameraItem : NSObject
+/// CameraKind（ble_protocol.hpp:702-709）：0 Fixed / 1 Mobile / 2 RedLight /
+/// 3 Section / 4 Distance / 5 Other。>5 在桥接层就拒绝（shared 报 InvalidEnum）。
+@property(nonatomic) uint8_t kind;
+/// 限速 km/h，0 = 未知（原版 camLimit=0 不画超速红圈）。线上只有 u8，
+/// 因此 >255 视为非法而不是静默截断。
+@property(nonatomic) uint16_t limitKPH;
+/// 沿整条路线距起点的绝对米，与 NavigationSnapshot.route_progress_m 同基准。
+/// 必须有限且 <= 0xFFFFFF（u24 上限，见 ble_protocol.cpp:977）。
+@property(nonatomic) double routeOffsetM;
+/// 绝对 GCJ-02，供小地图画图标。
+@property(nonatomic) double latitudeDeg;
+@property(nonatomic) double longitudeDeg;
+@end
+
+/// 0x2A RouteCameras。ble_protocol.hpp:727-739
+///   struct RouteCameras {
+///     CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+///     std::uint32_t route_token = 0;
+///     std::uint32_t route_generation = 0;
+///     std::vector<RouteCamera> cameras;
+///   };
+@interface MotoBLERouteCamerasInput : NSObject
+/// 必须与 NavigationSnapshot 完全同源（ESP32BLECentral 里
+/// codec.routeToken(forRouteID:) 的返回值），且非 0；routeGeneration 同理非 0。
+/// 不匹配当前快照时固件整条丢弃，见 ble-navigation-v1.md:560。
+@property(nonatomic) uint32_t routeToken;
+@property(nonatomic) uint32_t routeGeneration;
+/// 完整替换语义：空数组 = 清空列表。上限 moto::ble::kMaxRouteCameras = 16。
+@property(nonatomic, copy) NSArray<MotoBLECameraItem *> *cameras;
+@end
+
+/// 0x2B RouteLights 的单个红绿灯。ble_protocol.hpp:744-752
+///   struct RouteLight {
+///     std::uint32_t route_offset_m = 0;
+///     GeoPointE6 position;  // 绝对 GCJ-02
+///   };
+@interface MotoBLERouteLightItem : NSObject
+/// 与 MotoBLECameraItem.routeOffsetM 同基准；小于当前 route_progress_m 的
+/// 灯由固件视为已通过。必须有限且 <= 0xFFFFFF。
+@property(nonatomic) double routeOffsetM;
+@property(nonatomic) double latitudeDeg;
+@property(nonatomic) double longitudeDeg;
+@end
+
+/// 0x2B RouteLights。ble_protocol.hpp:754-769
+///   struct RouteLights {
+///     CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+///     std::uint32_t route_token = 0;
+///     std::uint32_t route_generation = 0;
+///     std::uint16_t lights_ahead = 0;
+///     std::vector<RouteLight> lights;
+///   };
+@interface MotoBLERouteLightsInput : NSObject
+/// 同 MotoBLERouteCamerasInput：与快照同源且非 0。
+@property(nonatomic) uint32_t routeToken;
+@property(nonatomic) uint32_t routeGeneration;
+/// 前方（未通过）红绿灯总数，行程行「灯数」直接用它；可以大于 lights 条数
+/// （列表只发前方一段时总数仍准确）。0 = 无或未知。
+@property(nonatomic) uint16_t lightsAhead;
+/// lights 上限 moto::ble::kMaxRouteLights = 32；空数组 = 清空。
+@property(nonatomic, copy) NSArray<MotoBLERouteLightItem *> *lights;
+@end
+
+/// 0x2C GhostRoute 的一个分块。ble_protocol.hpp:774-795
+///   struct GhostRoute {
+///     CoordinateSystem coordinate_system = CoordinateSystem::Gcj02;
+///     std::uint32_t ghost_token = 0;
+///     std::uint8_t flags = 0;
+///     std::uint16_t chunk_index = 0;
+///     std::uint16_t chunk_count = 1;
+///     std::uint16_t first_point_index = 0;
+///     std::uint16_t total_point_count = 0;
+///     GeoPointE6 view_origin;
+///     std::vector<GeoPointE6> points;
+///   };
+/// 编码沿用 RouteGeometry：首点绝对 i32，后续点相对前一点 svarint
+/// （ble_protocol.cpp:1180-1213）。分块规则见 ble-navigation-v1.md:606-621。
+@interface MotoBLEGhostRouteInput : NSObject
+/// 本消息自己的原子替换令牌（与 route_token 无关）。非 clear 包必须非 0；
+/// clear 包必须为 0。
+@property(nonatomic) uint32_t ghostToken;
+/// YES = moto::ble::kGhostRouteClear（flags bit0，原版 `#o`）：固件清掉已提交
+/// 的 ghost。此时 chunkIndex/chunkCount/firstPointIndex/totalPointCount 必须
+/// 为 0/1/0/0 且 points 为空（ble_protocol.cpp:1010-1017）。
+@property(nonatomic) BOOL clear;
+@property(nonatomic) uint16_t chunkIndex;
+@property(nonatomic) uint16_t chunkCount;
+@property(nonatomic) uint16_t firstPointIndex;
+/// 整条 ghost 的点数：2..6000（kMaxGhostPointsTotal）。
+@property(nonatomic) uint16_t totalPointCount;
+/// 视口原点（绝对 GCJ-02，度）；固件按 latitude_e6/longitude_e6 逐块比对一致性。
+@property(nonatomic) double viewOriginLongitudeDeg;
+@property(nonatomic) double viewOriginLatitudeDeg;
+/// 本块的点，上限 moto::ble::kMaxGhostPointsPerChunk = 128。类型与
+/// encodeRouteGeometryFromSnapshot: 读的 MotoNavPointValue 保持一致。
+@property(nonatomic, copy) NSArray<MotoNavPointValue *> *points;
+@end
+
+/// 0x2D NavExtras。ble_protocol.hpp:817-836
+///   struct NavExtras {
+///     std::uint32_t route_token = 0;
+///     std::uint32_t route_generation = 0;
+///     std::uint16_t flags = 0;
+///     std::uint32_t arrival_unix_s = 0;
+///     std::uint8_t faster_min = 0;
+///   };
+@interface MotoBLENavExtrasInput : NSObject
+/// 与 routeGeneration 必须同为 0 或同为非 0；token = 0 表示无路线，
+/// 此时 arrivalUnixS / fasterMin 必须为 0（ble_protocol.cpp:1048-1067）。
+@property(nonatomic) uint32_t routeToken;
+@property(nonatomic) uint32_t routeGeneration;
+/// NavExtrasFlag（ble_protocol.hpp:802-811）：bit0 curveOn / bit1 progOn /
+/// bit2 tripOn / bit3 cleanOn，其余位拒绝。
+@property(nonatomic) uint16_t flags;
+/// ETA 到达时刻（unix 秒）：0 = 未知，否则必须 >= 1600000000
+/// （moto::ble::kMinArrivalUnixS）。手机时钟没同步时发 0，固件退回
+/// remaining_duration_s 现算。
+@property(nonatomic) uint32_t arrivalUnixS;
+/// FASTER ROUTE -Nmin：0 = 无提示，上限 moto::ble::kMaxFasterMin = 240。
+@property(nonatomic) uint8_t fasterMin;
+@end
+
+/// 0x2E RasterTileChunk：OSM 离线包本地渲染的 512x512 北向底图马赛克中
+/// 一块 128x128 JPEG 的分片（flags 含 kRasterFlagReset 时 data 为空）。
+@interface MotoBLERasterTileChunkInput : NSObject
+@property(nonatomic) uint32_t revision;
+@property(nonatomic) uint16_t tileX;
+@property(nonatomic) uint16_t tileY;
+@property(nonatomic) uint16_t mosaicWidth;
+@property(nonatomic) uint16_t mosaicHeight;
+@property(nonatomic) uint32_t offset;
+@property(nonatomic) uint32_t totalBytes;
+@property(nonatomic) int32_t originLatE6;
+@property(nonatomic) int32_t originLonE6;
+@property(nonatomic) uint16_t pixelsPerMeterX100;
+@property(nonatomic) uint8_t format;
+@property(nonatomic) uint8_t flags;
+@property(nonatomic, copy) NSData *data;
 @end
 
 @interface MotoBLEDeviceCommand : NSObject
@@ -322,6 +514,13 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly, nullable) MotoBLEAcknowledgement *acknowledgement;
 @property(nonatomic, readonly, nullable) MotoBLEDeviceCommand *deviceCommand;
 @property(nonatomic, readonly, nullable) MotoBLETouchGesture *touchGesture;
+/// 设备回送的 0x29 CapabilityExt。ble_protocol.hpp:415-422 的
+///   std::uint32_t extensions
+/// 只有 hasCapabilityExt 为真时 peerExtensions 才有意义。
+@property(nonatomic, readonly) BOOL hasCapabilityExt;
+/// 未按 moto::ble::kKnownCapabilityExt 掩码，使用方自己逐位取用；
+/// 未知位必须当成 0（ble-navigation-v1.md:531）。
+@property(nonatomic, readonly) uint32_t peerExtensions;
 @end
 
 /// Thin Objective-C++ bridge over shared/ble_protocol. No wire constants or
@@ -352,6 +551,38 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(class, nonatomic, readonly) uint32_t noticeHoldCapability;
 @property(class, nonatomic, readonly) uint32_t notificationPageCapability;
 @property(class, nonatomic, readonly) uint32_t navigationThemeGtaCapability;
+/// T3 扩展能力位（0x29 CapabilityExt 的 u32 extensions，从 bit0 重新起算）：
+/// ConnectionStatus.capabilities 的 bit0..31 已经占满，新能力不在那里。
+/// 定义见 ble_protocol.hpp:391-406，全集 kKnownCapabilityExt（hpp:408-411）。
+/// 必须等设备的 CapabilityExt 应答落地后按位取用；没应答就按 0 处理。
+@property(class, nonatomic, readonly) uint32_t routeCamerasExtension;
+@property(class, nonatomic, readonly) uint32_t routeLightsExtension;
+@property(class, nonatomic, readonly) uint32_t mapSceneFeaturesExtension;
+@property(class, nonatomic, readonly) uint32_t ghostRouteExtension;
+@property(class, nonatomic, readonly) uint32_t navExtrasExtension;
+@property(class, nonatomic, readonly) uint32_t aheadLaneGroupsExtension;
+/// bit6：设备支持 0x2E OSM 离线包瓦片底图。
+@property(class, nonatomic, readonly) uint32_t rasterTilesExtension;
+/// 本批已定义的扩展位全集：手机先发时只宣告这些，未知位不得自造。
+@property(class, nonatomic, readonly) uint32_t knownCapabilityExtensions;
+/// 扩展消息的容量与取值下限，全部转发自 moto::ble（ble_protocol.hpp:63-78）。桥接层
+/// 在 encode 时就按这些值拒绝超限输入，Swift 侧必须按同一个数截断——线位常量的单一
+/// 来源在 shared 侧，Swift 里重抄字面量会随协议升级静默漂移。
+@property(class, nonatomic, readonly) NSUInteger maximumRouteCameras;
+@property(class, nonatomic, readonly) NSUInteger maximumRouteLights;
+@property(class, nonatomic, readonly) NSUInteger maximumGhostPointsPerChunk;
+@property(class, nonatomic, readonly) NSUInteger maximumGhostPointsTotal;
+@property(class, nonatomic, readonly) uint8_t maximumFasterMin;
+/// 0x2D arrival_unix_s 的可信下限：手机时钟没同步（低于它）时必须发 0，让固件退回
+/// remaining_duration_s 现算，否则整条 NavExtras 会被 shared validator 拒绝。
+@property(class, nonatomic, readonly) uint32_t minimumArrivalUnixS;
+/// CameraKind 的最大合法编号（= CameraKind::Other，ble_protocol.hpp:702-709）。
+/// 桥接层对 >它 的 kind 直接拒绝整条 0x2A，所以调用方要先收敛到这个值。
+@property(class, nonatomic, readonly) uint8_t maximumCameraKind;
+/// 线上 `route_offset_m` 只有 u24（MotoBLEProtocolBridge.mm:35 的 kBridgeMaximumU24）。
+/// ValidRouteOffsetM 对超界的偏移是「拒绝整条消息」而不是截断，所以调用方要按同一个
+/// 数先筛掉，别在 Swift 里重抄 0xFFFFFF。
+@property(class, nonatomic, readonly) double maximumRouteOffsetMetres;
 @property(class, nonatomic, readonly) uint8_t cameraStartRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t cameraStopRecordingCommand;
 @property(class, nonatomic, readonly) uint8_t unknownCameraBatteryPercent;
@@ -534,6 +765,38 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 /// masks that reference lanes outside the supplied list.
 - (nullable NSArray<NSData *> *)encodeAheadGuidance:(MotoBLEAheadGuidanceInput *)guidance
                                                error:(NSError **)error;
+
+/// 0x29：宣告手机侧的 T3 扩展位（role 固定 Phone）。握手完成后手机先发这一条，
+/// 设备才会回送自己的扩展位；未收到应答前所有 T3 新消息都不发。
+- (nullable NSArray<NSData *> *)encodeCapabilityExt:(MotoBLECapabilityExtInput *)input
+                                                       error:(NSError **)error;
+
+/// 0x2A：路线测速点/电子眼完整替换。coordinate_system 由桥接层固定成
+/// moto::ble::CoordinateSystem::Gcj02，调用方只需保证点确实是 GCJ-02。
+/// 条数 > kMaxRouteCameras、route_offset_m 超 u24、坐标非有限都在桥接层拒绝。
+- (nullable NSArray<NSData *> *)encodeRouteCameras:(MotoBLERouteCamerasInput *)input
+                                                      error:(NSError **)error;
+
+/// 0x2B：路线红绿灯列表 + 前方灯数。校验规则同 encodeRouteCameras:
+/// （上限 kMaxRouteLights = 32）。
+- (nullable NSArray<NSData *> *)encodeRouteLights:(MotoBLERouteLightsInput *)input
+                                                     error:(NSError **)error;
+
+/// 0x2C：ghost 原路线的一个分块。逐字段核对 MotoBLEGhostRouteInput 的注释；
+/// 分块首尾不接、点数超限、坐标非法都在桥接层拒绝，不交给 C++ validator。
+- (nullable NSArray<NSData *> *)encodeGhostRoute:(MotoBLEGhostRouteInput *)input
+                                                    error:(NSError **)error;
+
+/// 0x2D：导航页扩展状态（固定 16 字节）。token/generation 必须同为 0 或同为
+/// 非 0，token=0 时 arrivalUnixS/fasterMin 必须为 0，arrival 要么 0 要么
+/// >= 1600000000，fasterMin <= 240。
+- (nullable NSArray<NSData *> *)encodeNavExtras:(MotoBLENavExtrasInput *)input
+                                                   error:(NSError **)error;
+
+/// 0x2E：OSM 底图瓦片 JPEG 分片。单条载荷 <= kMaxRasterChunkBytes(2048)，
+/// 由 shared C++ validator 统一校验 revision/tile/offset/flags。
+- (nullable NSArray<NSData *> *)encodeRasterTileChunk:(MotoBLERasterTileChunkInput *)input
+                                                         error:(NSError **)error;
 
 /// Test hook for checking the shared MapScene payload without duplicating its
 /// binary layout in Swift.

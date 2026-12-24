@@ -50,6 +50,7 @@
 		6B933A9C5E435CDFC43E20F4 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BA3D9CECC4F092CB80A764E /* AppModel.swift */; };
 		6C0972391072D1A96DC5D1FE /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEB0C26A1A939B0DD1E16711 /* ContentView.swift */; };
 		71B45DC104920F3F67FF0815 /* RoundFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B638A4013857187028BA5BA /* RoundFace.swift */; };
+		7A1C3D5E2B4F6081A9C7E301 /* MotoNavFaceCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1C3D5E2B4F6081A9C7E302 /* MotoNavFaceCanvas.swift */; };
 		7B1C4743C5E40448B052797E /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68027C76750470035A83894 /* AppConfiguration.swift */; };
 		7E2835F3F83FE28FCB3E1323 /* XianDemoFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FBE06DDEA24A4963CD91F8B /* XianDemoFixture.swift */; };
 		7E4539D79E0CEA4A236C1097 /* Insta360OSCClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 266718120D128ADB2F2C462F /* Insta360OSCClientTests.swift */; };
@@ -62,6 +63,9 @@
 		AC0C217935158686A7E86530 /* DeviceStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0A64AE4F4BE57767C193703 /* DeviceStage.swift */; };
 		B69F47788CF94C06C641784E /* SearchLocationBiasSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8F95E80074DA797953E94F /* SearchLocationBiasSource.swift */; };
 		BE3CC47E0CE34646A7DA76B4 /* SQLiteOfflineMapSceneIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DBA51E53BDE2FA1372D7B73 /* SQLiteOfflineMapSceneIndex.swift */; };
+		F1A000000000000000000002 /* SatelliteTileRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000001 /* SatelliteTileRenderer.swift */; };
+		F1A000000000000000000004 /* xian-sat-v1.sqlite in Resources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000003 /* xian-sat-v1.sqlite */; };
+		F1A000000000000000000006 /* xian-water-v1.sqlite in Resources */ = {isa = PBXBuildFile; fileRef = F1A000000000000000000005 /* xian-water-v1.sqlite */; };
 		C20DB423DB140A5A6C4A1A87 /* CoreLocationNavigationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CEB08A0E0A5CF31CD0711F9 /* CoreLocationNavigationSource.swift */; };
 		C3953FDEA70FE7557237B57D /* BootImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6FFFAD0C9E7C80B3560EA4A /* BootImagePicker.swift */; };
 		C3953FDFB71FE7557237B58E /* CarouselSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6FFFAD1C9E7C80B3560EB5B /* CarouselSettings.swift */; };
@@ -145,6 +149,9 @@
 		1CAED91F3C1A907BC800AA1B /* OpenStreetMapTileDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenStreetMapTileDownloader.swift; sourceTree = "<group>"; };
 		1FBE06DDEA24A4963CD91F8B /* XianDemoFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = XianDemoFixture.swift; sourceTree = "<group>"; };
 		24A7B77162DAA02B75B149C0 /* shaanxi-v1.sqlite */ = {isa = PBXFileReference; lastKnownFileType = file; path = "shaanxi-v1.sqlite"; sourceTree = "<group>"; };
+		F1A000000000000000000001 /* SatelliteTileRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SatelliteTileRenderer.swift; sourceTree = "<group>"; };
+		F1A000000000000000000003 /* xian-sat-v1.sqlite */ = {isa = PBXFileReference; lastKnownFileType = file; path = "xian-sat-v1.sqlite"; sourceTree = "<group>"; };
+		F1A000000000000000000005 /* xian-water-v1.sqlite */ = {isa = PBXFileReference; lastKnownFileType = file; path = "xian-water-v1.sqlite"; sourceTree = "<group>"; };
 		266718120D128ADB2F2C462F /* Insta360OSCClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Insta360OSCClientTests.swift; sourceTree = "<group>"; };
 		28E353499168504346A5E341 /* SurroundingMapStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SurroundingMapStoreTests.swift; sourceTree = "<group>"; };
 		2BA3D9CECC4F092CB80A764E /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
@@ -174,6 +181,7 @@
 		774AC7F6CFFADF1577208C84 /* DJIActionCameraTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJIActionCameraTests.swift; sourceTree = "<group>"; };
 		78F50431939513123FB8DCDA /* DJIActionCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJIActionCamera.swift; sourceTree = "<group>"; };
 		7B638A4013857187028BA5BA /* RoundFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoundFace.swift; sourceTree = "<group>"; };
+		7A1C3D5E2B4F6081A9C7E302 /* MotoNavFaceCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotoNavFaceCanvas.swift; sourceTree = "<group>"; };
 		7DE6DAD261B6C739E14C2A2F /* MapTilePlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapTilePlanner.swift; sourceTree = "<group>"; };
 		85493A4D577973A0AC91B49C /* DesignSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSnapshotTests.swift; sourceTree = "<group>"; };
 		8942D0D867332F30E3A95F25 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
@@ -295,6 +303,7 @@
 				64D2919955C8F5B02F1E17FF /* OfflineMapScene.swift */,
 				1CAED91F3C1A907BC800AA1B /* OpenStreetMapTileDownloader.swift */,
 				9DBA51E53BDE2FA1372D7B73 /* SQLiteOfflineMapSceneIndex.swift */,
+				F1A000000000000000000001 /* SatelliteTileRenderer.swift */,
 				BEF410F2DA87E4E26AB39C47 /* SurroundingMapStore.swift */,
 			);
 			path = OfflineMap;
@@ -429,6 +438,8 @@
 			isa = PBXGroup;
 			children = (
 				24A7B77162DAA02B75B149C0 /* shaanxi-v1.sqlite */,
+				F1A000000000000000000003 /* xian-sat-v1.sqlite */,
+				F1A000000000000000000005 /* xian-water-v1.sqlite */,
 			);
 			path = offline_map;
 			sourceTree = "<group>";
@@ -460,6 +471,7 @@
 				9848D2BB0D742EC4A4711428 /* MotoMark.swift */,
 				6DC0F0469310CF4BBF9DDB03 /* MotoMarkGeometry.swift */,
 				7B638A4013857187028BA5BA /* RoundFace.swift */,
+				7A1C3D5E2B4F6081A9C7E302 /* MotoNavFaceCanvas.swift */,
 				96FAECB4E4CAA3E2DFC38651 /* Theme.swift */,
 			);
 			path = Design;
@@ -690,6 +702,8 @@
 				A366B6395A5CA81FFB25FE4A /* THIRD_PARTY_NOTICES.md in Resources */,
 				8B26C25583CCADA38391D779 /* ble-navigation-v1.golden.txt in Resources */,
 				EF36A9046E9CAA9A7CFF3101 /* shaanxi-v1.sqlite in Resources */,
+				F1A000000000000000000004 /* xian-sat-v1.sqlite in Resources */,
+				F1A000000000000000000006 /* xian-water-v1.sqlite in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -753,11 +767,13 @@
 				883CFA4E3858CCD1AEEC8141 /* PhoneNotificationBridge.swift in Sources */,
 				16BC9B4BB6F3FFA71BAFFC7C /* RoundDisplayArtwork.swift in Sources */,
 				71B45DC104920F3F67FF0815 /* RoundFace.swift in Sources */,
+				7A1C3D5E2B4F6081A9C7E301 /* MotoNavFaceCanvas.swift in Sources */,
 				4797482B32F39ACDFD41F250 /* RouteOverviewMap.swift in Sources */,
 				3500292EE0871F51EB6CBE03 /* RoutePreviewScreen.swift in Sources */,
 				FF0C85B88BCE36E6291F2D81 /* RoutePreviewSupport.swift in Sources */,
 				337F7CFA06C156FB755EC627 /* RouteTrafficLightProvider.swift in Sources */,
 				BE3CC47E0CE34646A7DA76B4 /* SQLiteOfflineMapSceneIndex.swift in Sources */,
+				F1A000000000000000000002 /* SatelliteTileRenderer.swift in Sources */,
 				B69F47788CF94C06C641784E /* SearchLocationBiasSource.swift in Sources */,
 				A0F4E33398E76218066FA8B6 /* SettingsSheet.swift in Sources */,
 				4D183927596BE47F48690E61 /* SharedNavigationRuntime.swift in Sources */,

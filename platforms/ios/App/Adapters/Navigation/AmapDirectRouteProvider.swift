@@ -157,6 +157,17 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
 
     // MARK: Response transform
 
+    /// A reported camera further than this from the planned polyline is not the
+    /// camera on this route (stale data or a different datum), so it is dropped
+    /// instead of being projected onto an arbitrary stretch.
+    private static let maximumCameraSnapM = 80.0
+
+    private struct AmapCameraCandidate {
+        let camera: AmapRoutePayload.Camera
+        let stepStartM: Double
+        let stepDistanceM: Double
+    }
+
     private static func transform(
         path: AmapRoutePayload.Path,
         generatedAtMs: UInt64
@@ -167,6 +178,8 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         var polyline: [GCJ02Point] = []
         var maneuvers: [RouteManeuver] = []
         var traffic: [TrafficSegment] = []
+        var speedLimits: [SpeedLimitSegment] = []
+        var cameraCandidates: [AmapCameraCandidate] = []
         var routeOffsetM = 0.0
         var missingStepGeometry = false
 
@@ -201,6 +214,28 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
                 )
                 tmcOffsetM = endOffsetM
             }
+
+            // Cameras carry no absolute route offset, so keep the stretch they
+            // were reported on and resolve the metres once the final polyline
+            // (step geometry or the whole-path fallback) is known.
+            for camera in step.cameras ?? [] {
+                cameraCandidates.append(
+                    AmapCameraCandidate(
+                        camera: camera,
+                        stepStartM: routeOffsetM,
+                        stepDistanceM: stepDistanceM
+                    )
+                )
+            }
+            if let limitKPH = step.speedLimit, limitKPH.isFinite,
+               limitKPH > 0, limitKPH <= 300 {
+                appendSpeedLimit(
+                    &speedLimits,
+                    start: routeOffsetM,
+                    end: routeOffsetM + stepDistanceM,
+                    limitKPH: UInt16(clamping: Int(limitKPH.rounded()))
+                )
+            }
             routeOffsetM += stepDistanceM
         }
 
@@ -224,6 +259,26 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
             : Double(path.duration ?? "") ?? 0)
         let totalDurationS = max(0, Int(durationCandidate.rounded()))
 
+        // A whole-path camera block, when a response has it, wins over the
+        // per-step ones because those are already merged into `cameraCandidates`.
+        var cameras = routeCameras(
+            cameraCandidates,
+            polyline: polyline,
+            totalDistanceM: totalDistanceM
+        )
+        if cameras.isEmpty, let standalone = path.cameras, !standalone.isEmpty {
+            cameras = routeCameras(
+                standalone.map { AmapCameraCandidate(camera: $0, stepStartM: 0, stepDistanceM: 0) },
+                polyline: polyline,
+                totalDistanceM: totalDistanceM
+            )
+        }
+        let orderedLimits = speedLimits.sorted { $0.startOffsetM < $1.startOffsetM }
+        // The wire only carries one global limit (ble-navigation-v1.md:256), so
+        // pin it to the stretch the rider starts in; the BLE sender advances it
+        // through `speedLimitSegments` as `route_progress_m` moves on.
+        let globalLimitKPH = orderedLimits.first?.limitKPH
+
         return RoutePlan(
             routeID: routeIdentifier(path: path, polyline: polyline,
                                      totalDistanceM: totalDistanceM, totalDurationS: totalDurationS),
@@ -232,10 +287,140 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
             generatedAtMs: generatedAtMs,
             totalDistanceM: totalDistanceM.rounded(to: 2),
             totalDurationS: totalDurationS,
+            speedLimitKPH: globalLimitKPH,
             polyline: polyline,
             maneuvers: maneuvers,
-            traffic: traffic
+            traffic: traffic,
+            cameras: cameras,
+            speedLimitSegments: orderedLimits,
+            trafficLightCount: signalCount(path: path)
         )
+    }
+
+    /// `RouteLights.lights_ahead` (ble-navigation-v1.md:578) only needs a count,
+    /// and that is all AMap publishes: v5 puts `traffic_lights` under `cost`
+    /// ("方案中红绿灯个数"), v3 puts it on the path. Positions come from
+    /// `RouteTrafficLightProvider` (OpenStreetMap) instead.
+    private static func signalCount(path: AmapRoutePayload.Path) -> UInt16? {
+        let candidates = [path.cost?.trafficLights, path.trafficLights]
+        for candidate in candidates {
+            guard let text = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let value = Double(text), value.isFinite, value >= 0, value <= 65_535
+            else { continue }
+            return UInt16(clamping: Int(value.rounded()))
+        }
+        return nil
+    }
+
+    /// Builds the `RouteCameras (0x2A)` list, i.e. the data the firmware needs
+    /// for the camera icons and the speed sign (ble-navigation-v1.md:537-566).
+    ///
+    /// `route_offset_m` must be absolute metres along the whole route, sharing
+    /// the datum of `NavigationSnapshot.route_progress_m`
+    /// (shared/ble_protocol/include/moto/ble_protocol/ble_protocol.hpp:715-717),
+    /// so every camera is snapped onto the GCJ-02 polyline (AMap reports both
+    /// the route and the camera in GCJ-02, no conversion needed) and only the
+    /// step-relative `distance` is used as a fallback when no position arrives.
+    private static func routeCameras(
+        _ candidates: [AmapCameraCandidate],
+        polyline: [GCJ02Point],
+        totalDistanceM: Double
+    ) -> [RouteCamera] {
+        let vertices = RoutePolylineGeometry.vertices(polyline)
+        let cumulative = RoutePolylineGeometry.cumulative(vertices)
+        var result: [RouteCamera] = []
+        var seen = Set<String>()
+        for entry in candidates {
+            guard let kind = cameraKind(entry.camera.type) else { continue }
+            let limitKPH: UInt16? = entry.camera.limitKPH.flatMap { value in
+                guard value.isFinite, value > 0, value <= 255 else { return nil }
+                return UInt16(clamping: Int(value.rounded()))
+            }
+            var offsetM: Double?
+            var location: GCJ02Point?
+            if let point = entry.camera.point,
+               let snapped = RoutePolylineGeometry.nearest(
+                   RoutePolylineGeometry.Vertex(
+                       latitudeDeg: point.latitudeDeg, longitudeDeg: point.longitudeDeg
+                   ),
+                   polyline: vertices,
+                   cumulative: cumulative
+               ), snapped.distanceM <= maximumCameraSnapM {
+                offsetM = snapped.offsetM
+                location = point
+            }
+            if offsetM == nil, let distanceM = entry.camera.distanceM, distanceM.isFinite {
+                // Some responses only state how far the camera sits inside its
+                // step (the exact meaning of `distance` is 待真机验证). Clamp to
+                // the step so a misread field cannot teleport the camera into
+                // the next stretch.
+                guard distanceM >= 0, distanceM <= max(1, entry.stepDistanceM) else { continue }
+                let stepRelativeM = entry.stepStartM + distanceM
+                offsetM = stepRelativeM
+                location = point(at: stepRelativeM, polyline: polyline, cumulative: cumulative)
+            }
+            guard let metres = offsetM, metres.isFinite,
+                  metres >= 0, metres <= max(0, totalDistanceM) + 1,
+                  let coordinate = location ?? point(
+                      at: metres, polyline: polyline, cumulative: cumulative
+                  )
+            else { continue }
+            let identifier = "\(kind)-\(Int(metres.rounded()))"
+            guard seen.insert(identifier).inserted else { continue }
+            result.append(RouteCamera(
+                kind: kind,
+                limitKPH: limitKPH,
+                routeOffsetM: metres.rounded(to: 2),
+                location: coordinate
+            ))
+        }
+        result.sort { $0.routeOffsetM < $1.routeOffsetM }
+        // kMaxRouteCameras = 16 (ble_protocol.hpp:63). Keep the ones closest to
+        // the origin: the round display only ever draws the next handful, and a
+        // later camera can never be reached without passing these first.
+        return Array(result.prefix(16))
+    }
+
+    /// Point interpolated along the polyline at an absolute route offset, used
+    /// when a camera arrives with a distance but no coordinates.
+    private static func point(
+        at offsetM: Double,
+        polyline: [GCJ02Point],
+        cumulative: [Double]
+    ) -> GCJ02Point? {
+        guard polyline.count >= 2, cumulative.count == polyline.count,
+              offsetM.isFinite, offsetM >= 0
+        else { return nil }
+        for index in 1 ..< polyline.count {
+            let start = cumulative[index - 1], end = cumulative[index]
+            guard offsetM <= end || index == polyline.count - 1 else { continue }
+            let span = end - start
+            let ratio = span > 0 ? max(0, min(1, (offsetM - start) / span)) : 0
+            let a = polyline[index - 1], b = polyline[index]
+            return GCJ02Point(
+                longitudeDeg: a.longitudeDeg + (b.longitudeDeg - a.longitudeDeg) * ratio,
+                latitudeDeg: a.latitudeDeg + (b.latitudeDeg - a.latitudeDeg) * ratio
+            )
+        }
+        return polyline.last
+    }
+
+    /// AMap camera type -> `moto::ble::CameraKind`
+    /// (ble_protocol.hpp:702-709). The public v3/v5 route-planning schema does
+    /// not document the camera block or a stable type table, so only clearly
+    /// identifiable entries are mapped. Anything else returns nil and the camera
+    /// is dropped rather than guessed: a wrong kind draws the wrong sign.
+    private static func cameraKind(_ raw: String?) -> UInt8? {
+        let text = compact(raw, maximum: 64)
+        guard !text.isEmpty else { return nil }
+        if text.contains("闯红") || text.contains("信号灯") { return 2 }  // RedLight
+        if text.contains("区间") { return 3 }                            // Section
+        if text.contains("流动") || text.contains("移动") { return 1 }    // Mobile
+        if text.contains("测速") || text.contains("限速") { return 0 }    // Fixed
+        if text.contains("监控") || text.contains("电子眼") { return 5 }   // Other
+        // Numeric codes are unverified against a live response. Historically 0
+        // is the plain speed camera; every other number stays unmapped.
+        return text == "0" ? 0 : nil
     }
 
     private static func routeIdentifier(
@@ -330,6 +515,32 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         target.append(TrafficSegment(startOffsetM: start, endOffsetM: end, level: level))
     }
 
+    /// Same merge rule as `appendTraffic`: consecutive stretches that share a
+    /// limit become one segment, so a long motorway does not flood the plan with
+    /// identical entries.
+    private static func appendSpeedLimit(
+        _ target: inout [SpeedLimitSegment],
+        start: Double,
+        end: Double,
+        limitKPH: UInt16
+    ) {
+        guard end > start else { return }
+        let start = start.rounded(to: 2)
+        let end = end.rounded(to: 2)
+        if let previous = target.last,
+           previous.limitKPH == limitKPH,
+           abs(previous.endOffsetM - start) < 0.01
+        {
+            target[target.count - 1] = SpeedLimitSegment(
+                startOffsetM: previous.startOffsetM,
+                endOffsetM: end,
+                limitKPH: limitKPH
+            )
+            return
+        }
+        target.append(SpeedLimitSegment(startOffsetM: start, endOffsetM: end, limitKPH: limitKPH))
+    }
+
     private static func maneuverType(action: String, assistantAction: String) -> ManeuverType {
         let primary = compact(action, maximum: 96)
         let assistant = compact(assistantAction, maximum: 96)
@@ -397,6 +608,57 @@ private extension Double {
 
 // MARK: - AMap payload
 
+/// Lenient scalar reads for the undocumented / inconsistently typed AMap fields.
+/// The web service mixes JSON numbers and numeric strings (and occasionally
+/// booleans), and none of the newly parsed camera / speed-limit members are
+/// covered by the public v3/v5 schema, so a type surprise must degrade to "no
+/// data" rather than throw away an otherwise valid route.
+enum AmapLoose {
+    static func firstText<K: CodingKey>(
+        _ keys: [K],
+        in container: KeyedDecodingContainer<K>
+    ) -> String? {
+        for key in keys {
+            if let text = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+                continue
+            }
+            if let number = (try? container.decodeIfPresent(Double.self, forKey: key)) ?? nil {
+                guard number.isFinite else { continue }
+                return number == number.rounded() && abs(number) < 1e15
+                    ? String(Int(number))
+                    : String(number)
+            }
+            if let flag = (try? container.decodeIfPresent(Bool.self, forKey: key)) ?? nil {
+                return flag ? "1" : "0"
+            }
+        }
+        return nil
+    }
+
+    static func firstNumber<K: CodingKey>(
+        _ keys: [K],
+        in container: KeyedDecodingContainer<K>
+    ) -> Double? {
+        for key in keys {
+            if let number = (try? container.decodeIfPresent(Double.self, forKey: key)) ?? nil {
+                if number.isFinite { return number }
+                continue
+            }
+            if let text = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil,
+               let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+               value.isFinite {
+                return value
+            }
+            if let flag = (try? container.decodeIfPresent(Bool.self, forKey: key)) ?? nil {
+                return flag ? 1 : 0
+            }
+        }
+        return nil
+    }
+}
+
 struct AmapRoutePayload: Decodable {
     let status: String?
     let info: String?
@@ -415,10 +677,35 @@ struct AmapRoutePayload: Decodable {
         let cost: Cost?
         let pathID: String?
         let id: String?
+        /// 限行标记，"0"/"1"：v5 文档明确它只表示是否规避了限行，不是限速，
+        /// 因此绝不参与 speedLimitKPH 的计算，只是保留解析入口。
+        let restriction: String?
+        /// 红绿灯个数（v3 直接挂在 path 上；v5 挪到了 cost 里）。
+        let trafficLights: String?
+        /// 整条路线级别的电子眼（少数响应形态），仅在 steps 里没有时兜底。
+        let cameras: [Camera]?
 
         enum CodingKeys: String, CodingKey {
-            case distance, duration, polyline, steps, cost, id
+            case distance, duration, polyline, steps, cost, id, restriction, cameras
             case pathID = "path_id"
+            case trafficLights = "traffic_lights"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            distance = try container.decodeIfPresent(String.self, forKey: .distance)
+            duration = try container.decodeIfPresent(String.self, forKey: .duration)
+            polyline = try container.decodeIfPresent(String.self, forKey: .polyline)
+            steps = try container.decodeIfPresent([Step].self, forKey: .steps)
+            cost = try container.decodeIfPresent(Cost.self, forKey: .cost)
+            pathID = try container.decodeIfPresent(String.self, forKey: .pathID)
+            id = try container.decodeIfPresent(String.self, forKey: .id)
+            // The three extras below are only partly documented, so a wrong
+            // JSON scalar type must degrade to "no data" instead of throwing the
+            // whole route response away.
+            restriction = AmapLoose.firstText([.restriction], in: container)
+            trafficLights = AmapLoose.firstText([.trafficLights], in: container)
+            cameras = (try? container.decodeIfPresent([Camera].self, forKey: .cameras)) ?? nil
         }
     }
 
@@ -430,11 +717,87 @@ struct AmapRoutePayload: Decodable {
         let cost: Cost?
         let navi: Navi?
         let tmcs: [Tmc]?
+        /// 分段电子眼。高德公开文档（v3/v5 路径规划）里没有列出该字段，
+        /// 字段名与类型码表都待真机验证；缺失时只是拿不到摄像头。
+        let cameras: [Camera]?
+        /// 分段限速 km/h。同样待真机验证：v3/v5 文档都没有输出道路限速字段。
+        let speedLimit: Double?
 
         enum CodingKeys: String, CodingKey {
-            case instruction, polyline, cost, navi, tmcs
+            case instruction, polyline, cost, navi, tmcs, cameras
             case roadName = "road_name"
             case stepDistance = "step_distance"
+            case speedLimit = "speed_limit"
+            case speedLimitAlt = "limit"
+            case maxSpeed = "max_speed"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            instruction = try container.decodeIfPresent(String.self, forKey: .instruction)
+            roadName = try container.decodeIfPresent(String.self, forKey: .roadName)
+            stepDistance = try container.decodeIfPresent(String.self, forKey: .stepDistance)
+            polyline = try container.decodeIfPresent(String.self, forKey: .polyline)
+            cost = try container.decodeIfPresent(Cost.self, forKey: .cost)
+            navi = try container.decodeIfPresent(Navi.self, forKey: .navi)
+            tmcs = try container.decodeIfPresent([Tmc].self, forKey: .tmcs)
+            // An undocumented shape (for example an object instead of an array)
+            // must not fail the whole route, so the list is decoded leniently.
+            cameras = (try? container.decodeIfPresent([Camera].self, forKey: .cameras)) ?? nil
+            speedLimit = AmapLoose.firstNumber(
+                [.speedLimit, .speedLimitAlt, .maxSpeed],
+                in: container
+            )
+        }
+    }
+
+    /// 一个电子眼。高德没有公开 v3/v5 的 camera 结构，所以每个键都写了常见
+    /// 别名，且全部按「解析不到就丢弃这一条」处理：字符串和数字混用也能读。
+    struct Camera: Decodable {
+        /// 类型（数字码或中文文案），映射见 `AmapDirectRouteProvider.cameraKind`。
+        let type: String?
+        /// 距所在 step 起点的米数。
+        let distanceM: Double?
+        /// 摄像头坐标，高德输出 GCJ-02，与 polyline 同基准。
+        let point: GCJ02Point?
+        /// 该摄像头关联的限速 km/h。
+        let limitKPH: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case type, distance, position, coordinate, location
+            case longitude, latitude, lng, lon, x, y
+            case limit, speed, speedLimit = "speed_limit", limitSpeed = "limit_speed"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            type = AmapLoose.firstText([.type], in: container)
+            distanceM = AmapLoose.firstNumber([.distance], in: container)
+            limitKPH = AmapLoose.firstNumber([.limit, .speed, .speedLimit, .limitSpeed],
+                                             in: container)
+            // Either a "lng,lat" string or split longitude/latitude members.
+            var longitude = AmapLoose.firstNumber([.longitude, .lng, .lon, .x], in: container)
+            var latitude = AmapLoose.firstNumber([.latitude, .y], in: container)
+            if longitude == nil || latitude == nil {
+                let pair = AmapLoose.firstText([.position, .coordinate, .location],
+                                               in: container) ?? ""
+                let parts = pair.split(separator: ",").compactMap {
+                    Double($0.trimmingCharacters(in: .whitespaces))
+                }
+                if parts.count == 2 {
+                    longitude = longitude ?? parts[0]
+                    latitude = latitude ?? parts[1]
+                }
+            }
+            if let longitude = longitude, let latitude = latitude,
+               (-180 ... 180).contains(longitude), (-90 ... 90).contains(latitude) {
+                point = GCJ02Point(
+                    longitudeDeg: (longitude * 10_000_000).rounded() / 10_000_000,
+                    latitudeDeg: (latitude * 10_000_000).rounded() / 10_000_000
+                )
+            } else {
+                point = nil
+            }
         }
     }
 
@@ -450,6 +813,20 @@ struct AmapRoutePayload: Decodable {
 
     struct Cost: Decodable {
         let duration: String?
+        /// v5 的 `show_fields=cost` 输出「方案中红绿灯个数」。
+        let trafficLights: String?
+
+        enum CodingKeys: String, CodingKey {
+            case duration
+            case trafficLights = "traffic_lights"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            duration = try container.decodeIfPresent(String.self, forKey: .duration)
+            // Some responses publish the count as a JSON number.
+            trafficLights = AmapLoose.firstText([.trafficLights], in: container)
+        }
     }
 
     struct Tmc: Decodable {

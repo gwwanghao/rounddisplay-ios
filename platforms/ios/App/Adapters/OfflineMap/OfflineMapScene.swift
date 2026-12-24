@@ -56,6 +56,40 @@ struct OfflineMapBuilding: Codable, Hashable, Sendable {
     }
 }
 
+/// 水面 / 绿地多边形，即 MapScene 包尾的可选 feature 段
+/// (`moto::ble::MapFeature`, shared/ble_protocol/include/moto/ble_protocol/
+/// ble_protocol.hpp:1046-1065；线上格式 shared/protocol/ble-navigation-v1.md:399-419)。
+///
+/// `featureClass` is intentionally a string, mirroring `OfflineMapBuilding`'s
+/// `buildingClass`, and only ever holds `"water"` (`MapFeatureClass::Water = 0`)
+/// or `"green"` (`MapFeatureClass::Green = 1`); the BLE bridge maps the name.
+/// `points` is a *closed* ring whose last vertex must NOT repeat the first one
+/// (ble_protocol.hpp:1057-1058) — the renderer closes the edge.
+struct OfflineMapFeature: Codable, Hashable, Sendable {
+    static let waterClass = "water"
+    static let greenClass = "green"
+    static let knownClasses: Set<String> = ["water", "green"]
+    /// kMaxMapSceneFeatures / kMaxMapSceneFeaturePoints (ble_protocol.hpp:67-68).
+    static let maximumShapes = 12
+    static let maximumShapePoints = 96
+    /// 全帧 feature 点合计 <=96（ble-navigation-v1.md:403）。
+    static let maximumPointBudget = 96
+
+    let featureClass: String
+    let points: [OfflineMapPointE6]
+
+    private enum CodingKeys: String, CodingKey {
+        case featureClass = "class"
+        case points = "points_e6"
+    }
+
+    /// Wire-legal polygon: 3..96 distinct vertices, not self-closing.
+    var isValidRing: Bool {
+        points.count >= 3 && points.count <= Self.maximumShapePoints &&
+            points.first != points.last
+    }
+}
+
 struct OfflineMapSource: Codable, Equatable, Sendable {
     let provider: String
     let licence: String
@@ -81,6 +115,9 @@ struct OfflineMapSceneDocument: Codable, Equatable, Sendable {
     let roads: [OfflineMapRoad]
     let buildings: [OfflineMapBuilding]
     let source: OfflineMapSource
+    /// Optional water / green polygons. `nil` keeps older sample documents
+    /// readable, which is why it is decoded leniently instead of as `[]`.
+    let features: [OfflineMapFeature]?
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -91,6 +128,30 @@ struct OfflineMapSceneDocument: Codable, Equatable, Sendable {
         case roads
         case buildings
         case source
+        case features
+    }
+
+    /// `features` is appended last so every existing call site keeps compiling.
+    init(
+        schemaVersion: Int,
+        coordinateSystem: String,
+        sceneRevision: UInt32,
+        viewOrigin: OfflineMapPointE6,
+        radiusM: UInt16,
+        roads: [OfflineMapRoad],
+        buildings: [OfflineMapBuilding],
+        source: OfflineMapSource,
+        features: [OfflineMapFeature]? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.coordinateSystem = coordinateSystem
+        self.sceneRevision = sceneRevision
+        self.viewOrigin = viewOrigin
+        self.radiusM = radiusM
+        self.roads = roads
+        self.buildings = buildings
+        self.source = source
+        self.features = features
     }
 
     static func decode(_ data: Data) throws -> Self {
@@ -107,6 +168,14 @@ struct OfflineMapSceneDocument: Codable, Equatable, Sendable {
               }),
               value.buildings.allSatisfy({
                   $0.points.count >= 3 && $0.points.first != $0.points.last
+              }),
+              // Feature段自身的预算：12 个多边形、合计 96 点，且只允许
+              // water/green 两类（ble_protocol.hpp:67-68, 1046-1052）。
+              (value.features ?? []).count <= OfflineMapFeature.maximumShapes,
+              (value.features ?? []).reduce(0, { $0 + $1.points.count })
+                  <= OfflineMapFeature.maximumPointBudget,
+              (value.features ?? []).allSatisfy({
+                  OfflineMapFeature.knownClasses.contains($0.featureClass) && $0.isValidRing
               })
         else { throw OfflineMapSceneError.capacityExceeded }
         return value
@@ -125,6 +194,28 @@ struct OfflineMapSceneWindow: Equatable, Sendable {
     let radiusM: UInt16
     let roads: [OfflineMapRoad]
     let buildings: [OfflineMapBuilding]
+    /// 水面 / 绿地多边形，已按 feature 段预算裁剪（<=12 个、合计 <=96 点）。
+    /// 空数组 = 该窗口没有 feature 数据，发送侧必须省略整个尾部 feature 段，
+    /// 这样字节与旧格式一致（ble-navigation-v1.md:405-419）。
+    let features: [OfflineMapFeature]
+
+    /// `features` is appended with a default so every existing construction
+    /// site (SQLite index, tests) keeps compiling.
+    init(
+        revision: UInt32,
+        origin: OfflineMapPointE6,
+        radiusM: UInt16,
+        roads: [OfflineMapRoad],
+        buildings: [OfflineMapBuilding],
+        features: [OfflineMapFeature] = []
+    ) {
+        self.revision = revision
+        self.origin = origin
+        self.radiusM = radiusM
+        self.roads = roads
+        self.buildings = buildings
+        self.features = features
+    }
 }
 
 protocol OfflineMapSceneQuerying: Sendable {
@@ -182,13 +273,28 @@ struct InMemoryOfflineMapSceneIndex: OfflineMapSceneQuerying {
         let bounds: Bounds
     }
 
+    private struct IndexedFeature: Sendable {
+        let value: OfflineMapFeature
+        let bounds: Bounds
+    }
+
     private let roads: [IndexedRoad]
     private let buildings: [IndexedBuilding]
+    private let features: [IndexedFeature]
 
     init(document: OfflineMapSceneDocument) {
         roads = document.roads.map { IndexedRoad(value: $0, bounds: Bounds(points: $0.points)) }
         buildings = document.buildings.map {
             IndexedBuilding(value: $0, bounds: Bounds(points: $0.points))
+        }
+        // A malformed ring would be rejected by the codec (TrailingPayload), so
+        // drop it here instead of forwarding it to the wire. An over-long ring
+        // survives: `makeBLEInput` decimates it to the 96-point frame budget.
+        features = (document.features ?? []).filter { feature in
+            OfflineMapFeature.knownClasses.contains(feature.featureClass) &&
+                feature.points.count >= 3 && feature.points.first != feature.points.last
+        }.map {
+            IndexedFeature(value: $0, bounds: Bounds(points: $0.points))
         }
     }
 
@@ -248,12 +354,39 @@ struct InMemoryOfflineMapSceneIndex: OfflineMapSceneQuerying {
             pointBudget: 128, points: \.points
         )
 
+        // Feature 段是包尾可选段，预算最紧：12 个多边形、合计 96 点
+        // （ble_protocol.hpp:67-68）。排名与建筑一致——越近、越大的水面/绿地
+        // 优先，超预算的多边形直接丢弃，绝不发超限包。
+        let featureCandidates = features
+            .filter { $0.bounds.intersects(origin: origin, radiusM: radius) }
+            .filter { Self.polygonIntersects($0.value.points, origin: origin, radiusM: radius) }
+            .map { indexed in
+                let distance = Self.minimumDistanceM(indexed.value.points, from: origin)
+                let area = Self.polygonAreaM2(indexed.value.points, around: origin)
+                // 大块水面在远处仍然占屏，所以给它和建筑同样的视觉折扣，
+                // 但折扣上限更高（250 m），保证大河/大湖不会被小水塘挤掉。
+                let visualScore = distance - min(250, sqrt(area) * 0.6)
+                return (feature: indexed.value, visualScore: visualScore, areaM2: area)
+            }
+            .sorted {
+                if $0.visualScore != $1.visualScore { return $0.visualScore < $1.visualScore }
+                if $0.areaM2 != $1.areaM2 { return $0.areaM2 > $1.areaM2 }
+                return $0.feature.featureClass < $1.feature.featureClass
+            }
+
+        let selectedFeatures = Self.select(
+            featureCandidates.map(\.feature), anchors: anchors,
+            shapeLimit: OfflineMapFeature.maximumShapes,
+            pointBudget: OfflineMapFeature.maximumPointBudget, points: \.points
+        )
+
         return OfflineMapSceneWindow(
             revision: revision,
             origin: origin,
             radiusM: UInt16(radius),
             roads: selectedRoads,
-            buildings: selectedBuildings
+            buildings: selectedBuildings,
+            features: selectedFeatures
         )
     }
 
@@ -577,7 +710,59 @@ extension OfflineMapSceneWindow {
             }
             return value
         }
+        // Feature 段（0x21 包尾，需协商 CapabilityExtMapSceneFeatures）：
+        // <=12 个多边形、合计 <=96 点、每块 3..96 点且首尾不重复
+        // （ble_protocol.hpp:67-68, 1052-1065）。空数组时 MotoBLEMapSceneInput
+        // 省略整段，字节与旧格式一致，所以这里宁可截断也不发非法包。
+        var featurePointBudget = OfflineMapFeature.maximumPointBudget
+        var featureInputs: [MotoBLEMapFeatureInput] = []
+        for feature in features.prefix(OfflineMapFeature.maximumShapes) {
+            guard OfflineMapFeature.knownClasses.contains(feature.featureClass),
+                  featurePointBudget >= 3
+            else { continue }
+            var points = feature.points
+            // 防御性收尾：闭合边的重复点必须由发送侧之前就去掉。
+            if points.count >= 2, points.first == points.last { points.removeLast() }
+            guard points.count >= 3 else { continue }
+            if points.count > OfflineMapFeature.maximumShapePoints {
+                points = Self.decimated(points, budget: OfflineMapFeature.maximumShapePoints)
+            }
+            points = Array(points.prefix(featurePointBudget))
+            guard points.count >= 3 else { continue }
+            featurePointBudget -= points.count
+            let value = MotoBLEMapFeatureInput()
+            // "water" -> MapFeatureClass::Water(0), "green" -> Green(1).
+            value.className = feature.featureClass
+            value.points = points.map { point in
+                let value = MotoBLEMapPointInput()
+                value.latitudeE6 = point.latitudeE6
+                value.longitudeE6 = point.longitudeE6
+                return value
+            }
+            featureInputs.append(value)
+        }
+        input.features = featureInputs
         return input
+    }
+
+    /// Uniform decimation of an over-budget ring, mirroring
+    /// `OpenStreetMapTileDownloader.simplified`; the closing vertex is never
+    /// duplicated so the wire invariant survives.
+    private static func decimated(
+        _ points: [OfflineMapPointE6],
+        budget: Int
+    ) -> [OfflineMapPointE6] {
+        guard budget >= 3, points.count > budget else { return points }
+        let step = Double(points.count) / Double(budget)
+        var result: [OfflineMapPointE6] = []
+        result.reserveCapacity(budget)
+        var position = 0.0
+        while result.count < budget {
+            result.append(points[min(points.count - 1, Int(position))])
+            position += step
+        }
+        if result.count >= 2, result.first == result.last { result.removeLast() }
+        return result
     }
 
     private func distanceToRider(_ points: [OfflineMapPointE6]) -> Double {

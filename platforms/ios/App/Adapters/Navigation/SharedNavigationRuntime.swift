@@ -28,18 +28,86 @@ final class SharedNavigationRuntime {
     /// Compass heading of the phone, used instead of GNSS course so the
     /// heading-up map follows the device even while the rider is stopped.
     private var deviceHeadingDeg: Double?
+    private var smoothedDeviceHeading: Double?
+    private var lastDeviceHeadingAt: TimeInterval = 0
     private var activeRoute: ActiveRoute?
     private var destinationPOIID: String?
+    /// Deviation ghost (`GhostRoute 0x2C`): the polyline the rider was supposed
+    /// to follow before NavCore rerouted inside the *same* navigation session.
+    /// `nil` means "no ghost to draw", and the sender then either omits the
+    /// message or sends a clear packet (flags bit0, ghost_token 0,
+    /// shared/protocol/ble-navigation-v1.md:604-623).
+    private var ghost: Ghost?
 
     /// The accepted route may change after a reroute. Offline downloads must
     /// follow this geometry instead of the original route-preview candidate.
     var activeRoutePolyline: [GCJ02Point] { activeRoute?.plan.polyline ?? [] }
+
+    /// Pre-deviation route, GCJ-02, thinned to the wire's point ceiling. The
+    /// BLE sender only has to split it into <=128-point chunks
+    /// (kMaxGhostPointsPerChunk, ble_protocol.hpp:70) with a constant
+    /// `ghostToken`; it must not add or reorder points.
+    var ghostPolyline: [GCJ02Point]? { ghost?.polyline }
+    /// Non-zero replacement token for `ghostPolyline`; every new ghost bumps it so
+    /// a late chunk of an older route can never be mixed into the new one
+    /// (ble-navigation-v1.md:604, 621-623).
+    var ghostToken: UInt32 { ghost?.token ?? 0 }
+
+    /// Speed cameras of the route NavCore actually accepted (`RouteCameras 0x2A`).
+    /// Offsets are already absolute along the complete route, so the BLE sender
+    /// only truncates to the wire ceiling; switching to a preview candidate must
+    /// not leak that candidate's cameras onto the committed route.
+    var activeRouteCameras: [RouteCamera] { activeRoute?.plan.cameras ?? [] }
+
+    private struct Ghost {
+        let token: UInt32
+        let polyline: [GCJ02Point]
+    }
 
     private struct ActiveRoute {
         let plan: RoutePlan
         let origin: WGS84Point
         let destination: WGS84Point
         let destinationPOIID: String?
+    }
+
+    /// kMaxGhostPointsTotal (ble_protocol.hpp:71).
+    private static let maximumGhostPoints = 6_000
+
+    /// Captures the replaced route and bumps the replacement token. Total points
+    /// are capped at `kMaxGhostPointsTotal = 6000` (ble_protocol.hpp:71) here
+    /// rather than in the BLE sender, so every consumer of `ghostPolyline`
+    /// already holds a sendable list; the sender only chunks it
+    /// (<=128 points per chunk, ble_protocol.hpp:70).
+    func setGhostRoute(_ polyline: [GCJ02Point]) {
+        guard polyline.count >= 2 else {
+            clearGhostRoute()
+            return
+        }
+        var nextToken = (ghost?.token ?? 0) &+ 1
+        if nextToken == 0 { nextToken = 1 }
+        ghost = Ghost(token: nextToken, polyline: Self.decimateGhost(polyline))
+    }
+
+    func clearGhostRoute() {
+        ghost = nil
+    }
+
+    /// Uniform decimation with both endpoints preserved, mirroring
+    /// `OpenStreetMapTileDownloader.simplified`: an even stride keeps the route
+    /// shape recognisable while bounding the chunk count.
+    private static func decimateGhost(_ polyline: [GCJ02Point]) -> [GCJ02Point] {
+        guard polyline.count > maximumGhostPoints else { return polyline }
+        let step = Double(polyline.count - 1) / Double(maximumGhostPoints - 1)
+        var result: [GCJ02Point] = []
+        result.reserveCapacity(maximumGhostPoints)
+        var position = 0.0
+        while result.count < maximumGhostPoints {
+            result.append(polyline[min(polyline.count - 1, Int(position.rounded()))])
+            position += step
+        }
+        result[result.count - 1] = polyline[polyline.count - 1]
+        return result
     }
 
     init(
@@ -99,6 +167,7 @@ final class SharedNavigationRuntime {
         networkTasks.values.forEach { $0.cancel() }
         networkTasks.removeAll()
         activeRoute = nil
+        clearGhostRoute()
         destinationPOIID = nil
         latestFix = nil
         publish(bridge.cancelNavigation())
@@ -147,7 +216,7 @@ final class SharedNavigationRuntime {
             latitude: fix.coordinate.latitudeDeg,
             accuracyM: fix.horizontalAccuracyM,
             speedMPS: fix.speedMps ?? 0,
-            headingDeg: deviceHeadingDeg ?? fix.courseDeg ?? .nan,
+            headingDeg: smoothedDeviceHeading ?? deviceHeadingDeg ?? fix.courseDeg ?? .nan,
             timestampMs: UInt64(max(0, fix.timestamp.timeIntervalSince1970 * 1_000))
         )
         publish(commands)
@@ -208,7 +277,33 @@ final class SharedNavigationRuntime {
         guard let headingDeg, headingDeg.isFinite else { return }
         let state = bridge.snapshot.stateName
         guard state == "navigating" || state == "rerouting" else { return }
-        publish(bridge.setDeviceHeadingDeg(headingDeg))
+        publish(bridge.setDeviceHeadingDeg(filteredDeviceHeading(headingDeg)))
+    }
+
+    /// 磁力计航向滤波：手机横在车把上时金属与震动会让罗盘偶尔抖十几度，
+    /// 圆屏画面就会「自己转几下又回来」。限制最大转向速率（240°/s）并做
+    /// 指数平滑：快速转身仍跟手，抖动与瞬时跳变被吃掉。
+    private func filteredDeviceHeading(_ raw: Double) -> Double {
+        var value = raw.truncatingRemainder(dividingBy: 360)
+        if value < 0 { value += 360 }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard let previous = smoothedDeviceHeading else {
+            smoothedDeviceHeading = value
+            lastDeviceHeadingAt = now
+            return value
+        }
+        let dt = min(max(now - lastDeviceHeadingAt, 0.01), 0.25)
+        lastDeviceHeadingAt = now
+        var delta = value - previous
+        while delta > 180 { delta -= 360 }
+        while delta < -180 { delta += 360 }
+        let maxStep = 240.0 * dt
+        if delta > maxStep { delta = maxStep }
+        if delta < -maxStep { delta = -maxStep }
+        var next = (previous + delta * 0.55).truncatingRemainder(dividingBy: 360)
+        if next < 0 { next += 360 }
+        smoothedDeviceHeading = next
+        return next
     }
 
     private func publish(_ commands: [MotoNavCoreCommand]) {
@@ -290,6 +385,20 @@ final class SharedNavigationRuntime {
                 if self.bridge.snapshot.routeGeneration != previousGeneration,
                    self.bridge.snapshot.routeID == envelope.route.routeID
                 {
+                    // Ghost only for a deviation / alternative inside this
+                    // navigation session: NavCore marks a reroute, and the
+                    // request carries the id of the route it replaces (the same
+                    // criteria the providers use, see `previousRouteID` above
+                    // and DemoNavigationRouteProvider.route(for:)). A fresh
+                    // destination has no meaningful "old route", so it clears.
+                    if request.isReroute,
+                       request.previousRouteID == self.activeRoute?.plan.routeID,
+                       let replaced = self.activeRoute,
+                       replaced.plan.routeID != envelope.route.routeID {
+                        self.setGhostRoute(replaced.plan.polyline)
+                    } else if request.previousRouteID != self.activeRoute?.plan.routeID {
+                        self.clearGhostRoute()
+                    }
                     self.activeRoute = ActiveRoute(
                         plan: envelope.route,
                         origin: request.origin,

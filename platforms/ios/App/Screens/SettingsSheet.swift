@@ -76,8 +76,8 @@ struct HomeSettingsCards: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
-                    // 三档导航主题，线值与固件 moto_nav_style_t 一致：
-                    // 0 = 墨黑、20 = MotoNav、24 = monav。主题设置入口挂在
+                    // 两档导航主题，线值与固件 moto_nav_style_t 一致：
+                    // 0 = 墨黑、20 = MotoNav。主题设置入口挂在
                     // 主题卡片右上角，点击进入该主题的背景与逐项配色设置。
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 8),
@@ -94,13 +94,8 @@ struct HomeSettingsCards: View {
                             MotoNavFacePreview(side: 54)
                         }
                         .accessibilityIdentifier("home-theme-motonav")
-                        themeCard(title: "monav", theme: 24,
-                                  isSelected: model.displayTheme == 24) {
-                            MonavFacePreview(side: 54)
-                        }
-                        .accessibilityIdentifier("home-theme-monav")
                     }
-                    Text("三张卡片对应固件三种导航主题：墨黑（0）、MotoNav（20）、monav（24），导航数据与固件共用同一套，差别只在配色与版式。点卡片右上角「设置」可自定义该主题的背景与配色。")
+                    Text("两张卡片对应固件两种导航主题：墨黑（0）、MotoNav（20），导航数据与固件共用同一套，差别只在配色与版式。点卡片右上角「设置」可自定义该主题的背景、配色与元素显示。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -302,7 +297,7 @@ struct ThemeOptionCard<Preview: View>: View {
     }
 }
 
-// MARK: - MotoNav / monav 主题缩略预览
+// MARK: - MotoNav 主题缩略预览
 
 /// MotoNav（固件 nav_style 20）缩略预览：黑底 + 品红路线 + 深色转向箭头卡 +
 /// 大号距离数字。视觉取值只取原版：
@@ -313,132 +308,35 @@ struct ThemeOptionCard<Preview: View>: View {
 struct MotoNavFacePreview: View {
     var side: CGFloat = 54
 
-    var body: some View {
-        ZStack {
-            Circle().fill(Color(hexRGB: 0x07080A))
-            Canvas { context, size in
-                let s = min(size.width, size.height)
-                func stroke(_ points: [(CGFloat, CGFloat)], width: CGFloat, hex: Int) {
-                    var path = Path()
-                    path.addLines(points.map { CGPoint(x: $0.0 * s, y: $0.1 * s) })
-                    context.stroke(path, with: .color(Color(hexRGB: hex)),
-                                   style: StrokeStyle(lineWidth: width * s,
-                                                      lineCap: .round, lineJoin: .round))
-                }
-                // 底图：深灰路网，只做地图样式的暗示。
-                stroke([(0.02, 0.32), (0.98, 0.22)], width: 0.05, hex: 0x171B20)
-                stroke([(0.14, -0.05), (0.22, 1.05)], width: 0.045, hex: 0x171B20)
-                stroke([(0.86, -0.05), (0.78, 1.05)], width: 0.04, hex: 0x141821)
-                stroke([(-0.05, 0.74), (1.05, 0.66)], width: 0.04, hex: 0x141821)
-                // 品红路线：下方直行，路口右转驶向箭头卡。
-                stroke([(0.50, 1.05), (0.50, 0.56), (0.55, 0.44), (0.66, 0.37)],
-                       width: 0.075, hex: 0xF649C5)
-                // 转向箭头卡：深色底 + 橙色描边（原版临近转向时箭头转橙）。
-                let chip = CGRect(x: 0.58 * s, y: 0.40 * s,
-                                  width: 0.34 * s, height: 0.29 * s)
-                let chipPath = Path(roundedRect: chip, cornerRadius: 0.08 * s)
-                context.fill(chipPath, with: .color(Color(hexRGB: 0x0D1014)))
-                context.stroke(chipPath, with: .color(Color(hexRGB: 0xFF7A1A)),
-                               style: StrokeStyle(lineWidth: max(0.8, 0.022 * s)))
-            }
-            Image(systemName: "arrow.turn.up.right")
-                .font(.system(size: side * 0.20, weight: .bold))
-                .foregroundStyle(.white)
-                .position(x: side * 0.75, y: side * 0.545)
-            HStack(alignment: .firstTextBaseline, spacing: side * 0.015) {
-                Text("240")
-                    .font(.system(size: side * 0.22, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                Text("m")
-                    .font(.system(size: side * 0.10, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .position(x: side * 0.26, y: side * 0.75)
-        }
-        .frame(width: side, height: side)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
-        .accessibilityHidden(true)
+    private var ride: RoundFace.Ride {
+        var ride = RoundFace.Ride(
+            status: .navigating,
+            maneuverSymbol: "arrow.turn.up.right",
+            distanceValue: "240",
+            distanceUnit: "m",
+            progressPermille: 380,
+            route: [CGPoint(x: 233, y: 470), CGPoint(x: 233, y: 300),
+                    CGPoint(x: 250, y: 240), CGPoint(x: 320, y: 210)],
+            traffic: "preview"
+        )
+        ride.speedLimitKPH = 60
+        ride.speedKPH = 45
+        ride.remainingDistanceM = 1850
+        ride.roadName = "长安中路"
+        ride.lanes = [1, 3, 3, 3, 5]
+        ride.laneLit = [false, true, true, true, false]
+        ride.signal = .green
+        return ride
     }
-}
-
-/// monav（固件 nav_style 24）缩略预览：黑底 + 270° 速度环（绿 #33D173）+
-/// 中心大号速度数字 + 底部转向药丸卡（面 #151517 / 边 #242428 /
-/// 蓝色圆盘 #0A84FF 箭头）。取值出处：02-monav-display/screens/12-turn.png
-/// （速度环、速度数字、药丸卡）与 27-map-camera.png（同一套环与卡片）。
-struct MonavFacePreview: View {
-    var side: CGFloat = 54
 
     var body: some View {
-        ZStack {
-            Circle().fill(.black)
-            Canvas { context, size in
-                let s = min(size.width, size.height)
-                let center = CGPoint(x: s * 0.5, y: s * 0.46)
-                let radius = s * 0.41
-                func arc(from start: CGFloat, sweep: CGFloat) -> Path {
-                    var path = Path()
-                    let steps = 120
-                    for index in 0...steps {
-                        let degrees = start + sweep * CGFloat(index) / CGFloat(steps)
-                        let radians = degrees * .pi / 180
-                        let point = CGPoint(x: center.x + radius * cos(radians),
-                                            y: center.y + radius * sin(radians))
-                        if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                    }
-                    return path
-                }
-                // 270° 速度环：低亮底轨 + 绿色已走段。
-                context.stroke(arc(from: 135, sweep: 270),
-                               with: .color(Color(hexRGB: 0x242428)),
-                               style: StrokeStyle(lineWidth: s * 0.055, lineCap: .round))
-                context.stroke(arc(from: 135, sweep: 122),
-                               with: .color(Color(hexRGB: 0x33D173)),
-                               style: StrokeStyle(lineWidth: s * 0.055, lineCap: .round))
-                // 底部转向药丸卡：面 #151517 / 边 #242428。
-                let card = CGRect(x: s * 0.15, y: s * 0.66,
-                                  width: s * 0.70, height: s * 0.185)
-                let pill = Path(roundedRect: card, cornerRadius: card.height / 2)
-                context.fill(pill, with: .color(Color(hexRGB: 0x151517)))
-                context.stroke(pill, with: .color(Color(hexRGB: 0x242428)),
-                               style: StrokeStyle(lineWidth: max(0.8, s * 0.010)))
-                // 蓝色圆盘（#0A84FF）：转向箭头底片。
-                let discSide = card.height * 0.68
-                let disc = CGRect(x: card.minX + card.height * 0.16,
-                                  y: card.midY - discSide / 2,
-                                  width: discSide, height: discSide)
-                context.fill(Path(ellipseIn: disc), with: .color(Color(hexRGB: 0x0A84FF)))
-            }
-            HStack(alignment: .firstTextBaseline, spacing: side * 0.015) {
-                Text("46")
-                    .font(.system(size: side * 0.30, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                Text("km/h")
-                    .font(.system(size: side * 0.075, weight: .semibold))
-                    .foregroundStyle(Color(hexRGB: 0x8A9099))
-            }
-            .foregroundStyle(.white)
-            .position(x: side * 0.48, y: side * 0.45)
-            // 药丸卡内蓝色圆盘中心：0.15 + 0.185 × 0.16 + 0.185 × 0.68 / 2 ≈ 0.243。
-            Image(systemName: "arrow.turn.down.left")
-                .font(.system(size: side * 0.085, weight: .bold))
-                .foregroundStyle(.white)
-                .position(x: side * 0.243, y: side * 0.752)
-            HStack(alignment: .firstTextBaseline, spacing: side * 0.012) {
-                Text("300")
-                    .font(.system(size: side * 0.105, weight: .bold))
-                    .monospacedDigit()
-                Text("m")
-                    .font(.system(size: side * 0.06, weight: .semibold))
-                    .foregroundStyle(Color(hexRGB: 0x9A9AA0))
-            }
-            .foregroundStyle(.white)
-            .position(x: side * 0.53, y: side * 0.752)
-        }
-        .frame(width: side, height: side)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
-        .accessibilityHidden(true)
+        MotoNavFaceCanvas(ride: ride)
+            .frame(width: 466, height: 466)
+            .scaleEffect(side / 466.0)
+            .frame(width: side, height: side)
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+            .accessibilityHidden(true)
     }
 }
 
@@ -505,6 +403,23 @@ struct ThemeStyleValues: Equatable {
     var timeFormat = 0  // 0 = 24 小时制；1 = 12 小时制
     var timeSize = 0    // 字号缩放百分比 50..200
     var timeColor = 0   // 0xRRGGBB
+    // v4 扩展：进度弧方位 + MotoNav 字号/元素显隐。
+    var progressArcPos = 0   // 0 默认 / 1 上 / 2 下 / 3 左 / 4 右
+    var speedSize = 0        // 车速字号缩放 50..200（0 = 默认）
+    var roadNameSize = 0     // 路名字号缩放 50..200（0 = 默认）
+    var hideMask = 0         // bit0 车速 bit1 路名 bit2 转向箭头 bit3 剩余里程与红绿灯
+                             // bit4 车道条 bit5 边缘环 bit6 测速牌
+    // v5 扩展：进度弧端点圆点、弧距边距离、MotoNav 地图配色。
+    var arcDotPx = 0         // 端点圆点直径 1..24，0 = 固件默认（墨黑 10 / MotoNav 12）
+    var arcMarginPx = 0      // 弧距屏幕边缘 0..40，0 = 固件默认
+    var arcDotColor = 0      // 0xRRGGBB，0 = 跟随弧身色
+    var mapBlock = 0         // MotoNav 地图底色
+    var mapPark = 0          // MotoNav 绿地
+    var mapWater = 0         // MotoNav 水面
+    var routeShadow = 0      // 路径描边色
+    // v6 扩展：MotoNav 底部剩余米数字体描边（与车头箭头边框同语义）。
+    var remainBorderPx = 0   // 描边宽度 0..12，0 = 固件默认 2px
+    var remainBorder = 0     // 0xRRGGBB，0 = 固件默认黑
 
     /// 全部清零：固件按主题默认色渲染。
     var cleared: ThemeStyleValues {
@@ -531,6 +446,19 @@ struct ThemeStyleValues: Equatable {
         value.timeFormat = 0
         value.timeSize = 0
         value.timeColor = 0
+        value.progressArcPos = 0
+        value.speedSize = 0
+        value.roadNameSize = 0
+        value.hideMask = 0
+        value.arcDotPx = 0
+        value.arcMarginPx = 0
+        value.arcDotColor = 0
+        value.mapBlock = 0
+        value.mapPark = 0
+        value.mapWater = 0
+        value.routeShadow = 0
+        value.remainBorderPx = 0
+        value.remainBorder = 0
         return value
     }
 }
@@ -566,7 +494,8 @@ enum TimeSettingsStore {
 }
 
 enum ThemeStyleStore {
-    static let themes = ThemeBackgroundStore.themes
+    /// 可配置样式（调色盘/字号/显隐）的主题：墨黑(0) 与 MotoNav(20)。
+    static let themes = [0, 20]
 
     /// 关闭「跟随主题配色」时的初始值＝固件当前主题的实际色，避免一打开
     /// 调色盘画面就整体变色。
@@ -623,6 +552,19 @@ enum ThemeStyleStore {
         value.timeFormat = raw["timeFormat"] as? Int ?? 0
         value.timeSize = raw["timeSize"] as? Int ?? 0
         value.timeColor = raw["timeColor"] as? Int ?? 0
+        value.progressArcPos = raw["arcPos"] as? Int ?? 0
+        value.speedSize = raw["speedSize"] as? Int ?? 0
+        value.roadNameSize = raw["roadNameSize"] as? Int ?? 0
+        value.hideMask = raw["hideMask"] as? Int ?? 0
+        value.arcDotPx = raw["arcDotPx"] as? Int ?? 0
+        value.arcMarginPx = raw["arcMarginPx"] as? Int ?? 0
+        value.arcDotColor = raw["arcDotColor"] as? Int ?? 0
+        value.mapBlock = raw["mapBlock"] as? Int ?? 0
+        value.mapPark = raw["mapPark"] as? Int ?? 0
+        value.mapWater = raw["mapWater"] as? Int ?? 0
+        value.routeShadow = raw["routeShadow"] as? Int ?? 0
+        value.remainBorderPx = raw["remainBorderPx"] as? Int ?? 0
+        value.remainBorder = raw["remainBorder"] as? Int ?? 0
         return value
     }
 
@@ -650,6 +592,19 @@ enum ThemeStyleStore {
             "timeFormat": value.timeFormat,
             "timeSize": value.timeSize,
             "timeColor": value.timeColor,
+            "arcPos": value.progressArcPos,
+            "speedSize": value.speedSize,
+            "roadNameSize": value.roadNameSize,
+            "hideMask": value.hideMask,
+            "arcDotPx": value.arcDotPx,
+            "arcMarginPx": value.arcMarginPx,
+            "arcDotColor": value.arcDotColor,
+            "mapBlock": value.mapBlock,
+            "mapPark": value.mapPark,
+            "mapWater": value.mapWater,
+            "routeShadow": value.routeShadow,
+            "remainBorderPx": value.remainBorderPx,
+            "remainBorder": value.remainBorder,
         ], forKey: key(theme))
     }
 }
@@ -681,14 +636,12 @@ struct ThemeBackgroundOption: Equatable {
 enum ThemeBackgroundStore {
     static let side = 466
     static let photoBytes = side * side * 2
-    /// 当前可选主题：只剩墨黑一个调色盘槽位（MotoNav 20 / monav 24 的背景槽位
-    /// 固件未启用，3D 夜槽位已随主题删除）。
+    /// 支持自定义背景的主题：只有墨黑（MotoNav 自带地图底图，不需要背景图）。
     static let themes = [0]
 
     static func title(for theme: Int) -> String {
         switch theme {
         case 20: return "MotoNav"
-        case 24: return "monav"
         default: return "墨黑"
         }
     }
@@ -833,7 +786,7 @@ struct ThemeSettingsView: View {
             } header: {
                 Text("按主题设置")
             } footer: {
-                Text("背景三选一：默认、纯色调色盘或一张照片（等比裁成 466 × 466）。每项都可单独设置：进度弧（颜色/粗细/边框）、路名、路径、路网、转向箭头（颜色/大小）、剩余米数（颜色/大小）、当前位置标记与当前车速。设为默认即跟随固件主题。")
+                Text("背景三选一：默认、纯色调色盘或一张照片（等比裁成 466 × 466）。每项都可单独设置：进度弧（位置/颜色/粗细/边框）、路名、路径、路网、转向箭头（颜色/大小）、剩余米数（颜色/大小）、当前位置标记与当前车速。MotoNav 还可设置车速/路名字号与各元素显隐。设为默认即跟随固件主题。")
             }
 
             Section {
@@ -904,13 +857,19 @@ struct ThemeSettingsView: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("theme-style-reset-\(theme)")
             }
-            Picker("背景", selection: modeBinding(theme)) {
-                ForEach(ThemeBackgroundMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
+            if ThemeBackgroundStore.themes.contains(theme) {
+                Picker("背景", selection: modeBinding(theme)) {
+                    ForEach(ThemeBackgroundMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
                 }
+                .pickerStyle(.segmented)
             }
-            .pickerStyle(.segmented)
-            if option.mode == .color {
+            if !ThemeBackgroundStore.themes.contains(theme) {
+                Text("MotoNav 自带地图底图；配色、字号与元素显隐在下方设置。")
+                    .font(.footnote)
+                    .foregroundStyle(Moto.inkSecondary)
+            } else if option.mode == .color {
                 ColorPicker("背景颜色", selection: Binding(
                     get: { Color(hexRGB: option.colorHex) },
                     set: { model.setThemeBackgroundColor(theme: theme, hex: $0.rgbHex ?? 0x101418) }
@@ -943,13 +902,98 @@ struct ThemeSettingsView: View {
             arcRows(theme, style)
             maneuverRows(theme, style)
             speedRows(theme, style)
+            if theme == 20 {
+                motonavRows(theme, style)
+            }
         }
         .padding(.vertical, 4)
     }
 
-    /// 进度弧：颜色、弧身粗细、描边线宽与描边颜色（0 = 跟随固件默认）。
+    /// MotoNav 专属：车速/路名字号与各元素显示开关（hide_mask 位）。
+    @ViewBuilder
+    private func motonavRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
+        // SwiftUI 的 ViewBuilder 一个块最多 10 个子视图，这里按「元素字号」与
+        // 「地图配色」拆成两个 VStack。
+        VStack(alignment: .leading, spacing: 8) {
+            Text("MotoNav 元素与字号")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Moto.inkSecondary)
+            sizeRow("车速字号", theme: theme, value: style.speedSize) { value in
+                model.updateThemeStyle(theme: theme) { $0.speedSize = value }
+            }
+            sizeRow("路名字号", theme: theme, value: style.roadNameSize) { value in
+                model.updateThemeStyle(theme: theme) { $0.roadNameSize = value }
+            }
+            hideToggle("显示顶部车速", bit: 0, theme: theme, style: style)
+            hideToggle("显示路名", bit: 1, theme: theme, style: style)
+            hideToggle("显示转向箭头", bit: 2, theme: theme, style: style)
+            hideToggle("显示剩余里程与红绿灯", bit: 3, theme: theme, style: style)
+            hideToggle("显示车道条", bit: 4, theme: theme, style: style)
+            hideToggle("显示边缘进度环", bit: 5, theme: theme, style: style)
+            hideToggle("显示测速牌", bit: 6, theme: theme, style: style)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("MotoNav 地图配色")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Moto.inkSecondary)
+                .padding(.top, 6)
+            colorRow("地图底色", theme: theme, hex: style.mapBlock) { hex in
+                model.updateThemeStyle(theme: theme) { $0.mapBlock = hex }
+            }
+            colorRow("绿地颜色", theme: theme, hex: style.mapPark) { hex in
+                model.updateThemeStyle(theme: theme) { $0.mapPark = hex }
+            }
+            colorRow("水面颜色", theme: theme, hex: style.mapWater) { hex in
+                model.updateThemeStyle(theme: theme) { $0.mapWater = hex }
+            }
+            colorRow("路径描边颜色", theme: theme, hex: style.routeShadow) { hex in
+                model.updateThemeStyle(theme: theme) { $0.routeShadow = hex }
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func hideToggle(_ title: String, bit: Int, theme: Int,
+                            style: ThemeStyleValues) -> some View {
+        let mask = style.hideMask
+        return Toggle(title, isOn: Binding(
+            get: { (mask & (1 << bit)) == 0 },
+            set: { shown in
+                let flag = 1 << bit
+                model.updateThemeStyle(theme: theme) {
+                    if shown { $0.hideMask &= ~flag } else { $0.hideMask |= flag }
+                }
+            }
+        ))
+        .font(.subheadline)
+    }
+
+    /// 进度弧：颜色、弧身粗细、描边线宽、描边颜色与方位（0 = 跟随固件默认）。
     private func arcRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
         VStack(spacing: 8) {
+            Picker("进度弧位置", selection: Binding(
+                get: { style.progressArcPos },
+                set: { value in
+                    model.updateThemeStyle(theme: theme) { $0.progressArcPos = value }
+                }
+            )) {
+                Text("默认").tag(0)
+                Text("上").tag(1)
+                Text("下").tag(2)
+                Text("左").tag(3)
+                Text("右").tag(4)
+            }
+            .pickerStyle(.segmented)
+            .font(.caption)
+            pxRow("端点圆点大小", theme: theme, value: style.arcDotPx, range: 0 ... 24) { v in
+                model.updateThemeStyle(theme: theme) { $0.arcDotPx = v }
+            }
+            colorRow("端点圆点颜色", theme: theme, hex: style.arcDotColor) { hex in
+                model.updateThemeStyle(theme: theme) { $0.arcDotColor = hex }
+            }
+            pxRow("距屏幕边缘", theme: theme, value: style.arcMarginPx, range: 0 ... 40) { v in
+                model.updateThemeStyle(theme: theme) { $0.arcMarginPx = v }
+            }
             colorRow("进度弧颜色", theme: theme, hex: style.progressArc) { hex in
                 model.updateThemeStyle(theme: theme) { $0.progressArc = hex }
             }
@@ -977,6 +1021,9 @@ struct ThemeSettingsView: View {
             }
             colorRow("路名颜色", theme: theme, hex: style.roadName) { hex in
                 model.updateThemeStyle(theme: theme) { $0.roadName = hex }
+            }
+            colorRow("路径描边颜色", theme: theme, hex: style.routeShadow) { hex in
+                model.updateThemeStyle(theme: theme) { $0.routeShadow = hex }
             }
             colorRow("路径颜色", theme: theme, hex: style.route) { hex in
                 model.updateThemeStyle(theme: theme) { $0.route = hex }
@@ -1047,6 +1094,14 @@ struct ThemeSettingsView: View {
                     value: style.remainSize) { value in
                 model.updateThemeStyle(theme: theme) { $0.remainSize = value }
             }
+            pxRow("剩余米数边框粗细", theme: theme,
+                  value: style.remainBorderPx, defaultText: "默认",
+                  range: 0 ... 12) { value in
+                model.updateThemeStyle(theme: theme) { $0.remainBorderPx = value }
+            }
+            colorRow("剩余米数边框颜色", theme: theme, hex: style.remainBorder) { hex in
+                model.updateThemeStyle(theme: theme) { $0.remainBorder = hex }
+            }
         }
     }
 
@@ -1072,6 +1127,19 @@ struct ThemeSettingsView: View {
         ), in: 50 ... 200, step: 10) {
             Text("\(title) \(value == 0 ? "默认" : "\(value)%")")
                 .font(.subheadline)
+        }
+    }
+
+    /// 像素量步进器（进度弧圆点直径、弧距边缘距离等）。
+    private func pxRow(_ title: String, theme: Int, value: Int, range: ClosedRange<Int>,
+                       set: @escaping (Int) -> Void) -> some View {
+        Stepper(value: Binding(
+            get: { value },
+            set: { set($0) }
+        ), in: range) {
+            Text("\(title) \(value == 0 ? "默认" : "\(value) px")")
+                .font(.subheadline)
+                .foregroundStyle(Moto.ink)
         }
     }
 

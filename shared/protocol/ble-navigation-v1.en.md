@@ -832,3 +832,19 @@ After both peers negotiate bit 11, send DisplaySettings at Ready, on reconnectio
 After both peers negotiate bit 12 and media support, send MediaState before its cover. Each MediaArtwork payload is revision 1, a nonzero little-endian u32 track_token, a u8 first row and 1–8 consecutive RGB565 little-endian rows of 40 pixels (80 bytes each). Begin at row zero. The device displays the image after receiving all 40 rows. Empty data at row zero clears it. Resend on track change and reconnection. The device clears stale covers when tracks change or the link drops. Both message types use the ordered BLE stream and require no per-chunk application acknowledgment.
 
 With capability bit 13 on both peers, ActionCameraState.state value 12 identifies the pre-record buffer. The dial displays PRE-REC, accepts Start and keeps the navigation recording lamp off. Phones send Idle to older peers.
+
+### 6.17 T4 · RasterTileChunk (0x2E, satellite imagery offline basemap)
+
+Only after the device advertises `CapabilityExt` bit6 (`CapabilityExtRasterTiles`) may the
+phone send 0x2E. The phone stitches a north-up 512x512 basemap offline from the bundled
+satellite pack `xian-sat-v1.sqlite` (Amap imagery, GCJ-02, z16/z17, Xi'an core ~12 km x 14 km;
+missing tiles filled with #131920), splits it into 4x4 128x128 JPEG tiles (format=1),
+and streams them centre-out in chunks of at most 1536 bytes. Each payload starts with
+revision u32, tile_x u16, tile_y u16, mosaic_width u16, mosaic_height u16, offset u32,
+total_bytes u32, origin_lat_e6 s32, origin_lon_e6 s32, pixels_per_meter_x100 u16,
+format u8, flags u8, followed by JPEG bytes. flags: bit0 tileEnd, bit1 reset (empty
+payload clears the mosaic), bit2 mosaicEnd. A new revision clears the previous mosaic;
+within one revision chunks reassemble by (tile_x, tile_y, offset), then `esp_new_jpeg`
+decodes each tile to panel-order RGB565_BE in PSRAM. Only the monav(24) theme samples the mosaic through the inverse `map_projection` affine
+beneath vector roads and route so both layers align exactly; MotoNav(20) and classic themes
+never overlay raster tiles.

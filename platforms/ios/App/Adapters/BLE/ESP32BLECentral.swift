@@ -508,7 +508,7 @@ struct PhoneAheadGuidance: Equatable {
 }
 
 /// 越狱插件镜像过来的高德导航状态。只用于「投屏」，不进入 NavCore，也没有
-/// 路线几何，所以它走的是同一条 NavigationSnapshot 消息但没有 geometry 帧。
+/// 路线几何，所以它走的是同一条 NavigationSnapshot 消息但没有 geometry 帧。/// 路线几何，所以它走的是同一条 NavigationSnapshot 消息但没有 geometry 帧。
 struct MirrorNavigationState {
     let active: Bool
     let maneuver: String
@@ -798,6 +798,16 @@ enum BLEOutboundBatch {
             geometryChanged || pendingFrameCount + snapshotFrameCount > queueCapacity
         )
     }
+}
+
+/// 0x2B RouteLights 的一条灯：沿整条路线的绝对米 + 绝对 GCJ-02。
+/// 数据源是 OpenStreetMap 的 `highway=traffic_signals`（WGS-84），投影到路线并按
+/// GCJ-02 出参都在 AppModel 里做完才交给这里——本文件只负责上线与分块，不再算几何
+/// （ble_protocol.hpp:744-752、ble-navigation-v1.md:578-586）。
+struct BLERouteLight {
+    let routeOffsetM: Double
+    let latitudeDeg: Double
+    let longitudeDeg: Double
 }
 
 /// A queued map is not delivered until the terminal acknowledges its complete
@@ -1496,6 +1506,15 @@ final class ESP32BLECentral: NSObject {
     private var cameraStateSentAtMs: UInt64 = 0
     private var sentCameraState: ActionCameraDisplayState?
     private var pendingMapScene: OfflineMapSceneWindow?
+    // T4：OSM 离线包瓦片底图（0x2E）发送状态。仅设备宣告 bit6 后才启用。
+    private var rasterUploadTask: Task<Void, Never>?
+    private var rasterUploadInFlight = false
+    private var pendingRasterOrigin: OfflineMapPointE6?
+    private var rasterRevision: UInt32 = 0
+    private var lastRasterOrigin: OfflineMapPointE6?
+    private var lastRasterSentAtMs: UInt64 = 0
+    /// 最近一次地图窗口中心。0x29 应答晚于首帧 MapScene 到达时用它补触发瓦片。
+    private var lastMapSceneOrigin: OfflineMapPointE6?
     private var pendingAheadGuidance: PhoneAheadGuidance?
     /// 天气快照整体覆盖，断连时只留最新一份；开关单独存，勾选变化也要能重推。
     private var pendingWeather: RoundWeatherSnapshot?
@@ -1510,6 +1529,19 @@ final class ESP32BLECentral: NSObject {
     /// Wi-Fi 握手连续失败次数：用于退避和熔断，避免失败后立刻重连的死循环。
     private var wifiSetupFailures = 0
     private var peerCapabilities: UInt32 = 0
+    /// 设备回送的 0x29 扩展能力位。`ConnectionStatus.capabilities` 的 bit0..31 在
+    /// T2 之前就占满了，T3 的新能力另起一个 u32 从 bit0 重新编号
+    /// （ble_protocol.hpp:391-406）。协商是「手机先宣告、设备才回送」，设备绝不主动
+    /// 广播（ble-navigation-v1.md:525-529），所以这里未收到应答前恒为 0，0x2A–0x2D
+    /// 四条消息全部按位门控，未知位一律当 0（ble-navigation-v1.md:531）。
+    private var peerExtensions: UInt32 = 0
+    /// 整条替换语义：同一路线只在内容变化时重发。快照是 10 Hz 连续重发的，扩展消息
+    /// 若跟着每帧发会把 128 帧队列挤爆，所以这里按签名去重，签名在 `send(frames:)`
+    /// 的队列溢出分支里一起清空（和 lastRouteGeometrySignature 同一套策略）。
+    private var sentCameraSignature: String?
+    private var sentLightSignature: String?
+    private var sentGhostSignature: String?
+    private var sentExtrasSignature: String?
     private var transportTeardown = BLETransportTeardown()
     private var transportTeardownInProgress: Bool { transportTeardown.isWaiting }
     private var transportTeardownTask: Task<Void, Never>?
@@ -2043,8 +2075,147 @@ final class ESP32BLECentral: NSObject {
     /// newest local window while disconnected or while a prior write drains.
     func sendMapScene(_ scene: OfflineMapSceneWindow) {
         pendingMapScene = scene
+        lastMapSceneOrigin = scene.origin
         flushPendingMapScene()
+        scheduleRasterUpload(origin: scene.origin)
     }
+
+    // MARK: - T4 OSM 离线包瓦片底图（0x2E RasterTileChunk）
+
+    /// 按设备 0x29 宣告的 bit6 决定是否下发 OSM 底图。0.42 px/m 的 512px
+    /// 马赛克覆盖 ±609 m，100 m 才需要换中心（旧 80 m 在 40 km/h 下每 7 s
+    /// 就灌 ~80 KB BLE，导航快照被挤得一顿一顿）。
+    ///
+    /// 正在上传时**不取消**当前这张：只记下最新原点，发完立刻按最新位置补一张。
+    /// 中途取消会留下半张马赛克——固件旧版直接清屏成 128px 黑块，新版也会
+    /// 丢掉已收到的分片白忙一场。
+    private func scheduleRasterUpload(origin: OfflineMapPointE6) {
+        guard protocolReady, let codec,
+              peerExtensions & MotoBLEProtocolCodec.rasterTilesExtension != 0
+        else { return }
+        if rasterUploadInFlight {
+            pendingRasterOrigin = origin
+            return
+        }
+        let now = Self.monotonicMs()
+        if let previous = lastRasterOrigin {
+            let latDelta = Double(origin.latitudeE6 - previous.latitudeE6) / 1e6 * 111_195
+            let lonDelta = Double(origin.longitudeE6 - previous.longitudeE6) / 1e6
+                * 111_195 * cos(Double(origin.latitudeE6) / 1e6 * .pi / 180)
+            let distance = hypot(latDelta, lonDelta)
+            guard distance > 100 || now &- lastRasterSentAtMs > 30_000 else { return }
+        }
+        lastRasterOrigin = origin
+        lastRasterSentAtMs = now
+        rasterRevision &+= 1
+        let revision = rasterRevision == 0 ? 1 : rasterRevision
+        trace("raster schedule rev=\(revision) latE6=\(origin.latitudeE6) lonE6=\(origin.longitudeE6)")
+        rasterUploadInFlight = true
+        rasterUploadTask?.cancel()
+        rasterUploadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // 渲染放在后台队列；UIGraphicsImageRenderer 与 SQLite 查询不占主线程。
+            let mosaic = await Task.detached(priority: .utility) {
+                SatelliteTileRenderer.render(origin: origin, revision: revision)
+            }.value
+            if let mosaic, !Task.isCancelled {
+                do {
+                    try await self.uploadRasterMosaic(mosaic, codec: codec)
+                } catch is CancellationError {
+                    // 被新的上传替换：仍然要收尾并补发积压的原点。
+                } catch {
+                    self.trace("raster upload failed: \(error.localizedDescription)")
+                }
+            } else {
+                self.trace("raster render unavailable or cancelled rev=\(revision)")
+            }
+            // 不能放在 defer 里：Swift 5.7 会把 defer 体当作非隔离同步上下文。
+            self.finishRasterUpload()
+        }
+    }
+
+    /// 一张马赛克发完（成功/失败/取消）后收尾，并补发期间积压的最新原点。
+    private func finishRasterUpload() {
+        rasterUploadInFlight = false
+        rasterUploadTask = nil
+        guard let pending = pendingRasterOrigin else { return }
+        pendingRasterOrigin = nil
+        scheduleRasterUpload(origin: pending)
+    }
+
+    /// 先发 Reset 清旧底图，再按中心向外顺序逐块下发 JPEG 分片。
+    /// 每片 <= 1536 B，远低于协议整包重组上限 4096 B；队列过深时让位给导航消息。
+    private func uploadRasterMosaic(_ mosaic: OSMRasterMosaic,
+                                    codec: MotoBLEProtocolCodec) async throws {
+        let grid = OSMRasterTileRenderer.grid
+        let chunkSize = 1_536
+        let reset = MotoBLERasterTileChunkInput()
+        reset.revision = mosaic.revision
+        reset.originLatE6 = mosaic.origin.latitudeE6
+        reset.originLonE6 = mosaic.origin.longitudeE6
+        reset.pixelsPerMeterX100 = mosaic.pixelsPerMeterX100
+        reset.flags = UInt8(motoRasterFlagReset)
+        while outboundFrames.count > 32 {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        _ = try send(codec.encodeRasterTileChunk(reset))
+        trace("raster reset rev=\(mosaic.revision) origin=\(mosaic.origin)")
+
+        let coords: [(x: Int, y: Int)] = {
+            var items: [(x: Int, y: Int)] = []
+            for y in 0 ..< grid {
+                for x in 0 ..< grid { items.append((x: x, y: y)) }
+            }
+            return items.sorted { lhs, rhs in
+                let dl = abs(lhs.x - 1) + abs(lhs.y - 1)
+                let dr = abs(rhs.x - 1) + abs(rhs.y - 1)
+                return dl < dr
+            }
+        }()
+        var nonEmpty: [(index: Int, coord: (x: Int, y: Int))] = []
+        for (index, coord) in coords.enumerated() {
+            let tileIndex = coord.y * grid + coord.x
+            if tileIndex < mosaic.tiles.count, mosaic.tiles[tileIndex] != nil {
+                nonEmpty.append((index: index, coord: coord))
+            }
+        }
+        for (orderIndex, entry) in nonEmpty.enumerated() {
+            let coord = entry.coord
+            guard let jpeg = mosaic.tiles[coord.y * grid + coord.x] else { continue }
+            let total = UInt32(jpeg.count)
+            var offset = 0
+            while offset < jpeg.count {
+                if Task.isCancelled { throw CancellationError() }
+                while outboundFrames.count > 32 {
+                    try await Task.sleep(for: .milliseconds(40))
+                }
+                let end = min(offset + chunkSize, jpeg.count)
+                let isLastChunk = end == jpeg.count
+                let isLastTile = orderIndex + 1 == nonEmpty.count
+                let input = MotoBLERasterTileChunkInput()
+                input.revision = mosaic.revision
+                input.tileX = UInt16(coord.x)
+                input.tileY = UInt16(coord.y)
+                input.originLatE6 = mosaic.origin.latitudeE6
+                input.originLonE6 = mosaic.origin.longitudeE6
+                input.pixelsPerMeterX100 = mosaic.pixelsPerMeterX100
+                input.offset = UInt32(offset)
+                input.totalBytes = total
+                input.data = jpeg.subdata(in: offset ..< end)
+                var flags = UInt8(motoRasterFlagTileEnd)
+                if isLastChunk && isLastTile { flags |= UInt8(motoRasterFlagMosaicEnd) }
+                input.flags = flags
+                _ = try send(codec.encodeRasterTileChunk(input))
+                offset = end
+            }
+        }
+        trace("raster uploaded rev=\(mosaic.revision) tiles=\(nonEmpty.count)")
+    }
+
+    /// 与 ble_protocol.hpp kRasterFlag* 对齐（bit0 tileEnd / bit1 reset / bit2 mosaicEnd）。
+    private let motoRasterFlagTileEnd: UInt8 = 1 << 0
+    private let motoRasterFlagReset: UInt8 = 1 << 1
+    private let motoRasterFlagMosaicEnd: UInt8 = 1 << 2
 
     /// Lane and signal guidance is superseded wholesale, so only the newest
     /// copy is retained while the link is down.
@@ -2090,6 +2261,269 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    // MARK: - 导航扩展消息（0x29 CapabilityExt / 0x2A–0x2D）
+
+    /// 手机侧宣告的扩展位。地图场景（bit2）同样走 0x21 包尾：现在随包发送
+    /// 水面/绿地 feature 段（xian-water-v1.sqlite），所以按协议先宣告 bit2。
+    /// 前方车道组（bit5）没有手机端数据源——宣告了却发不出内容，只会让固件
+    /// 为空通路留缓冲，所以不宣告。
+    /// bit6 由手机作为 0x2E 的发送方宣告，同时让固件串口日志能区分新旧 App：
+    /// 旧版恒 0x1b，带 OSM 瓦片底图的版本为 0x5b，带水面/绿地为 0x5f。
+    private static let phoneCapabilityExtensions: UInt32 =
+        MotoBLEProtocolCodec.routeCamerasExtension |
+        MotoBLEProtocolCodec.routeLightsExtension |
+        MotoBLEProtocolCodec.mapSceneFeaturesExtension |
+        MotoBLEProtocolCodec.ghostRouteExtension |
+        MotoBLEProtocolCodec.navExtrasExtension |
+        MotoBLEProtocolCodec.rasterTilesExtension
+
+    /// 握手完成后手机必须先发 0x29，设备才会回送它自己的扩展位
+    /// （ble-navigation-v1.md:525-529：设备绝不主动广播）。
+    private func announceCapabilityExtensions(_ codec: MotoBLEProtocolCodec) {
+        let input = MotoBLECapabilityExtInput()
+        input.extensions = UInt(Self.phoneCapabilityExtensions)
+        do {
+            try send(codec.encodeCapabilityExt(input))
+        } catch {
+            trace("capability extension announce failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// 0x2A：整条替换语义，空数组 = 清空列表。`route_token`/`route_generation` 必须
+    /// 与当前 NavigationSnapshot 完全同源且非 0，否则固件整条丢弃
+    /// （ble-navigation-v1.md:560）。上限 kMaxRouteCameras = 16，超出按偏移升序截断。
+    func sendRouteCameras(routeID: String, routeGeneration: UInt32,
+                          cameras: [RouteCamera]) {
+        guard protocolReady, let codec, routeGeneration != 0, !routeID.isEmpty else { return }
+        guard peerExtensions & MotoBLEProtocolCodec.routeCamerasExtension != 0 else { return }
+        let token = codec.routeToken(forRouteID: routeID)
+        guard token != 0 else { return }
+        let offsetCeiling = MotoBLEProtocolCodec.maximumRouteOffsetMetres
+        let kindCeiling = MotoBLEProtocolCodec.maximumCameraKind
+        let sorted = cameras
+            .filter { $0.routeOffsetM.isFinite && $0.routeOffsetM >= 0
+                && $0.routeOffsetM <= offsetCeiling }
+            .sorted { $0.routeOffsetM < $1.routeOffsetM }
+            .prefix(Int(MotoBLEProtocolCodec.maximumRouteCameras))
+        var signature = "\(token):\(routeGeneration):\(sorted.count)"
+        let items = sorted.map { camera -> MotoBLECameraItem in
+            let kind = camera.kind <= kindCeiling ? camera.kind : kindCeiling
+            // 线上 limit_kph 只有 u8，且桥接层对 >255 是拒绝整条而不是静默截断，所以
+            // 超界值按「限速未知」发 0：圆屏只画电子眼图标，不画超速红圈。
+            let rawLimit = camera.limitKPH ?? 0
+            let limit = rawLimit <= 255 ? rawLimit : 0
+            signature += "|\(kind):\(limit):\(Int(camera.routeOffsetM)):"
+                + "\(camera.location.latitudeDeg.rounded()):"
+                + "\(camera.location.longitudeDeg.rounded())"
+            let item = MotoBLECameraItem()
+            item.kind = kind
+            item.limitKPH = limit
+            item.routeOffsetM = camera.routeOffsetM
+            item.latitudeDeg = camera.location.latitudeDeg
+            item.longitudeDeg = camera.location.longitudeDeg
+            return item
+        }
+        guard signature != sentCameraSignature else { return }
+        let input = MotoBLERouteCamerasInput()
+        input.routeToken = token
+        input.routeGeneration = routeGeneration
+        input.cameras = items
+        do {
+            try send(codec.encodeRouteCameras(input))
+            sentCameraSignature = signature
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    /// 0x2B：`lightsAhead` 是前方未通过灯的总数，可以大于 `lights` 条数（列表只发
+    /// 前方一段），固件行程行的灯数直接用它。上限 kMaxRouteLights = 32。
+    func sendRouteLights(routeID: String, routeGeneration: UInt32, ahead: UInt16,
+                         lights: [BLERouteLight]) {
+        guard protocolReady, let codec, routeGeneration != 0, !routeID.isEmpty else { return }
+        guard peerExtensions & MotoBLEProtocolCodec.routeLightsExtension != 0 else { return }
+        let token = codec.routeToken(forRouteID: routeID)
+        guard token != 0 else { return }
+        let offsetCeiling = MotoBLEProtocolCodec.maximumRouteOffsetMetres
+        let sorted = lights
+            .filter { $0.routeOffsetM.isFinite && $0.routeOffsetM >= 0
+                && $0.routeOffsetM <= offsetCeiling }
+            .sorted { $0.routeOffsetM < $1.routeOffsetM }
+            .prefix(Int(MotoBLEProtocolCodec.maximumRouteLights))
+        var signature = "\(token):\(routeGeneration):\(ahead):\(sorted.count)"
+        let items = sorted.map { light -> MotoBLERouteLightItem in
+            signature += "|\(Int(light.routeOffsetM)):\(light.latitudeDeg.rounded()):"
+                + "\(light.longitudeDeg.rounded())"
+            let item = MotoBLERouteLightItem()
+            item.routeOffsetM = light.routeOffsetM
+            item.latitudeDeg = light.latitudeDeg
+            item.longitudeDeg = light.longitudeDeg
+            return item
+        }
+        guard signature != sentLightSignature else { return }
+        let input = MotoBLERouteLightsInput()
+        input.routeToken = token
+        input.routeGeneration = routeGeneration
+        input.lightsAhead = ahead
+        input.lights = items
+        do {
+            try send(codec.encodeRouteLights(input))
+            sentLightSignature = signature
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    /// 按协议上限切块，保持顺序、不重叠、不补点（ble-navigation-v1.md:606-621）。
+    /// 单独抽出来是因为接龙关系（`first_point_index` 必须等于前面所有块点数之和）
+    /// 错了固件会整条丢弃，而这只能靠纯函数用例守住。
+    /// 一条 ghost 在蓝牙上实际允许占的点数。协议上限是 kMaxGhostPointsTotal = 6000
+    /// （ble_protocol.hpp:71），但 6000 点等于 47 个分块、上百个 GATT 帧，会直接顶满
+    /// `send(frames:)` 的 128 帧队列并把导航快照一起丢在溢出里——ghost 只是「刚才那条
+    /// 路线」的参考线，为它牺牲主链路不划算，所以按链路预算再降采样一次。
+    private static let maximumGhostPointsToSend = 512
+
+    /// 均匀跨步降采样，首尾点必留（与 OpenStreetMapTileDownloader.simplified 同法）。
+    /// 只删点、不增点也不重排，因此接龙关系仍然成立。
+    nonisolated static func decimate(
+        _ points: [GCJ02Point], to budget: Int
+    ) -> [GCJ02Point] {
+        guard points.count > budget, budget >= 2 else { return points }
+        let step = Double(points.count - 1) / Double(budget - 1)
+        var result: [GCJ02Point] = []
+        result.reserveCapacity(budget)
+        var position = 0.0
+        while result.count < budget {
+            result.append(points[min(points.count - 1, Int(position.rounded()))])
+            position += step
+        }
+        return result
+    }
+
+    nonisolated static func ghostChunks(
+        _ polyline: [GCJ02Point], perChunk: Int
+    ) -> [[GCJ02Point]] {
+        guard perChunk > 0 else { return [polyline] }
+        var built: [[GCJ02Point]] = []
+        var index = 0
+        while index < polyline.count {
+            built.append(Array(polyline[index ..< min(index + perChunk, polyline.count)]))
+            index += perChunk
+        }
+        return built
+    }
+
+    /// 0x2C：ghost 原路线，逐块原子替换。`token == 0` 或点数不足 2 都按「清掉 ghost」
+    /// 发 flags bit0 的空包（原版 `#o`）。分块规则（ble-navigation-v1.md:606-621）：
+    /// 每块 ≤ kMaxGhostPointsPerChunk = 128 点、`first_point_index` 严格递增接龙、
+    /// 所有块共用同一个 view_origin（取首点）与 ghost_token。
+    func sendGhostRoute(token: UInt32, polyline: [GCJ02Point]) {
+        guard protocolReady, let codec else { return }
+        guard peerExtensions & MotoBLEProtocolCodec.ghostRouteExtension != 0 else { return }
+        let usable = polyline.filter {
+            $0.latitudeDeg.isFinite && $0.longitudeDeg.isFinite
+        }
+        let sendable = Self.decimate(usable, to: Self.maximumGhostPointsToSend)
+        let clear = token == 0 || sendable.count < 2
+        var signature: String
+        if clear {
+            signature = "clear"
+        } else {
+            signature = "g\(token):\(sendable.count):"
+                + "\(sendable.first!.latitudeDeg.rounded()),\(sendable.first!.longitudeDeg.rounded())"
+                + ":\(sendable.last!.latitudeDeg.rounded()),\(sendable.last!.longitudeDeg.rounded())"
+        }
+        guard signature != sentGhostSignature else { return }
+        let origin = sendable.first ?? GCJ02Point(longitudeDeg: 0, latitudeDeg: 0)
+        let perChunk = Int(MotoBLEProtocolCodec.maximumGhostPointsPerChunk)
+        let chunks: [[GCJ02Point]] = clear ? [] : Self.ghostChunks(sendable,
+                                                                   perChunk: perChunk)
+        // 一次替换的多块必须整批进队列：中途掉线只发出去前几块，固件会因为
+        // total_point_count 凑不齐而丢弃整个 ghost，下一次签名相同又不会重发。
+        var frames: [Data] = []
+        do {
+            if clear {
+                let input = MotoBLEGhostRouteInput()
+                input.ghostToken = 0
+                input.clear = true
+                input.chunkIndex = 0
+                input.chunkCount = 1
+                input.firstPointIndex = 0
+                input.totalPointCount = 0
+                input.viewOriginLongitudeDeg = 0
+                input.viewOriginLatitudeDeg = 0
+                input.points = []
+                frames = try codec.encodeGhostRoute(input)
+            } else {
+                for (index, chunk) in chunks.enumerated() {
+                    let input = MotoBLEGhostRouteInput()
+                    input.ghostToken = token
+                    input.clear = false
+                    input.chunkIndex = UInt16(clamping: index)
+                    input.chunkCount = UInt16(clamping: chunks.count)
+                    input.firstPointIndex = UInt16(clamping: index * perChunk)
+                    input.totalPointCount = UInt16(clamping: sendable.count)
+                    input.viewOriginLongitudeDeg = origin.longitudeDeg
+                    input.viewOriginLatitudeDeg = origin.latitudeDeg
+                    input.points = chunk.map { point in
+                        let value = MotoNavPointValue()
+                        value.longitudeDeg = point.longitudeDeg
+                        value.latitudeDeg = point.latitudeDeg
+                        return value
+                    }
+                    frames.append(contentsOf: try codec.encodeGhostRoute(input))
+                }
+            }
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+            return
+        }
+        do {
+            try send(frames)
+            sentGhostSignature = signature
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    /// 0x2D：到达时刻 / 更快路线 / 行程开关。`route_token` 与 `route_generation` 必须
+    /// 同为 0 或同为非 0；无路线时 arrival 与 faster 必须为 0（ble_protocol.cpp:1048-1067）。
+    /// 固定 16 字节、随路线推进变化，所以按「分钟粒度 + 开关」做签名，避免 10 Hz
+    /// 快照把队列挤爆。
+    func sendNavExtras(routeID: String, routeGeneration: UInt32, arrivalUnixS: UInt32,
+                       fasterMin: UInt8, tripOn: Bool, progressOn: Bool,
+                       curveOn: Bool) {
+        guard protocolReady, let codec else { return }
+        guard peerExtensions & MotoBLEProtocolCodec.navExtrasExtension != 0 else { return }
+        let hasRoute = !routeID.isEmpty && routeGeneration != 0
+        let token = hasRoute ? codec.routeToken(forRouteID: routeID) : 0
+        let generation = token != 0 ? routeGeneration : 0
+        let faster = min(fasterMin, MotoBLEProtocolCodec.maximumFasterMin)
+        // 手机时钟没同步（或算出的到达时刻早于协议下限）时发 0，让固件退回用
+        // NavigationSnapshot 的 remaining_duration_s 现算；发一个不可信的绝对钟点
+        // 会被 shared validator 整条拒绝（kMinArrivalUnixS，ble_protocol.hpp:78）。
+        let arrival = token != 0 && arrivalUnixS >= MotoBLEProtocolCodec.minimumArrivalUnixS
+            ? arrivalUnixS : 0
+        let flags: UInt16 = (curveOn ? 1 : 0) | (progressOn ? 2 : 0) | (tripOn ? 4 : 0)
+        // 到达时刻按分钟取整进签名：真秒级 ETA 每帧都变，圆屏只渲染到分钟，
+        // 跟着秒重发等于白占队列。
+        let signature = "\(token):\(generation):\(flags):\(faster):"
+            + (arrival == 0 ? "0" : "\(Int(arrival / 60))")
+        guard signature != sentExtrasSignature else { return }
+        let input = MotoBLENavExtrasInput()
+        input.routeToken = token
+        input.routeGeneration = generation
+        input.flags = flags
+        input.arrivalUnixS = arrival
+        input.fasterMin = faster
+        do {
+            try send(codec.encodeNavExtras(input))
+            sentExtrasSignature = signature
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
     /// 主题设置调色盘：固件落 NVS 后重启仍保留，这里只在保存/连接时下发。
     func sendThemeStyle(theme: Int, reset: Bool, values: ThemeStyleValues) {
         guard protocolReady, let codec else { return }
@@ -2117,6 +2551,19 @@ final class ESP32BLECentral: NSObject {
         input.timeFormat = UInt8(clamping: values.timeFormat)
         input.timeSize = UInt8(clamping: values.timeSize)
         input.timeColor = UInt32(clamping: max(0, values.timeColor))
+        input.progressArcPos = UInt8(clamping: min(4, max(0, values.progressArcPos)))
+        input.speedSize = UInt8(clamping: min(200, max(0, values.speedSize)))
+        input.roadNameSize = UInt8(clamping: min(200, max(0, values.roadNameSize)))
+        input.hideMask = UInt8(clamping: min(255, max(0, values.hideMask)))
+        input.arcDotPx = UInt8(clamping: min(24, max(0, values.arcDotPx)))
+        input.arcMarginPx = UInt8(clamping: min(40, max(0, values.arcMarginPx)))
+        input.arcDotColor = UInt32(clamping: max(0, values.arcDotColor))
+        input.mapBlock = UInt32(clamping: max(0, values.mapBlock))
+        input.mapPark = UInt32(clamping: max(0, values.mapPark))
+        input.mapWater = UInt32(clamping: max(0, values.mapWater))
+        input.routeShadow = UInt32(clamping: max(0, values.routeShadow))
+        input.remainBorderPx = UInt8(clamping: min(12, max(0, values.remainBorderPx)))
+        input.remainBorder = UInt32(clamping: max(0, values.remainBorder))
         do {
             _ = try send(codec.encodeThemeStyle(input))
         } catch {
@@ -2570,6 +3017,15 @@ final class ESP32BLECentral: NSObject {
                     onTransportModeCorrection?()
                 }
                 peerCapabilities = value.capabilities
+                // T3 扩展位另起一个 u32，必须先由手机宣告才拿得到设备应答
+                // （ble-navigation-v1.md:525-529）。每次重连都重新协商：固件升级可能
+                // 新增通路，沿用上一会话的位会让 App 以为某条消息能发。
+                peerExtensions = 0
+                sentCameraSignature = nil
+                sentLightSignature = nil
+                sentGhostSignature = nil
+                sentExtrasSignature = nil
+                announceCapabilityExtensions(codec)
                 // Send at most a few fragments of artwork ahead of navigation.
                 artworkRowsPerChunk = max(1, min(8, (Int(maximumFrameSize) - 12) * 3 / (RoundDisplayArtwork.side * 2)))
                 // A physical connection is not healthy until service discovery,
@@ -2739,6 +3195,11 @@ final class ESP32BLECentral: NSObject {
         handshake = nil
         protocolReady = false
         peerCapabilities = 0
+        peerExtensions = 0
+        sentCameraSignature = nil
+        sentLightSignature = nil
+        sentGhostSignature = nil
+        sentExtrasSignature = nil
         lastValidDeviceFrameAtMs = 0
         deviceHeartbeatTimeoutMs = 5_000
         outboundFrames.removeAll()
@@ -2880,6 +3341,12 @@ final class ESP32BLECentral: NSObject {
             lastRouteGeometrySignature = nil
             lastMediaLyricsSignature = nil
             lastMediaLyricsSentAtMs = 0
+            // 扩展消息同样是「整条替换」语义，被丢掉的半截 ghost 会让固件按
+            // total_point_count 凑不齐而整条丢弃，所以签名一起作废，下一帧重发。
+            sentCameraSignature = nil
+            sentLightSignature = nil
+            sentGhostSignature = nil
+            sentExtrasSignature = nil
             artworkRow = 0
             scheduleArtworkIfNeeded()
             mapSceneDelivery.queueWasDiscarded()
@@ -3827,6 +4294,31 @@ extension ESP32BLECentral: CBPeripheralDelegate {
                 }
                 guard !protocolReady else { return }
                 acceptDeviceReady(status, fromWiFi: fromWiFi)
+                return
+            }
+            if inbound.hasCapabilityExt {
+                // 只在会话已建立后接受应答：握手前的野帧不该改动扩展通路开关。
+                guard protocolReady else {
+                    trace("ignored capability extension before handshake")
+                    return
+                }
+                // 设备的 0x29 应答。未知位一律按 0 处理（ble-navigation-v1.md:531），
+                // 所以先与 kKnownCapabilityExtensions 取交集。取并集而不是覆盖：同一
+                // 会话内重复应答只会补位，不会把已确认可用的通路说成不可用。
+                let bits = inbound.peerExtensions
+                    & MotoBLEProtocolCodec.knownCapabilityExtensions
+                let merged = peerExtensions | bits
+                if merged != peerExtensions {
+                    trace("device capability extensions: 0x"
+                        + String(merged, radix: 16))
+                    peerExtensions = merged
+                }
+                // 首帧 MapScene 常早于设备 0x29 应答到达，当时 bit6 未知、
+                // scheduleRasterUpload 被门控跳过；这里在应答落地后补一次，
+                // 否则整段导航都不会再有瓦片（下一帧场景要等窗口移动）。
+                if let origin = lastMapSceneOrigin {
+                    scheduleRasterUpload(origin: origin)
+                }
                 return
             }
             if let heartbeat = inbound.heartbeat {

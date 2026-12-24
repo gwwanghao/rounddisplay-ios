@@ -217,6 +217,7 @@ enum OpenStreetMapTileDownloader {
         let layers = try MVTParser.parse(data)
         let transportation = layers.first { $0.name == "transportation" }
         let names = layers.first { $0.name == "transportation_name" }
+        let features = makeFeatures(from: layers, tile: tile)
         var roads: [OfflineMapRoad] = []
         var totalPoints = 0
 
@@ -261,7 +262,7 @@ enum OpenStreetMapTileDownloader {
         // scene deduplicates identical roads before sending them on BLE.
         if let names { appendRoads(from: names, namedOnly: true) }
         if let transportation { appendRoads(from: transportation, namedOnly: false) }
-        guard !roads.isEmpty else { return emptyDocument(tile: tile) }
+        guard !roads.isEmpty else { return emptyDocument(tile: tile, features: features) }
         let bounds = tileBoundsWGS84(tile)
         return MapTileDocument(
             schemaVersion: 1,
@@ -275,11 +276,15 @@ enum OpenStreetMapTileDownloader {
                 attributionURL: "https://www.openstreetmap.org/copyright",
                 retrievedAt: ISO8601DateFormatter().string(from: Date()),
                 bboxWGS84: bounds
-            )
+            ),
+            features: features
         )
     }
 
-    private static func emptyDocument(tile: MapTileID) -> MapTileDocument {
+    private static func emptyDocument(
+        tile: MapTileID,
+        features: [OfflineMapFeature] = []
+    ) -> MapTileDocument {
         MapTileDocument(
             schemaVersion: 1,
             coordinateSystem: "GCJ-02",
@@ -292,8 +297,93 @@ enum OpenStreetMapTileDownloader {
                 attributionURL: "https://www.openstreetmap.org/copyright",
                 retrievedAt: ISO8601DateFormatter().string(from: Date()),
                 bboxWGS84: tileBoundsWGS84(tile)
-            )
+            ),
+            features: features
         )
+    }
+
+    // MARK: - Water and green polygons (0x21 feature tail)
+
+    /// OpenFreeMap layer names that feed `MapFeatureClass`. `water` holds lake
+    /// and riverbank areas, `park` holds leisure/green landuse; the `waterway`
+    /// layer is mostly line geometry, and because the wire feature record has no
+    /// polyline variant (ble_protocol.hpp:1052-1065) only its polygon rings —
+    /// narrow river strips that OpenFreeMap already turned into areas — qualify.
+    private static let featureLayers: [(name: String, featureClass: String)] = [
+        ("water", OfflineMapFeature.waterClass),
+        ("waterway", OfflineMapFeature.waterClass),
+        ("park", OfflineMapFeature.greenClass),
+    ]
+    /// Ponds smaller than this are a few pixels on the 466 px round panel, yet
+    /// every stored ring costs cache bytes and later competes for the shared
+    /// 96-point frame budget.
+    private static let minimumFeatureAreaM2 = 400.0
+    /// Rings are capped well below `kMaxMapSceneFeaturePoints` (96) so at least
+    /// three polygons can still share one frame after the phone-side ranking.
+    private static let maximumFeaturePoints = 32
+    private static let maximumTileFeatures = 48
+
+    private static func makeFeatures(
+        from layers: [MVTLayer],
+        tile: MapTileID
+    ) -> [OfflineMapFeature] {
+        let tileCount = pow(2.0, Double(tile.z))
+        let bounds = tileBoundsWGS84(tile)
+        let latitude = (bounds[1] + bounds[3]) / 2
+        var candidates: [(area: Double, featureClass: String, points: [OfflineMapPointE6])] = []
+        for (layerName, featureClass) in featureLayers {
+            guard let layer = layers.first(where: { $0.name == layerName }) else { continue }
+            // One tile unit in metres at the tile centre (same approximation as
+            // the z14 building path above).
+            let metresPerUnit = 40_075_016.686 * cos(latitude * .pi / 180)
+                / (Double(max(1, layer.extent)) * tileCount)
+            let minimumAreaUnits = minimumFeatureAreaM2 / max(0.000_1, metresPerUnit * metresPerUnit)
+            for feature in layer.features where feature.type == 3 {
+                for ring in MVTParser.decodeRings(feature.geometry) {
+                    // Exterior rings only: holes wind the other way in the
+                    // y-down tile space, so `signedArea` is negative.
+                    let area = MVTParser.signedArea(ring)
+                    guard area > 0, area >= minimumAreaUnits else { continue }
+                    var points: [OfflineMapPointE6] = []
+                    points.reserveCapacity(ring.count)
+                    for coordinate in ring {
+                        let gcj = wgs84(for: tile, x: coordinate.x, y: coordinate.y,
+                                        extent: layer.extent)
+                        let point = OfflineMapPointE6(
+                            latitudeE6: Int32((gcj.latitudeDeg * 1_000_000).rounded()),
+                            longitudeE6: Int32((gcj.longitudeDeg * 1_000_000).rounded())
+                        )
+                        if points.last != point { points.append(point) }
+                    }
+                    // Wire rule: a closed ring must NOT repeat its first vertex.
+                    if points.count >= 2, points.first == points.last { points.removeLast() }
+                    let outline = simplified(points, budget: maximumFeaturePoints)
+                    guard outline.count >= 3, outline.first != outline.last else { continue }
+                    candidates.append((area: area, featureClass: featureClass, points: outline))
+                }
+            }
+        }
+        // Biggest areas first: they are the polygons a rider actually notices,
+        // and the phone-side ranking keeps that order when it trims the frame.
+        candidates.sort { $0.area > $1.area }
+        var result: [OfflineMapFeature] = []
+        var seen = Set<String>()
+        var pointBudget = 2_000
+        for candidate in candidates.prefix(maximumTileFeatures) {
+            guard result.count < maximumTileFeatures, pointBudget >= 3 else { break }
+            let points = Array(candidate.points.prefix(min(maximumFeaturePoints, pointBudget)))
+            guard points.count >= 3, let first = points.first, let last = points.last,
+                  first != last
+            else { continue }
+            // Neighbouring tiles clip the same lake differently, so only exact
+            // repeats inside one tile are merged here.
+            let key = "\(candidate.featureClass)-\(points.count)-" +
+                "\(first.latitudeE6).\(first.longitudeE6)-\(last.latitudeE6).\(last.longitudeE6)"
+            guard seen.insert(key).inserted else { continue }
+            pointBudget -= points.count
+            result.append(OfflineMapFeature(featureClass: candidate.featureClass, points: points))
+        }
+        return result
     }
 
     private static func wgs84(for tile: MapTileID, x: Double, y: Double, extent: Int) -> GCJ02Point {

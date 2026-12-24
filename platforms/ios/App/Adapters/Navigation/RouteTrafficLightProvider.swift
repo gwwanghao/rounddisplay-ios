@@ -151,8 +151,8 @@ final class RouteTrafficLightProvider: @unchecked Sendable {
     ) -> (index: Int, distanceM: Double)? {
         // Local equirectangular projection is accurate enough at the tens of
         // metres scale used for snapping a signal to the road.
-        let latitudeScale = 111_320.0
-        let longitudeScale = 111_320.0 * cos(latitude * .pi / 180)
+        let latitudeScale = RoutePolylineGeometry.metresPerDegree
+        let longitudeScale = RoutePolylineGeometry.metresPerDegree * cos(latitude * .pi / 180)
         var best: (index: Int, distanceM: Double)?
         for (index, point) in route.enumerated() {
             let dx = (point.longitudeDeg - longitude) * longitudeScale
@@ -161,6 +161,83 @@ final class RouteTrafficLightProvider: @unchecked Sendable {
             if distance < (best?.distanceM ?? .greatestFiniteMagnitude) {
                 best = (index, distance)
             }
+        }
+        return best
+    }
+}
+
+/// Shared polyline geometry: the same local equirectangular approximation used
+/// by `nearestRouteIndex`, exposed so a provider can turn an off-vertex point
+/// (a camera, a signal) into an absolute offset along the route, which is the
+/// datum `RouteCameras.route_offset_m` and `RouteLights.route_offset_m` require
+/// (shared/protocol/ble-navigation-v1.md:554, 581).
+///
+/// Both arguments must already be in the same datum. AMap returns GCJ-02 for
+/// route geometry *and* for its camera points, so `RoutePlan.polyline` (GCJ-02)
+/// and its cameras are consistent without any `ChinaCoordinateTransform`; the
+/// OpenStreetMap signals above are WGS-84 and get converted before matching.
+enum RoutePolylineGeometry {
+    struct Vertex {
+        let latitudeDeg: Double
+        let longitudeDeg: Double
+    }
+
+    /// One degree of latitude, used for both axes with a cosine correction.
+    static let metresPerDegree = 111_320.0
+
+    static func vertices(_ points: [GCJ02Point]) -> [Vertex] {
+        points.map { Vertex(latitudeDeg: $0.latitudeDeg, longitudeDeg: $0.longitudeDeg) }
+    }
+
+    static func metres(_ lhs: Vertex, _ rhs: Vertex) -> Double {
+        let latitudeScale = metresPerDegree
+        let longitudeScale = metresPerDegree * cos(lhs.latitudeDeg * .pi / 180)
+        let dy = (rhs.latitudeDeg - lhs.latitudeDeg) * latitudeScale
+        let dx = (rhs.longitudeDeg - lhs.longitudeDeg) * longitudeScale
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    /// Cumulative arc length, so `cumulative[index]` is the distance from the
+    /// route origin to `polyline[index]`. Always `polyline.count` entries,
+    /// starting at 0, monotonic.
+    static func cumulative(_ polyline: [Vertex]) -> [Double] {
+        var output = Array(repeating: 0.0, count: polyline.count)
+        guard polyline.count > 1 else { return output }
+        for index in 1 ..< polyline.count {
+            output[index] = output[index - 1] + metres(polyline[index - 1], polyline[index])
+        }
+        return output
+    }
+
+    /// Projects `point` onto the nearest polyline *segment* (not just its
+    /// vertices) and returns the absolute route offset of that projection plus
+    /// the perpendicular distance to it. `cumulative` must come from
+    /// `cumulative(_:)` over the same polyline.
+    static func nearest(
+        _ point: Vertex,
+        polyline: [Vertex],
+        cumulative: [Double]
+    ) -> (offsetM: Double, distanceM: Double)? {
+        guard polyline.count >= 2, cumulative.count == polyline.count else { return nil }
+        guard point.latitudeDeg.isFinite, point.longitudeDeg.isFinite else { return nil }
+        let latitudeScale = metresPerDegree
+        let longitudeScale = max(1_000, metresPerDegree * cos(point.latitudeDeg * .pi / 180))
+        func localX(_ vertex: Vertex) -> Double { (vertex.longitudeDeg - point.longitudeDeg) * longitudeScale }
+        func localY(_ vertex: Vertex) -> Double { (vertex.latitudeDeg - point.latitudeDeg) * latitudeScale }
+        var best: (offsetM: Double, distanceM: Double)?
+        for index in 1 ..< polyline.count {
+            let ax = localX(polyline[index - 1]), ay = localY(polyline[index - 1])
+            let bx = localX(polyline[index]), by = localY(polyline[index])
+            let dx = bx - ax, dy = by - ay
+            let lengthSquared = dx * dx + dy * dy
+            let ratio = lengthSquared == 0 ? 0 : max(0, min(1, -(ax * dx + ay * dy) / lengthSquared))
+            let distance = hypot(ax + ratio * dx, ay + ratio * dy)
+            guard distance < (best?.distanceM ?? .greatestFiniteMagnitude) else { continue }
+            best = (
+                offsetM: cumulative[index - 1]
+                    + ratio * max(0, cumulative[index] - cumulative[index - 1]),
+                distanceM: distance
+            )
         }
         return best
     }

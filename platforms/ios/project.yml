@@ -28,6 +28,10 @@ targets:
         buildPhase: resources
       - path: ../../shared/offline_map/shaanxi-v1.sqlite
         buildPhase: resources
+      - path: ../../shared/offline_map/xian-sat-v1.sqlite
+        buildPhase: resources
+      - path: ../../shared/offline_map/xian-water-v1.sqlite
+        buildPhase: resources
       - path: ../../NOTICE
         buildPhase: resources
       - path: ../../LICENSE.md
