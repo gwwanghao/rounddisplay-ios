@@ -300,7 +300,13 @@ final class SharedNavigationRuntime {
         let maxStep = 240.0 * dt
         if delta > maxStep { delta = maxStep }
         if delta < -maxStep { delta = -maxStep }
-        var next = (previous + delta * 0.55).truncatingRemainder(dividingBy: 360)
+        // 12-24：手机横在车把上、人不动时，磁力计的几度抖动若每次都按 0.55
+        // 累积，几秒后就会越过设备端驻车门限（9°），让圆屏「自己转一下又复原」。
+        // 4° 以内的抖动直接丢弃、不累积；超过 4° 才缓慢跟随，主动转手机仍跟手。
+        let magnitude = abs(delta)
+        if magnitude <= 4.0 { return previous }
+        let gain = magnitude > 30.0 ? 0.80 : 0.35
+        var next = (previous + delta * gain).truncatingRemainder(dividingBy: 360)
         if next < 0 { next += 360 }
         smoothedDeviceHeading = next
         return next

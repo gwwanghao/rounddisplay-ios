@@ -199,6 +199,9 @@ enum class MessageType : std::uint8_t {
   NavExtras = 0x2D,
   // T4：OSM 离线包本地渲染的 raster 底图瓦片（北向 4x4 马赛克，JPEG 分片）。
   RasterTileChunk = 0x2E,
+  // 手机→圆屏：车辆信息（OBD）快照。手机侧连 ELM327 蓝牙 OBD 盒读取 PID，
+  // 圆屏在「车辆信息」页显示转速/车速/水温/电压/油量与故障码数量。
+  ObdInfo = 0x2F,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -1222,6 +1225,60 @@ struct WeatherInfo {
   }
 };
 
+// 手机→圆屏：车辆信息（OBD）快照。
+//
+// 圆屏本身没有 OBD 口，所有数据由手机连 ELM327 蓝牙盒读取后下发。
+// 各字段的缩放倍率各不相同，必须与固件 vehicle_page.cpp 的显示口径一致：
+//   · rpm / speed_kph / coolant_c / intake_c / map_kpa / ambient_c / odometer_km
+//     —— 原值；
+//   · throttle_pct / load_pct / fuel_pct —— ×10（0.1%）；
+//   · fuel_rate_lph —— ×10（0.1 L/h）；
+//   · battery_mv —— ×1000（mV）。
+// 缺失统一用 kObdNoValue 哨兵，圆屏据此留空而不是显示 0。
+constexpr std::int16_t kObdNoValue = 0x7FFF;
+// 总里程用 u32（可到 429 万 km），单独一个 32 位哨兵。
+constexpr std::uint32_t kObdNoValueU32 = 0xFFFFFFFFU;
+// flags 比特位。
+constexpr std::uint8_t kObdFlagPageEnabled = 1U << 0U;  // 圆屏显示车辆信息页
+
+struct ObdInfo {
+  // 12-25（需求 5）：flags 扩成 2 字节。
+  // bit0：圆屏是否显示车辆信息（现在恒为 1，车辆信息是设置页的二级详情）。
+  // bit8..15：圆屏「车辆信息」详情页要显示哪些字段（位掩码，语义与固件
+  //   vehicle_page.h 的 VEHICLE_FIELD_* 一致；bit15 = 进气温度）。
+  //   扩位而不是加字段：负载长度不变，旧固件收到高字节会忽略，不破坏兼容。
+  std::uint16_t flags = 0;
+  std::uint8_t connected = 0;          // 0 = OBD 未连接 / 1 = 已连接
+  std::int16_t rpm = kObdNoValue;       // 发动机转速 r/min
+  std::int16_t speed_kph = kObdNoValue; // 车速 km/h
+  std::int16_t coolant_c = kObdNoValue; // 冷却液温度 ℃
+  std::int16_t intake_c = kObdNoValue;  // 进气温度 ℃
+  std::int16_t throttle_pct = kObdNoValue; // 节气门开度 0.1%
+  std::int16_t load_pct = kObdNoValue;  // 发动机负荷 0.1%
+  std::int16_t map_kpa = kObdNoValue;   // 进气歧管压力 kPa
+  std::int16_t battery_mv = kObdNoValue;// 控制模块电压 mV
+  std::int16_t fuel_pct = kObdNoValue;  // 油量 0.1%
+  std::int16_t fuel_rate_lph = kObdNoValue; // 瞬时油耗 0.1 L/h
+  std::int16_t ambient_c = kObdNoValue; // 环境温度 ℃
+  std::uint32_t odometer_km = kObdNoValueU32; // 总里程 km（u32，可到 429 万 km）
+  std::uint8_t dtc_count = 0;           // 故障码数量
+  std::uint8_t mil = 0;                 // 故障指示灯：0 灭 / 1 亮
+  std::uint8_t fuel_type = 0;           // 燃油类型（ISO 15031-6 编码）
+  std::uint16_t trip_km = 0;            // 本次行驶里程 km（u16，长途不会绕回）
+
+  bool operator==(const ObdInfo& rhs) const noexcept {
+    return flags == rhs.flags && connected == rhs.connected &&
+           rpm == rhs.rpm && speed_kph == rhs.speed_kph &&
+           coolant_c == rhs.coolant_c && intake_c == rhs.intake_c &&
+           throttle_pct == rhs.throttle_pct && load_pct == rhs.load_pct &&
+           map_kpa == rhs.map_kpa && battery_mv == rhs.battery_mv &&
+           fuel_pct == rhs.fuel_pct && fuel_rate_lph == rhs.fuel_rate_lph &&
+           ambient_c == rhs.ambient_c && odometer_km == rhs.odometer_km &&
+           dtc_count == rhs.dtc_count && mil == rhs.mil &&
+           fuel_type == rhs.fuel_type && trip_km == rhs.trip_km;
+  }
+};
+
 // 手机→圆屏：音乐页悬浮歌词样式。圆屏只有已烘进镜像的三档 CJK 位图字体
 // （24 / 28 / 48），位图放大重采样会发糊，所以 size 是档位序号而不是像素值；
 // 下一句永远自动比当前句低一档，不用单独给大小。
@@ -1365,11 +1422,11 @@ constexpr std::uint32_t kCustomAssetMaxFrames = 50;  // 5s @ 10fps
 constexpr std::uint32_t kCustomAssetMaxBytes =
     kCustomAssetFaceFrameBytes * kCustomAssetMaxFrames;  // 1638400
 constexpr std::uint8_t kCustomAssetMaxGroups = 3;    // 最多预上传 3 组图标
-constexpr std::uint8_t kCustomAssetIconSlotCount = 5;  // 设置/音乐/导航/等待/天气
+constexpr std::uint8_t kCustomAssetIconSlotCount = 6;  // 设置/音乐/导航/等待/天气/车辆
 constexpr std::uint8_t kCustomAssetFaceSlotCount = 3;  // 表情页 3 段视频
 
 enum class CustomAssetCategory : std::uint8_t {
-  IconGroup = 0,  // 入口图标组：slot 0..4 = 设置/音乐/导航/等待链接/天气
+  IconGroup = 0,  // 入口图标组：slot 0..5 = 设置/音乐/导航/等待链接/天气/车辆信息
   FaceVideo = 1,  // 表情页视频：slot 0..2
 };
 
@@ -1471,6 +1528,8 @@ struct ThemeBackgroundChunk {
 // 默认值。reset = 1 时圆屏先清空该主题的全部覆盖再应用本帧。
 constexpr std::uint8_t kThemeSpeedBorderFlag = 1U << 0U;
 constexpr std::uint8_t kThemeStyleResetFlag = 1U << 1U;
+// v7：branch_road_pct 为显式设置值（0..100）而非「跟随默认 100%」。
+constexpr std::uint8_t kThemeStyleBranchRoadSetFlag = 1U << 2U;
 
 struct ThemeStyle {
   std::uint8_t theme = 0;
@@ -1525,6 +1584,19 @@ struct ThemeStyle {
   // remain_border: 描边颜色 0xRRGGBB，0 = 跟随固件默认（黑）。
   std::uint8_t remain_border_px = 0;
   std::uint32_t remain_border = 0;
+  // v7 扩展（包尾）：路网范围、建筑物显隐、支路网显示范围。
+  // network_mode:    0/1 = 完整路网（默认），2 = 仅主路网。
+  // buildings_mode:  0/1 = 显示建筑物（默认），2 = 隐藏建筑物。
+  // branch_road_pct: 0..100，支路网显示范围百分比；0 = 仅显示当前路径沿线
+  //                  的路网，100 = 显示完整路网。仅当 kThemeStyleBranchRoadSetFlag
+  //                  置位时生效，否则固件按默认 100% 渲染。
+  std::uint8_t network_mode = 0;
+  std::uint8_t buildings_mode = 0;
+  std::uint8_t branch_road_pct = 0;
+  // v8 扩展（追加尾部）：极简地图开关。
+  // map_minimal: 0 = 正常地图（默认），1 = 只画路线与沿途路口交叉带，
+  //              不画水面/绿地/建筑/背景路网与路名。
+  std::uint8_t map_minimal = 0;
   bool operator==(const ThemeStyle& rhs) const noexcept {
     return theme == rhs.theme && flags == rhs.flags &&
            position_border_px == rhs.position_border_px &&
@@ -1552,7 +1624,11 @@ struct ThemeStyle {
            map_park == rhs.map_park && map_water == rhs.map_water &&
            route_shadow == rhs.route_shadow &&
            remain_border_px == rhs.remain_border_px &&
-           remain_border == rhs.remain_border;
+           remain_border == rhs.remain_border &&
+           network_mode == rhs.network_mode &&
+           buildings_mode == rhs.buildings_mode &&
+           branch_road_pct == rhs.branch_road_pct &&
+           map_minimal == rhs.map_minimal;
   }
 };
 
@@ -1637,7 +1713,8 @@ using Message = std::variant<ConnectionStatus,
                              RouteLights,
                              GhostRoute,
                              NavExtras,
-                             RasterTileChunk>;
+                             RasterTileChunk,
+                             ObdInfo>;
 
 using MessageResult = Result<Message>;
 

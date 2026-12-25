@@ -1141,7 +1141,8 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   style.theme = input.theme;
   style.flags = static_cast<std::uint8_t>(
       (input.speedBorderEnabled ? moto::ble::kThemeSpeedBorderFlag : 0U) |
-      (input.resetToDefault ? moto::ble::kThemeStyleResetFlag : 0U));
+      (input.resetToDefault ? moto::ble::kThemeStyleResetFlag : 0U) |
+      (input.branchRoadExplicit ? moto::ble::kThemeStyleBranchRoadSetFlag : 0U));
   style.position_border_px = input.positionBorderPx;
   style.speed_border_px = input.speedBorderPx;
   style.progress_arc = input.progressArc & 0xFFFFFFU;
@@ -1175,6 +1176,10 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   style.route_shadow = input.routeShadow & 0xFFFFFFU;
   style.remain_border_px = input.remainBorderPx;
   style.remain_border = input.remainBorder & 0xFFFFFFU;
+  style.network_mode = input.networkMode;
+  style.buildings_mode = input.buildingsMode;
+  style.branch_road_pct = input.branchRoadPct;
+  style.map_minimal = input.mapMinimal;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{style},
                        0, error);
@@ -1373,6 +1378,49 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   info.age_s = ageS;
   const char *cityBytes = city.UTF8String;
   info.city.assign(cityBytes != nullptr ? cityBytes : "");
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(info)},
+                       moto::ble::AckRequested, error);
+}
+
+- (NSArray<NSData *> *)encodeObdInfoFlags:(uint16_t)flags
+                                   connected:(uint8_t)connected
+                                        rpm:(int16_t)rpm
+                                    speedKph:(int16_t)speedKph
+                                  coolantC:(int16_t)coolantC
+                                   intakeC:(int16_t)intakeC
+                               throttlePct:(int16_t)throttlePct
+                                   loadPct:(int16_t)loadPct
+                                     mapKpa:(int16_t)mapKpa
+                                 batteryMv:(int16_t)batteryMv
+                                   fuelPct:(int16_t)fuelPct
+                               fuelRateLph:(int16_t)fuelRateLph
+                                  ambientC:(int16_t)ambientC
+                               odometerKm:(uint32_t)odometerKm
+                                  dtcCount:(uint8_t)dtcCount
+                                       mil:(uint8_t)mil
+                                  fuelType:(uint8_t)fuelType
+                                    tripKm:(uint16_t)tripKm
+                                      error:(NSError **)error {
+  moto::ble::ObdInfo info;
+  info.flags = flags;
+  info.connected = connected != 0 ? 1 : 0;
+  info.rpm = rpm;
+  info.speed_kph = speedKph;
+  info.coolant_c = coolantC;
+  info.intake_c = intakeC;
+  info.throttle_pct = throttlePct;
+  info.load_pct = loadPct;
+  info.map_kpa = mapKpa;
+  info.battery_mv = batteryMv;
+  info.fuel_pct = fuelPct;
+  info.fuel_rate_lph = fuelRateLph;
+  info.ambient_c = ambientC;
+  info.odometer_km = odometerKm;
+  info.dtc_count = dtcCount;
+  info.mil = mil;
+  info.fuel_type = fuelType;
+  info.trip_km = tripKm;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{std::move(info)},
                        moto::ble::AckRequested, error);

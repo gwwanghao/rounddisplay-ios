@@ -2,9 +2,9 @@ import AVFoundation
 import Foundation
 import UIKit
 
-/// 手机端保存的自定义资产：图标组（最多 3 组 × 5 个入口图标）与表情视频（3 槽）。
+/// 手机端保存的自定义资产：图标组（最多 3 组 × 6 个入口图标）与表情视频（3 槽）。
 ///
-/// 图标组：每组含 5 张 200×200 静态 RGB565 图，对应 设置/音乐/导航/等待链接/天气。
+/// 图标组：每组含 6 张 200×200 静态 RGB565 图，对应 设置/音乐/导航/等待链接/天气/车辆信息。
 /// 组内每个槽可单独上传；一组准备好后整体推送到圆屏（selected=1 表示当前应用组）。
 /// 表情视频：3 个槽，每个是一段不超过 5 秒视频抽出的 128×128 RGB565 帧序列
 /// （50 帧 @ 10fps），圆屏播放时整层放大铺满 466 的圆
@@ -13,8 +13,8 @@ import UIKit
 /// 帧数据、预览图与视频原件落在 Application Support，元信息存 UserDefaults，
 /// 结构与 CarouselStore 一致，抽帧直接复用 CarouselStore.rgb565/renderVideoFrames。
 enum CustomAssetStore {
-    static let iconSlotNames = ["设置", "音乐", "导航", "等待链接", "天气"]
-    static let iconSlotCount = 5       // 设置/音乐/导航/等待/天气
+    static let iconSlotNames = ["设置", "音乐", "导航", "等待链接", "天气", "车辆信息"]
+    static let iconSlotCount = 6       // 设置/音乐/导航/等待链接/天气/车辆信息
     static let groupCount = 3          // 最多预上传 3 组图标
     static let faceCount = 3           // 表情页 3 段视频
 

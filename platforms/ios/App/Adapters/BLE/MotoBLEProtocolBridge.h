@@ -107,6 +107,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// v6 扩展：MotoNav 剩余米数字体描边。
 @property(nonatomic) uint8_t remainBorderPx;     // 0 = 固件默认 2px
 @property(nonatomic) uint32_t remainBorder;      // 0 = 固件默认黑
+/// v7 扩展：路网范围 / 建筑物显隐 / 支路网显示范围。
+@property(nonatomic) uint8_t networkMode;        // 0/1 完整路网，2 仅主路网
+@property(nonatomic) uint8_t buildingsMode;      // 0/1 显示，2 隐藏
+@property(nonatomic) uint8_t branchRoadPct;      // 0..100
+@property(nonatomic) BOOL branchRoadExplicit;    // 是否显式设置支路网范围
+/// v8 扩展：极简地图（只画路线 + 沿途路口交叉带）。
+@property(nonatomic) uint8_t mapMinimal;         // 0 正常地图 / 1 极简地图
 @end
 
 @interface MotoBLEMediaLyricsInput : NSObject
@@ -829,6 +836,31 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                 ageS:(uint32_t)ageS
                                                  city:(NSString *)city
                                                 error:(NSError **)error;
+
+/// 车辆信息（OBD）快照（0x2F）。圆屏没有 OBD 口，手机连 ELM327 蓝牙盒读 PID
+/// 后下发。数值统一是「物理值 × 10」的 i16（电压 mV、油耗 0.1 L/h、油量
+/// 0.1%），noValue（0x7FFF）表示手机侧没有这个 PID、圆屏留空。
+/// pageEnabled 带「在圆屏显示车辆信息」的勾选，固件据此把车辆信息页加进或
+/// 摘出页序。
+- (nullable NSArray<NSData *> *)encodeObdInfoFlags:(uint16_t)flags
+                                        connected:(uint8_t)connected
+                                             rpm:(int16_t)rpm
+                                         speedKph:(int16_t)speedKph
+                                       coolantC:(int16_t)coolantC
+                                        intakeC:(int16_t)intakeC
+                                    throttlePct:(int16_t)throttlePct
+                                        loadPct:(int16_t)loadPct
+                                          mapKpa:(int16_t)mapKpa
+                                      batteryMv:(int16_t)batteryMv
+                                        fuelPct:(int16_t)fuelPct
+                                    fuelRateLph:(int16_t)fuelRateLph
+                                       ambientC:(int16_t)ambientC
+                                    odometerKm:(uint32_t)odometerKm
+                                       dtcCount:(uint8_t)dtcCount
+                                            mil:(uint8_t)mil
+                                       fuelType:(uint8_t)fuelType
+                                         tripKm:(uint16_t)tripKm
+                                          error:(NSError **)error;
 
 /// 音乐页悬浮歌词样式（0x27）。size 取固件已烘的位图字档：0 = 24 / 1 = 28 /
 /// 2 = 48，下一句自动降一档，不做连续缩放（位图字体放大会糊）。

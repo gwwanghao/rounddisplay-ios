@@ -43,6 +43,10 @@ class Writer {
     u32(static_cast<std::uint32_t>(value));
   }
 
+  void s16(std::int16_t value) {
+    u16(static_cast<std::uint16_t>(value));
+  }
+
   void signed_varint(std::int32_t value) {
     const std::int64_t wide = value;
     std::uint32_t encoded = wide >= 0
@@ -111,6 +115,8 @@ class Reader {
   }
 
   std::int32_t s32() { return static_cast<std::int32_t>(u32()); }
+
+  std::int16_t s16() { return static_cast<std::int16_t>(u16()); }
 
   std::int32_t signed_varint() {
     std::uint32_t encoded = 0;
@@ -631,10 +637,15 @@ Error validate(const ThemeStyle& value) {
   // 0 = 经典墨黑, 20 = MotoNav（固件桥接再映射到 NVS 槽位 1）
   if (value.theme != 0U && value.theme != 20U) return Error::OutOfRange;
   if ((value.flags & static_cast<std::uint8_t>(
-           ~(kThemeSpeedBorderFlag | kThemeStyleResetFlag))) != 0U) {
+           ~(kThemeSpeedBorderFlag | kThemeStyleResetFlag |
+             kThemeStyleBranchRoadSetFlag))) != 0U) {
     return Error::OutOfRange;
   }
   if (value.remain_border_px > 12U) return Error::OutOfRange;
+  if (value.network_mode > 2U || value.buildings_mode > 2U ||
+      value.branch_road_pct > 100U || value.map_minimal > 1U) {
+    return Error::OutOfRange;
+  }
   if (value.position_border_px > 12U || value.speed_border_px > 12U) {
     return Error::OutOfRange;
   }
@@ -947,6 +958,17 @@ Error validate(const WeatherInfo& value) {
   }
   // 年龄超过 7 天说明手机端算错了，宁可按 0 新鲜处理也不要显示"几百小时前"。
   if (value.age_s > 7U * 24U * 3600U) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
+Error validate(const ObdInfo& value) {
+  // connected / mil 都是布尔量，越界说明手机端算错了，宁可在协议层挡住。
+  if (value.connected > 1U) {
+    return Error::OutOfRange;
+  }
+  if (value.mil > 1U) {
     return Error::OutOfRange;
   }
   return Error::None;
@@ -1406,6 +1428,12 @@ BytesResult encode_payload(const T& value) {
     // v6 扩展尾部：MotoNav 剩余米数字体描边。
     writer.u8(value.remain_border_px);
     writer.u24(value.remain_border);
+    // v7 扩展尾部：路网范围、建筑物显隐、支路网显示范围。
+    writer.u8(value.network_mode);
+    writer.u8(value.buildings_mode);
+    writer.u8(value.branch_road_pct);
+    // v8 扩展尾部：极简地图开关。
+    writer.u8(value.map_minimal);
   } else if constexpr (std::is_same_v<T, MapScene>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.scene_revision);
@@ -1522,6 +1550,27 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.page_enabled);
     writer.u32(value.age_s);
     writer.string_u8(value.city);
+  } else if constexpr (std::is_same_v<T, ObdInfo>) {
+    // 车辆信息快照：flags(u16) + connected + 11 个 i16 + odometer(u32) +
+    // dtc_count/mil/fuel_type + trip_km(u16)。
+    writer.u16(value.flags);
+    writer.u8(value.connected);
+    writer.s16(value.rpm);
+    writer.s16(value.speed_kph);
+    writer.s16(value.coolant_c);
+    writer.s16(value.intake_c);
+    writer.s16(value.throttle_pct);
+    writer.s16(value.load_pct);
+    writer.s16(value.map_kpa);
+    writer.s16(value.battery_mv);
+    writer.s16(value.fuel_pct);
+    writer.s16(value.fuel_rate_lph);
+    writer.s16(value.ambient_c);
+    writer.u32(value.odometer_km);
+    writer.u8(value.dtc_count);
+    writer.u8(value.mil);
+    writer.u8(value.fuel_type);
+    writer.u16(value.trip_km);
   } else if constexpr (std::is_same_v<T, LyricStyle>) {
     writer.u8(value.size);
     writer.u24(value.current_rgb);
@@ -2151,6 +2200,33 @@ MessageResult decode_weather_info(ByteView payload) {
   return decoded_result(std::move(value), reader);
 }
 
+MessageResult decode_obd_info(ByteView payload) {
+  Reader reader(payload);
+  ObdInfo value;
+  if (begin_payload(reader)) {
+    value.flags = reader.u16();
+    value.connected = reader.u8();
+    value.rpm = reader.s16();
+    value.speed_kph = reader.s16();
+    value.coolant_c = reader.s16();
+    value.intake_c = reader.s16();
+    value.throttle_pct = reader.s16();
+    value.load_pct = reader.s16();
+    value.map_kpa = reader.s16();
+    value.battery_mv = reader.s16();
+    value.fuel_pct = reader.s16();
+    value.fuel_rate_lph = reader.s16();
+    value.ambient_c = reader.s16();
+    value.odometer_km = reader.u32();
+    value.dtc_count = reader.u8();
+    value.mil = reader.u8();
+    value.fuel_type = reader.u8();
+    value.trip_km = reader.u16();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
 MessageResult decode_lyric_style(ByteView payload) {
   Reader reader(payload);
   LyricStyle value;
@@ -2187,65 +2263,79 @@ MessageResult decode_theme_style(ByteView payload) {
     value.speed = reader.u24();
     value.speed_border = reader.u24();
     // v2 扩展尾部（可选）：旧版手机包到这里就结束了，缺省按 0=默认处理。
-    if (reader.ok() && payload.size - reader.offset() >= 2) {
+    if (reader.ok() && reader.remaining() >= 2) {
       value.progress_arc_px = reader.u8();
       value.progress_border_px = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.progress_border = reader.u24();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 2) {
+    if (reader.ok() && reader.remaining() >= 2) {
       value.maneuver_size = reader.u8();
       value.remain_size = reader.u8();
     }
     // v3 扩展尾部（可选）：车速页时间显示，旧包缺省按 0=默认处理。
-    if (reader.ok() && payload.size - reader.offset() >= 2) {
+    if (reader.ok() && reader.remaining() >= 2) {
       value.time_format = reader.u8();
       value.time_size = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.time_color = reader.u24();
     }
     // v4 扩展尾部（可选）：逐字节读，旧包缺省按 0=默认处理。
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.progress_arc_pos = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.speed_size = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.road_name_size = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.hide_mask = reader.u8();
     }
     // v5 扩展尾部（可选）：逐项读，旧包缺省按 0=默认处理。
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.arc_dot_px = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.arc_margin_px = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.arc_dot_color = reader.u24();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.map_block = reader.u24();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.map_park = reader.u24();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.map_water = reader.u24();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.route_shadow = reader.u24();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 1) {
+    if (reader.ok() && reader.remaining() >= 1) {
       value.remain_border_px = reader.u8();
     }
-    if (reader.ok() && payload.size - reader.offset() >= 3) {
+    if (reader.ok() && reader.remaining() >= 3) {
       value.remain_border = reader.u24();
+    }
+    // v7 扩展尾部（可选）：旧包缺这些字节按 0 = 默认处理。
+    if (reader.ok() && reader.remaining() >= 1) {
+      value.network_mode = reader.u8();
+    }
+    if (reader.ok() && reader.remaining() >= 1) {
+      value.buildings_mode = reader.u8();
+    }
+    if (reader.ok() && reader.remaining() >= 1) {
+      value.branch_road_pct = reader.u8();
+    }
+    // v8 扩展尾部：可选，旧版手机缺这个字节按 0 = 正常地图处理。
+    if (reader.ok() && reader.remaining() >= 1) {
+      value.map_minimal = reader.u8();
     }
     reader.require_end();
   }
@@ -3117,6 +3207,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::FaceSettings;
         } else if constexpr (std::is_same_v<T, WeatherInfo>) {
           return MessageType::WeatherInfo;
+        } else if constexpr (std::is_same_v<T, ObdInfo>) {
+          return MessageType::ObdInfo;
         } else if constexpr (std::is_same_v<T, LyricStyle>) {
           return MessageType::LyricStyle;
         } else if constexpr (std::is_same_v<T, CustomAssetChunk>) {
@@ -3188,6 +3280,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_theme_style(payload);
     case MessageType::WeatherInfo:
       return decode_weather_info(payload);
+    case MessageType::ObdInfo:
+      return decode_obd_info(payload);
     case MessageType::LyricStyle:
       return decode_lyric_style(payload);
     case MessageType::CustomAsset:

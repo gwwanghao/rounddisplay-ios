@@ -10,6 +10,9 @@
 		0B2C3D4E5F60718293A4B5C6 /* LyricSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D4E5F60718293A4B5 /* LyricSettings.swift */; };
 		A1B2C3D4E5F607182931001 /* CustomAssetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F607182930001 /* CustomAssetStore.swift */; };
 		A1B2C3D4E5F607182931002 /* CustomAssetSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F607182930002 /* CustomAssetSettingsView.swift */; };
+		C12100000000000000000041 /* OBDModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C12100000000000000000031 /* OBDModels.swift */; };
+		C12100000000000000000042 /* OBDSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C12100000000000000000032 /* OBDSession.swift */; };
+		C12100000000000000000043 /* VehicleInfoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C12100000000000000000033 /* VehicleInfoView.swift */; };
 		0B2C3D4E6095EB4085E70829 /* OSMBuildingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D4F94DA2F74D5F718 /* OSMBuildingStore.swift */; };
 		0B2C3D4E61CB64FE78295A8C /* WeatherService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D50CA53ED6718497B /* WeatherService.swift */; };
 		08AF7D22C790F80AE2CD0FF3 /* GlimpseWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = B61AC6FAFFCE6B53129346C4 /* GlimpseWidget.swift */; };
@@ -136,6 +139,9 @@
 		0A1B2C3D4E5F60718293A4B5 /* LyricSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LyricSettings.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F607182930001 /* CustomAssetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomAssetStore.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F607182930002 /* CustomAssetSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomAssetSettingsView.swift; sourceTree = "<group>"; };
+		C12100000000000000000031 /* OBDModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OBDModels.swift; sourceTree = "<group>"; };
+		C12100000000000000000032 /* OBDSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OBDSession.swift; sourceTree = "<group>"; };
+		C12100000000000000000033 /* VehicleInfoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehicleInfoView.swift; sourceTree = "<group>"; };
 		0A1B2C3D4F94DA2F74D5F718 /* OSMBuildingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OSMBuildingStore.swift; sourceTree = "<group>"; };
 		0A1B2C3D50CA53ED6718497B /* WeatherService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherService.swift; sourceTree = "<group>"; };
 		0A1B2C3D51FFCDAB595A9BDE /* moto_hud_tone.h */ = {isa = PBXFileReference; lastKnownFileType = c.header; path = moto_hud_tone.h; sourceTree = "<group>"; };
@@ -271,6 +277,7 @@
 				2CDCA5B3A892F1135EFBA5A9 /* HomeScreen.swift */,
 				BA921FA01A133C1EB129E7F4 /* RoutePreviewScreen.swift */,
 				0C026906E3FE6C9026108B9A /* SettingsSheet.swift */,
+				C12100000000000000000033 /* VehicleInfoView.swift */,
 			);
 			path = Screens;
 			sourceTree = "<group>";
@@ -553,6 +560,15 @@
 			);
 			sourceTree = "<group>";
 		};
+		C12100000000000000000040 /* OBD */ = {
+			isa = PBXGroup;
+			children = (
+				C12100000000000000000031 /* OBDModels.swift */,
+				C12100000000000000000032 /* OBDSession.swift */,
+			);
+			path = OBD;
+			sourceTree = "<group>";
+		};
 		F61F3FF1D4B7B0BD69519948 /* Adapters */ = {
 			isa = PBXGroup;
 			children = (
@@ -563,6 +579,7 @@
 				7F37CA93A56E8B0B09174B57 /* Navigation */,
 				3AE0F68ABC1B76FB27B3CC52 /* OfflineMap */,
 				0C3D4E5F60718293A4B5C6D7 /* Weather */,
+				C12100000000000000000040 /* OBD */,
 			);
 			path = Adapters;
 			sourceTree = "<group>";
@@ -757,6 +774,9 @@
 				0B2C3D4E5F60718293A4B5C6 /* LyricSettings.swift in Sources */,
 				A1B2C3D4E5F607182931001 /* CustomAssetStore.swift in Sources */,
 				A1B2C3D4E5F607182931002 /* CustomAssetSettingsView.swift in Sources */,
+				C12100000000000000000041 /* OBDModels.swift in Sources */,
+				C12100000000000000000042 /* OBDSession.swift in Sources */,
+				C12100000000000000000043 /* VehicleInfoView.swift in Sources */,
 				0B2C3D4E6095EB4085E70829 /* OSMBuildingStore.swift in Sources */,
 				0B2C3D4E61CB64FE78295A8C /* WeatherService.swift in Sources */,
 				D616BF0E7D7E40C75A6A9F03 /* MotoMark.swift in Sources */,

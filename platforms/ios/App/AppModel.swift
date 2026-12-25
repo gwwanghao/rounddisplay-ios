@@ -8,6 +8,10 @@ import WidgetKit
 enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
     /// 导航页也可以像其它页一样隐藏、拖到任意位置。
     case navigation = 0, speed = 1, music = 3, carousel = 6, face = 7
+    /// 12-25（需求 2）：车辆信息加入「首页展示项」。
+    /// 它和天气页一样不占 3bit 的 4 个可拖动槽位（槽位 0..7 已被既有页面
+    /// 占满），由固件按开关追加到页序末尾。
+    case vehicle = 10
 
     var id: Int { rawValue }
     var title: String {
@@ -17,10 +21,18 @@ enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
         case .music: return "音乐"
         case .carousel: return "照片轮播"
         case .face: return "表情"
+        case .vehicle: return "车辆信息"
         }
     }
     /// 2-bit legacy packing can only carry page ids 0...3.
     var isLegacyPackable: Bool { rawValue <= 3 }
+    /// 是否走「追加页」机制（不占 3bit 槽位，由固件按开关追加到末尾）。
+    var isAppendedPage: Bool {
+        switch self {
+        case .vehicle: return true
+        default: return false
+        }
+    }
 }
 
 struct RoundDisplayPages: Codable, Equatable {
@@ -44,8 +56,12 @@ struct RoundDisplayPages: Codable, Equatable {
     }
 
     func extendedOrder(excluding unsupported: Set<RoundDisplayPage> = []) -> UInt16 {
+        // 12-25（需求 2）：追加页（车辆信息）不进 3bit 槽位——它的 page id 10
+        // 需要 4 bit，槽位只有 3 bit；而且槽位只有 4 个，既有页面已经占满。
+        // 追加页由固件按各自的开关追加到页序末尾，和天气页同一套机制。
         let visible = order.filter {
-            !effectiveHidden.contains($0) && !unsupported.contains($0)
+            !effectiveHidden.contains($0) && !unsupported.contains($0) &&
+            !$0.isAppendedPage
         }
         // bit15 标记新格式：导航按用户顺序排，不再隐式置顶；
         // bit12..14 是条目数，bit0..11 是 4 个 3bit 槽位。
@@ -202,6 +218,21 @@ final class AppModel: ObservableObject {
     @Published private(set) var weatherSnapshot: RoundWeatherSnapshot?
     /// 音乐页悬浮歌词样式（0x27）：从本地存档恢复，改动即下发，连上再补一次。
     @Published private(set) var lyricStyle: MotoLyricStyle = LyricStyleStore.style
+    /// 车辆信息（OBD）：手机连 ELM327 蓝牙盒读 PID，圆屏「车辆信息」页显示。
+    /// 会话本身是独立可观察对象，页面直接观察它；这里只负责往圆屏推快照。
+    let obd = OBDSession()
+    /// 车辆档案 / 油耗累计 / 圆屏开关的落盘。
+    let obdStore = OBDStore()
+    /// 12-25（需求 2）：圆屏是否显示「车辆信息」页。
+    ///
+    /// 显隐统一由「首页展示项」的 displayPages.hidden 决定（和导航/车速/音乐
+    /// 同一套机制），不再单独存一份开关——两个开关并存迟早会打架。
+    /// 这里保留这个计算属性给 OBD 推送链路用。
+    var obdRoundPageEnabled: Bool { !displayPages.hidden.contains(.vehicle) }
+    /// 车辆档案（品牌 / 车型 / 年款 / 燃油类型 / VIN 等）。
+    @Published private(set) var vehicleProfile: VehicleProfile = OBDStore().profile
+    /// 油耗统计（怠速 / 行驶 / 瞬时 / 平均 / 长期）。
+    @Published private(set) var fuelEconomy: OBDFuelEconomy = OBDStore().economy
     /// 表情页参与轮播的 9 种表情（bit0..8，顺序与固件设计一致），默认全选。
     @Published private(set) var faceExpressionMask: Int = AppModel.restoredFaceMask()
     /// 9 种 NOMI 表情的名称，下标即掩码位与固件轮播顺序。
@@ -262,6 +293,10 @@ final class AppModel: ObservableObject {
     /// 天气定时补推 + 单次抓取互斥：高德按 Key 计配额，别让一次慢响应叠出并发请求。
     private var weatherTimer: Timer?
     private var weatherFetching = false
+    /// 车辆信息：每秒一次，既把快照推给圆屏，也按空气流量积分油耗。
+    private var obdTimer: Timer?
+    /// 上一次累计油耗的时刻，用来算这一秒的积分区间。
+    private var obdLastIntegrate: Date?
     /// 本轮连接是否已经把天气推过去了，掉线复位、重连再推一次。
     private var weatherPushedForSession = false
     private var lyricPushedForSession = false
@@ -391,6 +426,7 @@ final class AppModel: ObservableObject {
         bluetooth.updateFaceSettings(mask: UInt16(faceExpressionMask & 0x1FF))
         startNightDimClock()
         startWeatherClock()
+        startObdClock()
         actionCamera.onUpdate = { [weak self] state in
             self?.bluetooth.sendActionCameraState(state)
         }
@@ -481,6 +517,16 @@ final class AppModel: ObservableObject {
                     guard let mode = AppModel.travelMode(fromWire: Int(command.settingValue))
                     else { return .unsupported }
                     self.setTravelMode(mode)
+                case 11:
+                    // 圆屏设置页改了建筑显影，只同步手机本地，不再回发，
+                    // 避免与设备互相触发。
+                    self.applyDeviceMapStyle {
+                        $0.buildingsMode = command.settingValue == 0 ? 2 : 1
+                    }
+                case 13:
+                    self.applyDeviceMapStyle {
+                        $0.mapMinimal = command.settingValue != 0
+                    }
                 default:
                     return .unsupported
                 }
@@ -1262,15 +1308,16 @@ final class AppModel: ObservableObject {
 
     /// 连接建立后自动重推所有主题背景与配色；固件会把两者都落盘，重启后保留。
     private func handleThemeBackgroundConnection(_ snapshot: BLEDeviceSnapshot) {
-        if case .connected = snapshot.connection {
+        if case .connected = snapshot.connection, snapshot.supportsThemeBackground {
             guard !themeBackgroundAutoSynced else { return }
+            // 有未确认的草稿时连上也不推：否则「改完没点确认」会被这次自动
+            // 同步悄悄上屏，确认按钮就成了摆设。保持 flag 未置位，等确认后由
+            // commitThemeEdits 显式推送（断连重连也不会漏推已确认的值）。
+            guard !hasPendingThemeEdits else { return }
             themeBackgroundAutoSynced = true
-            // 主题背景与主题调色盘是两个独立能力：旧固件可能不支持背景上传，
-            // 但仍然需要接收颜色/字号/显隐与车速页时间设置。
-            if snapshot.supportsThemeBackground {
-                syncThemeBackgrounds()
-            }
+            syncThemeBackgrounds()
             syncThemeStyles()
+        } else if case .connected = snapshot.connection {
         } else {
             themeBackgroundAutoSynced = false
         }
@@ -1284,7 +1331,37 @@ final class AppModel: ObservableObject {
         return customized ? "已自定义" : "跟随主题"
     }
 
-    func setThemeBackgroundMode(theme: Int, mode: ThemeBackgroundMode) {
+    // MARK: - 主题编辑会话（12-25 需求 2：确认后才推送）
+
+    /// 主题设置页里每次调节都带 `draft: true`：只写 UserDefaults + @Published，
+    /// 不发蓝牙。原先「改一个推一个」在 ColorPicker 连续拖动时会把几十条
+    /// ThemeStyle/背景包打进队列，圆屏一路闪，也看不出哪次才算数。现在统一由
+    /// 页面底部的「确认并推送」调用 commitThemeEdits() 一次性上屏。
+    /// 闸门不能挂在页面生命周期上：子菜单是 NavigationLink 推上去的，父页
+    /// onDisappear 会在进子页时误触发，所以只认调用方显式传的 draft 标志。
+    @Published private(set) var hasPendingThemeEdits = false
+    /// 草稿期间点过「恢复默认」的主题，确认时补发带 reset 标志的那一条。
+    private var pendingThemeResets: Set<Int> = []
+
+    /// 「确认并推送」：把本地草稿一次性下发（配色 + 背景各一轮）。
+    func commitThemeEdits(force: Bool = false) {
+        guard hasPendingThemeEdits || force else { return }
+        hasPendingThemeEdits = false
+        let resets = pendingThemeResets
+        pendingThemeResets.removeAll()
+        pushThemeStyles(force: true)
+        pushThemeBackgrounds(force: true)
+        // 「恢复默认」必须带 reset 标志重发，否则固件只收到一份全 0 配色，
+        // 不会把它自己的主题默认值复位。放在最后发，避免被前面那次重推盖掉。
+        for theme in resets where ThemeStyleStore.themes.contains(theme) {
+            sendThemeStyle(theme: theme,
+                           values: themeStyleOptions[theme] ?? ThemeStyleValues(),
+                           reset: true)
+        }
+    }
+
+    func setThemeBackgroundMode(theme: Int, mode: ThemeBackgroundMode,
+                                draft: Bool = false) {
         var option = themeBackgroundOptions[theme]
             ?? ThemeBackgroundOption(mode: .system,
                                      colorHex: ThemeBackgroundStore.defaultColor(for: theme))
@@ -1295,21 +1372,29 @@ final class AppModel: ObservableObject {
             ThemeBackgroundStore.clearPhoto(theme: theme)
             themeBackgroundPreviews[theme] = nil
         }
-        syncThemeBackgrounds(force: true)
+        if draft {
+            hasPendingThemeEdits = true
+            return
+        }
+        pushThemeBackgrounds(force: true)
     }
 
-    func setThemeBackgroundColor(theme: Int, hex: Int) {
+    func setThemeBackgroundColor(theme: Int, hex: Int, draft: Bool = false) {
         var option = themeBackgroundOptions[theme]
             ?? ThemeBackgroundOption(mode: .color, colorHex: hex)
         option.colorHex = min(0xFF_FFFF, max(1, hex))
         if option.mode == .system { option.mode = .color }
         ThemeBackgroundStore.saveOption(option, theme: theme)
         themeBackgroundOptions[theme] = option
-        syncThemeBackgrounds(force: true)
+        if draft {
+            hasPendingThemeEdits = true
+            return
+        }
+        pushThemeBackgrounds(force: true)
     }
 
     /// 等比填满裁成 466x466 后转成小端 RGB565 存储，并立即下发。
-    func setThemeBackgroundPhoto(theme: Int, image: UIImage) {
+    func setThemeBackgroundPhoto(theme: Int, image: UIImage, draft: Bool = false) {
         guard let data = ThemeBackgroundStore.rgb565(from: image) else {
             themeBackgroundSyncError = "照片处理失败，请换一张。"
             return
@@ -1322,11 +1407,22 @@ final class AppModel: ObservableObject {
         ThemeBackgroundStore.savePhoto(data, preview: image, theme: theme)
         themeBackgroundOptions[theme] = option
         themeBackgroundPreviews[theme] = ThemeBackgroundStore.preview(theme)
-        syncThemeBackgrounds(force: true)
+        if draft {
+            hasPendingThemeEdits = true
+            return
+        }
+        pushThemeBackgrounds(force: true)
+    }
+
+    /// 连接建立、时间设置变更等自动路径的入口：有未确认草稿时一律不推，
+    /// 免得旁路把「还没点确认」的调色盘带上圆屏。
+    func syncThemeBackgrounds(force: Bool = false) {
+        guard !hasPendingThemeEdits else { return }
+        pushThemeBackgrounds(force: force)
     }
 
     /// 把每个主题的默认/纯色/照片背景推给圆屏；照片按分块顺序上传。
-    func syncThemeBackgrounds(force: Bool = false) {
+    private func pushThemeBackgrounds(force: Bool) {
         if isSyncingThemeBackground {
             guard force else { return }
         }
@@ -1373,40 +1469,77 @@ final class AppModel: ObservableObject {
         ThemeStyleStore.loadOptions()
     @Published private(set) var isSyncingThemeStyle = false
 
-    /// 打开「跟随主题配色」＝全部颜色清零（固件用主题默认色）。
-    func setThemeStyleFollowTheme(theme: Int, _ on: Bool) {
-        var values: ThemeStyleValues
-        if on {
-            values = (themeStyleOptions[theme] ?? ThemeStyleValues()).cleared
-        } else {
-            values = ThemeStyleStore.defaultValues(for: theme)
+    /// 圆屏设置页主动改动后同步手机本地，不回发 BLE，避免双向回环。
+    /// 路网/建筑/支路范围是全局地图显示设置，两份主题覆盖一起更新。
+    private func applyDeviceMapStyle(_ mutate: (inout ThemeStyleValues) -> Void) {
+        for theme in ThemeStyleStore.themes {
+            var values = themeStyleOptions[theme]
+                ?? ThemeStyleStore.defaultValues(for: theme)
+            mutate(&values)
             values.followTheme = false
+            ThemeStyleStore.save(values, theme: theme)
+            themeStyleOptions[theme] = values
         }
-        ThemeStyleStore.save(values, theme: theme)
-        themeStyleOptions[theme] = values
-        sendThemeStyle(theme: theme, values: values, reset: false)
     }
 
-    func updateThemeStyle(theme: Int, _ mutate: (inout ThemeStyleValues) -> Void) {
+    /// 手机端独立「导航地图」设置：全局生效，推送到设备两份主题覆盖。
+    func updateMapDisplay(_ mutate: (inout ThemeStyleValues) -> Void) {
+        for theme in ThemeStyleStore.themes {
+            var values = themeStyleOptions[theme]
+                ?? ThemeStyleStore.defaultValues(for: theme)
+            mutate(&values)
+            values.followTheme = false
+            ThemeStyleStore.save(values, theme: theme)
+            themeStyleOptions[theme] = values
+            // 配色整包一起发，主题页还没确认的草稿会跟着上屏；有草稿时只落
+            // 本地，等「确认并推送」一起发。
+            if !hasPendingThemeEdits {
+                sendThemeStyle(theme: theme, values: values, reset: false)
+            }
+        }
+    }
+
+    func updateThemeStyle(theme: Int, draft: Bool = false,
+                          _ mutate: (inout ThemeStyleValues) -> Void) {
         var values = themeStyleOptions[theme]
             ?? ThemeStyleStore.defaultValues(for: theme)
         mutate(&values)
         values.followTheme = false
         ThemeStyleStore.save(values, theme: theme)
         themeStyleOptions[theme] = values
+        if draft {
+            hasPendingThemeEdits = true
+            return
+        }
         sendThemeStyle(theme: theme, values: values, reset: false)
     }
 
     /// 一键恢复该主题默认：清掉全部颜色覆盖与边框，并让固件同步复位。
-    func resetThemeStyle(theme: Int) {
-        let values = ThemeStyleValues()
+    func resetThemeStyle(theme: Int, draft: Bool = false) {
+        let current = themeStyleOptions[theme] ?? ThemeStyleValues()
+        var values = ThemeStyleValues()
+        values.buildingsMode = current.buildingsMode
+        values.mapMinimal = current.mapMinimal
         ThemeStyleStore.save(values, theme: theme)
         themeStyleOptions[theme] = values
+        if draft {
+            // reset 标志不能丢：固件收到一份全 0 配色并不会复位自己的主题默认，
+            // 所以记下这个主题，等「确认并推送」时再补一条带 reset 的。
+            pendingThemeResets.insert(theme)
+            hasPendingThemeEdits = true
+            return
+        }
         sendThemeStyle(theme: theme, values: values, reset: true)
     }
 
-    /// 连接建立后把每个主题的配色推一遍（固件已落盘，这是幂等重推）。
+    /// 自动重推入口（连接建立、时间设置变更）：有未确认草稿时不推。
     func syncThemeStyles(force: Bool = false) {
+        guard !hasPendingThemeEdits else { return }
+        pushThemeStyles(force: force)
+    }
+
+    /// 把每个主题的配色推一遍（固件已落盘，这是幂等重推）。
+    private func pushThemeStyles(force: Bool) {
         if isSyncingThemeStyle, !force { return }
         guard deviceReady else { return }
         isSyncingThemeStyle = true
@@ -1425,6 +1558,9 @@ final class AppModel: ObservableObject {
             values.timeFormat = timeSettings.format
             values.timeSize = timeSettings.size
             values.timeColor = timeSettings.color
+            let global = themeStyleOptions[displayTheme] ?? values
+            values.buildingsMode = global.buildingsMode
+            values.mapMinimal = global.mapMinimal
         }
         bluetooth.sendThemeStyle(theme: theme, reset: reset, values: values)
     }
@@ -1443,9 +1579,6 @@ final class AppModel: ObservableObject {
         timeSettings = settings
         // 时间是系统级：把全部主题样式按新时间值重推一遍（幂等）。
         syncThemeStyles(force: true)
-        // 同时重发 DisplaySettings，确保 clock_unix 与本次设置一起到达；
-        // 否则圆屏即使应用了 12/24 小时制，也可能一直显示未同步的 "--"。
-        synchronizeDisplaySettings()
     }
 
     func setDisplayBootLogo(_ logo: Int) {
@@ -1918,9 +2051,7 @@ final class AppModel: ObservableObject {
 
     func setDisplayTheme(_ theme: Int) {
         let value = AppModel.normalizedTheme(theme)
-        // 即使用户点了当前选中的卡片也重发一次：圆屏可能刚在本地设置页
-        // 改过主题，或上一次 DisplaySettings 因队列拥塞被丢弃，UI 选中态
-        // 并不等于设备实际状态。
+        guard value != displayTheme else { return }
         displayTheme = value
         UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayTheme")
         synchronizeDisplaySettings()
@@ -2103,6 +2234,197 @@ final class AppModel: ObservableObject {
     private func pushWeather() {
         guard let snapshot = weatherSnapshot else { return }
         bluetooth.sendWeather(snapshot, pageEnabled: weatherPageEnabled)
+    }
+
+    // MARK: - 车辆信息（OBD）
+
+    /// 圆屏「车辆信息」页开关。
+    ///
+    /// 12-25（需求 2）起显隐统一由「首页展示项」的 displayPages.hidden 派生，
+    /// 这里保留一个入口给旧调用点：内部转成 displayPages.hidden 的增删，
+    /// 这样不会出现两个开关各说各话、圆屏和手机显示不一致的情况。
+    func setObdRoundPageEnabled(_ enabled: Bool) {
+        guard enabled != obdRoundPageEnabled else { return }
+        obdStore.roundPageEnabled = enabled
+        setDisplayPage(.vehicle, visible: enabled)
+        pushObdToDisplay()
+    }
+
+    /// 12-25（需求 5）：圆屏「车辆信息」详情页显示哪些字段。
+    @Published private(set) var obdFieldMask: UInt16 = OBDStore().fieldMask
+
+    /// 设置圆屏车辆详情要显示的字段，立刻下发给圆屏。
+    func setObdFieldMask(_ mask: UInt16) {
+        guard mask != obdFieldMask else { return }
+        obdFieldMask = mask
+        obdStore.fieldMask = mask
+        pushObdToDisplay()
+    }
+
+    /// 12-25（需求 5）：车辆档案 + 当前车速的摘要，给「首页展示项」行尾用。
+    var vehicleRoundSummary: String {
+        let profile = vehicleProfile
+        var parts: [String] = []
+        if !profile.brand.isEmpty { parts.append(profile.brand) }
+        if !profile.model.isEmpty { parts.append(profile.model) }
+        if let speed = obdInt("010D") {
+            parts.append("\(speed) km/h")
+        } else if obd.status.isReady {
+            parts.append("已连接")
+        }
+        return parts.isEmpty ? "未连接" : parts.joined(separator: " · ")
+    }
+
+    /// 保存车辆档案（品牌 / 车型 / 年款 / 燃油类型 / VIN 等）。
+    func updateVehicleProfile(_ profile: VehicleProfile) {
+        vehicleProfile = profile
+        obdStore.profile = profile
+        pushObdToDisplay()
+    }
+
+    /// 把 OBD 盒协商出来的协议名 / 适配器版本回填进档案，不覆盖用户手填的其它项。
+    func syncObdAdapterInfo() {
+        var profile = vehicleProfile
+        var changed = false
+        if !obd.protocolName.isEmpty, profile.protocolName != obd.protocolName {
+            profile.protocolName = obd.protocolName
+            changed = true
+        }
+        if !obd.adapterVersion.isEmpty, profile.adapterVersion != obd.adapterVersion {
+            profile.adapterVersion = obd.adapterVersion
+            changed = true
+        }
+        if changed { updateVehicleProfile(profile) }
+    }
+
+    /// 读某个 PID 的数值；不支持或还没读到时返回 nil。
+    private func obdValue(_ pid: String) -> Double? {
+        guard let sample = obd.samples[pid], sample.supported,
+              sample.value.isFinite else { return nil }
+        return sample.value
+    }
+
+    private func obdInt(_ pid: String) -> Int? {
+        guard let value = obdValue(pid) else { return nil }
+        return Int(value.rounded())
+    }
+
+    /// 燃油密度（kg/L）：柴油比汽油重一点，换算瞬时油耗时不能混用。
+    private var fuelDensityKgPerL: Double {
+        let type = vehicleProfile.fuelType.lowercased()
+        if type.contains("柴油") || type.contains("diesel") { return 0.832 }
+        return 0.745
+    }
+
+    /// 瞬时油耗（L/h）：优先用 015E（ECU 直读的燃油速率，车厂已做过修正），
+    /// 老车不支持时回退到空气流量（0110）换算。两个都没有时返回 0。
+    var obdInstantFuelLph: Double {
+        if let rate = obdValue("015E"), rate >= 0 { return rate }
+        if let maf = obdValue("0110"), maf >= 0 {
+            // 体积流量 L/h = MAF(g/s) × 3.6 ÷ 密度(kg/L)
+            return maf * 3.6 / fuelDensityKgPerL
+        }
+        return 0
+    }
+
+    /// ISO 15031-6 燃油类型编码：0 汽油 / 1 柴油 / 2 乙醇 / 3 混动 / 4 电动。
+    private var obdFuelTypeCode: UInt8 {
+        let type = vehicleProfile.fuelType.lowercased()
+        if type.contains("柴油") || type.contains("diesel") { return 1 }
+        if type.contains("乙醇") || type.contains("ethanol") { return 2 }
+        if type.contains("混动") || type.contains("hybrid") { return 3 }
+        if type.contains("电") { return 4 }
+        return 0
+    }
+
+    /// 组装当前 OBD 数据成圆屏快照。
+    func obdRoundSnapshot() -> RoundObdSnapshot {
+        var snapshot = RoundObdSnapshot()
+        snapshot.connected = obd.status.isReady
+        snapshot.rpm = obdInt("010C")
+        snapshot.speedKph = obdInt("010D")
+        snapshot.coolantC = obdInt("0105")
+        snapshot.intakeC = obdInt("010F")
+        snapshot.throttlePct = obdValue("0111")
+        snapshot.loadPct = obdValue("0104")
+        snapshot.mapKpa = obdInt("010B")
+        snapshot.batteryV = obdValue("0142")
+        snapshot.fuelPct = obdValue("012F")
+        let lph = obdInstantFuelLph
+        snapshot.fuelRateLph = lph > 0 ? lph : nil
+        snapshot.ambientC = obdInt("0146")
+        snapshot.odometerKm = obdInt("0131")
+        snapshot.dtcCount = obd.dtcCodes.count
+        // P 开头的是动力总成故障，亮灯只认这类；U/B/C 不点亮发动机故障灯。
+        snapshot.mil = obd.dtcCodes.contains { $0.code.hasPrefix("P") }
+        snapshot.fuelType = obdFuelTypeCode
+        snapshot.tripKm = Int(fuelEconomy.tripDistanceKm.rounded())
+        // 12-25（需求 5）：勾选的字段掩码跟着快照走，圆屏据此只画勾上的行。
+        snapshot.fieldMask = obdFieldMask
+        return snapshot
+    }
+
+    /// 下发车辆信息快照，开关状态跟着一起走。
+    private func pushObdToDisplay() {
+        bluetooth.sendObd(obdRoundSnapshot(), pageEnabled: obdRoundPageEnabled)
+    }
+
+    /// 车辆信息推送 + 油耗累计的秒级心跳。
+    private func startObdClock() {
+        guard obdTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.tickObd() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        obdTimer = timer
+    }
+
+    /// 一秒一记：按空气流量积分油耗、按车速积分里程，顺手把快照推给圆屏。
+    private func tickObd() {
+        defer { pushObdToDisplay() }
+        guard obd.status.isReady, let update = obd.lastUpdate else { return }
+        let now = Date()
+        // 数据超过 3 秒没更新就当它停了：停车后不能拿旧 MAF 继续加油耗。
+        guard now.timeIntervalSince(update) < 3.0 else {
+            obdLastIntegrate = now
+            return
+        }
+        let previous = obdLastIntegrate ?? now
+        let dt = min(3.0, max(0.0, now.timeIntervalSince(previous)))
+        obdLastIntegrate = now
+        guard dt > 0 else { return }
+
+        var economy = fuelEconomy
+        let lph = obdInstantFuelLph
+        let speed = obdValue("010D") ?? 0
+        let rpm = obdValue("010C") ?? 0
+        let fuelLiters = lph * dt / 3600.0
+        let distanceKm = speed * dt / 3600.0
+        economy.tripFuelL += fuelLiters
+        economy.tripDistanceKm += distanceKm
+        economy.tripTimeS += dt
+        economy.totalFuelL += fuelLiters
+        economy.totalDistanceKm += distanceKm
+        economy.lifetimeFuelL += fuelLiters
+        economy.lifetimeDistanceKm += distanceKm
+        // 车速为 0 且发动机在转 = 怠速，单独记一笔。
+        if speed < 1.0, rpm > 0 {
+            economy.idleFuelL += fuelLiters
+            economy.idleTimeS += dt
+        }
+        economy.instantLph = lph
+        economy.idleLph = economy.idleTimeS > 1
+            ? economy.idleFuelL / economy.idleTimeS * 3600 : 0
+        economy.tripL100km = economy.tripDistanceKm > 0.5
+            ? economy.tripFuelL / economy.tripDistanceKm * 100 : 0
+        economy.averageL100km = economy.totalDistanceKm > 0.5
+            ? economy.totalFuelL / economy.totalDistanceKm * 100 : 0
+        economy.lifetimeL100km = economy.lifetimeDistanceKm > 0.5
+            ? economy.lifetimeFuelL / economy.lifetimeDistanceKm * 100 : 0
+        economy.averageSpeedKph = economy.tripTimeS > 1
+            ? economy.tripDistanceKm / (economy.tripTimeS / 3600) : 0
+        fuelEconomy = economy
+        obdStore.economy = economy
     }
 
     /// 歌词样式改动：先落盘再下发，设置页已经把连续拖动合并成一次写。

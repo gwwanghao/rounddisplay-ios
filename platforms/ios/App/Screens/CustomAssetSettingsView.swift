@@ -9,7 +9,7 @@ struct CustomIconRef: Identifiable {
     var id: String { "\(group)-\(slot)" }
 }
 
-/// 自定义系统图标：设置/音乐/导航/等待链接/天气 五个入口，最多预上传 3 组，选一组推圆屏。
+/// 自定义系统图标：设置/音乐/导航/等待链接/天气/车辆信息 六个入口，最多预上传 3 组，选一组推圆屏。
 /// 图标抽帧复用 CarouselStore 的 200×200 规格。表情视频另走「表情视频」入口
 /// （CustomFaceSettingsView），两者互不影响，各自单独同步。
 struct CustomIconSettingsView: View {
@@ -90,7 +90,7 @@ private struct IconGroupsView: View {
             } header: {
                 Text("选择一组推送到圆屏")
             } footer: {
-                Text("最多预上传 3 组，每组为五个入口各准备一张图标。选中某组后点「同步」把它推到圆屏；圆屏掉电后仍会保留。")
+                Text("最多预上传 3 组，每组为设置、音乐、导航、等待链接、天气、车辆信息六个入口各准备一张图标。选中某组后点「同步」把它推到圆屏；圆屏掉电后仍会保留。")
             }
 
             ForEach(0 ..< CustomAssetStore.groupCount, id: \.self) { group in

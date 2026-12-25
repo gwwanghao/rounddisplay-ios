@@ -570,7 +570,9 @@ struct HomePagesSettingsView: View {
     var body: some View {
         List {
             Section {
-                ForEach(model.displayPages.order.filter { !RoundDisplayPages.retiredPages.contains($0) }) { page in
+                ForEach(model.displayPages.order.filter {
+                    !RoundDisplayPages.retiredPages.contains($0) && !$0.isAppendedPage
+                }) { page in
                     Toggle(isOn: visibleBinding(page)) {
                         HStack(spacing: 14) {
                             if page.assetName.isEmpty {
@@ -584,18 +586,6 @@ struct HomePagesSettingsView: View {
                 }
                 .onMove { source, destination in
                     model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
-                }
-                NavigationLink {
-                    CustomIconSettingsView(model: model)
-                } label: {
-                    HStack(spacing: 14) {
-                        MotoRowIcon(systemImage: "square.grid.2x2")
-                        Text("自定义系统图标").foregroundStyle(Moto.ink)
-                        Spacer(minLength: 8)
-                        Text("\(uploadedIconCount)/5")
-                            .font(.subheadline)
-                            .foregroundStyle(Moto.inkSecondary)
-                    }
                 }
                 if !model.displayPages.hidden.contains(.face) {
                     NavigationLink {
@@ -640,15 +630,25 @@ struct HomePagesSettingsView: View {
                         }
                     }
                 }
-                // 歌词样式挂在首页设置里，和表情内容一样是「圆屏这一页长什么样」的子页。
-                NavigationLink {
-                    LyricStyleSettingsView(model: model)
-                } label: {
+                // 12-25（需求 2）：车辆信息加入「首页展示项」。
+                // 它是追加页，不占 3bit 槽位（槽位已被既有页面占满），也不参与
+                // 拖动排序——顺序由固件固定（设置页之前）。要调显示哪些字段，
+                // 进「车辆信息」详情页勾选。
+                //
+                // 显隐走 displayPages.hidden，与其它页面同一套机制：这样
+                // 「首页展示项」里勾选/取消，和车辆详情页里的判断永远一致，
+                // 不会出现两个开关互相打架。
+                Toggle(isOn: deferred(Binding(
+                    get: { !model.displayPages.hidden.contains(.vehicle) },
+                    set: { model.setDisplayPage(.vehicle, visible: $0) }
+                ))) {
                     HStack(spacing: 14) {
-                        MotoRowIcon(systemImage: "text.quote")
-                        Text("歌词样式").foregroundStyle(Moto.ink)
+                        MotoRowIcon(systemImage: "car")
+                        Text("车辆信息").foregroundStyle(Moto.ink)
                         Spacer(minLength: 8)
-                        Text(model.lyricStyle.summaryText)
+                        Text(model.displayPages.hidden.contains(.vehicle)
+                             ? "已隐藏"
+                             : model.vehicleRoundSummary)
                             .font(.subheadline)
                             .foregroundStyle(Moto.inkSecondary)
                     }
@@ -656,7 +656,7 @@ struct HomePagesSettingsView: View {
             } header: {
                 Text("首页展示项")
             } footer: {
-                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。「歌词样式」是音乐页悬浮歌词的字号、配色、倾斜与间距。「自定义系统图标」换的是圆屏五个入口的图标，和「表情视频」各自独立，互不影响。")
+                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。「车辆信息」把 OBD 读到的转速、车速、水温、电压等显示到圆屏，进入设置页后点「车辆信息」图标即可查看详情，具体显示哪些字段可在「车辆信息」页勾选。「自定义系统图标」与「歌词样式」已分别移到「圆屏」和「音乐设置」里，这里只管圆屏有哪些页、按什么顺序排。")
             }
 
             if !model.deviceReady {
@@ -671,14 +671,6 @@ struct HomePagesSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .environment(\.editMode, $editMode)
-    }
-
-    /// 选中那一组已放好的入口图标数，显示在「自定义系统图标」行尾。
-    private var uploadedIconCount: Int {
-        (0 ..< CustomAssetStore.iconSlotCount)
-            .filter { CustomAssetStore.hasIcon(group: CustomAssetStore.selectedGroup,
-                                               slot: $0) }
-            .count
     }
 
     /// 已上传的自定义表情视频数量，显示在「表情视频」行尾。
@@ -822,13 +814,11 @@ struct BootLogoView: View {
     }
 }
 
-/// 联动设置：消息提醒、音乐开关与消息弹窗停留。
+/// 联动设置：消息提醒与消息弹窗停留（12-25 需求 5：音乐相关移到「音乐设置」）。
 struct LinkageSettingsView: View {
     @ObservedObject var model: AppModel
     @AppStorage("rounddisplay.MessageNotificationsEnabled")
     private var messageNotificationsEnabled = true
-    @AppStorage("rounddisplay.MusicPlayersEnabled")
-    private var musicPlayersEnabled = true
 
     var body: some View {
         List {
@@ -838,14 +828,6 @@ struct LinkageSettingsView: View {
                 Text("消息提醒")
             } footer: {
                 Text("微信、短信与来电横幅转发到圆屏。需要系统通知权限与配套越狱插件。")
-            }
-
-            Section {
-                Toggle("音乐", isOn: $musicPlayersEnabled)
-            } header: {
-                Text("音乐")
-            } footer: {
-                Text("在圆屏音乐页显示当前播放器、歌名、封面与歌词，并支持上一首 / 播放 / 下一首。")
             }
 
             Section {
@@ -876,6 +858,57 @@ struct LinkageSettingsView: View {
             return "需更新圆屏固件后才能自定义停留时长。"
         }
         return "在圆屏上点一下横幅，或上下滑动，可以提前关闭。"
+    }
+}
+
+/// 12-25（需求 5）：音乐相关的设置原先散在「联动设置」（播放器开关）与「首页
+/// 设置」（歌词样式）两处，找一个要翻两个页面。现在集中成独立的一页。
+struct MusicSettingsView: View {
+    @ObservedObject var model: AppModel
+    @AppStorage("rounddisplay.MusicPlayersEnabled")
+    private var musicPlayersEnabled = true
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("读取系统播放器", isOn: $musicPlayersEnabled)
+                    .font(.subheadline)
+                Toggle(isOn: deferred(Binding(
+                    get: { !model.displayPages.hidden.contains(.music) },
+                    set: { model.setDisplayPage(.music, visible: $0) }
+                ))) {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "music.note")
+                        Text("圆屏音乐页").foregroundStyle(Moto.ink)
+                    }
+                }
+            } header: {
+                Text("音乐")
+            } footer: {
+                Text("开启后圆屏音乐页显示当前播放器、歌名、封面与歌词，并支持上一首 / 播放 / 下一首；关闭后手机不再读取播放器状态。音乐页本身可以从首页页序里一并关掉，关掉后圆屏不再出现这一页。")
+            }
+
+            Section {
+                NavigationLink {
+                    LyricStyleSettingsView(model: model)
+                } label: {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "text.quote")
+                        Text("歌词样式").foregroundStyle(Moto.ink)
+                        Spacer(minLength: 8)
+                        Text(model.lyricStyle.summaryText)
+                            .font(.subheadline)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                }
+            } footer: {
+                Text("悬浮歌词的字号、颜色与透明度、行间距、倾斜角度都在这页调，保存后立即下发圆屏。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .motoCanvas()
+        .navigationTitle("音乐设置")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -923,10 +956,11 @@ extension RoundDisplayPage {
         case .music: return "HomeIconMusic"
         case .carousel: return ""
         case .face: return ""
+        case .vehicle: return ""
         }
     }
 
-    /// 没有对应位图资源时改用的 SF Symbol（照片轮播 / 表情）。
+    /// 没有对应位图资源时改用的 SF Symbol（照片轮播 / 表情 / 车辆信息）。
     var systemImageName: String {
         switch self {
         case .navigation: return "location.north.circle"
@@ -934,6 +968,7 @@ extension RoundDisplayPage {
         case .music: return "music.note"
         case .carousel: return "photo.stack"
         case .face: return "face.smiling"
+        case .vehicle: return "car"
         }
     }
 }

@@ -129,7 +129,10 @@ struct ActiveNavigationScreen: View {
 
     private var mirror: some View {
         let side: CGFloat = dynamicTypeSize.isAccessibilitySize ? 200 : 270
-        return RoundFaceView(face: RoundFace.current(for: model, overview: mapOverview))
+        let style = model.themeStyleOptions[model.displayTheme]
+        return RoundFaceView(face: RoundFace.current(for: model, overview: mapOverview),
+                             buildingsVisible: (style?.buildingsMode ?? 0) != 2,
+                             mapMinimal: style?.mapMinimal ?? false)
             .frame(width: side, height: side)
             .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
             .padding(.vertical, 6)

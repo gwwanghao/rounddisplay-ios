@@ -506,13 +506,18 @@ struct RoundFaceView: View {
     /// When true the caller draws a real map behind this view; the canvas keeps
     /// only guidance overlays (arrow, distance, lanes, signals, speed).
     var realMap: Bool = false
+    /// 地图显示开关（来自手机设置页，与固件同步）。
+    var buildingsVisible: Bool = true
+    var mapMinimal: Bool = false
 
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
             Group {
                 if face.theme == .motoNav, case let .ride(ride) = face.content {
-                    MotoNavFaceCanvas(ride: ride)
+                    MotoNavFaceCanvas(ride: ride,
+                                      buildingsVisible: buildingsVisible,
+                                      mapMinimal: mapMinimal)
                 } else {
                     RoundFaceCanvas(face: face, realMap: realMap)
                 }

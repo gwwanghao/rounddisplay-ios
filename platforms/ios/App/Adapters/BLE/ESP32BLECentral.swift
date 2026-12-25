@@ -1219,7 +1219,7 @@ final class ESP32BLECentral: NSObject {
         return UInt32(next)
     }
 
-    /// 上传一组自定义资产。category 0=入口图标组(slot 0..4)，1=表情视频(slot 0..2)。
+    /// 上传一组自定义资产。category 0=入口图标组(slot 0..5)，1=表情视频(slot 0..2)。
     /// 图标是 1 帧 200×200 小端 RGB565；表情视频是至多 50 帧 128×128 顺序拼接
     /// （圆屏播放时整层放大铺满 466 的圆）。
     /// selected: 图标组里 1 表示这一组是当前选中的应用组。
@@ -1239,7 +1239,7 @@ final class ESP32BLECentral: NSObject {
             completion(.failure(BLECustomAssetError.unsupported))
             return
         }
-        let maxSlot = category == .faceVideo ? 3 : 5
+        let maxSlot = category == .faceVideo ? 3 : 6
         // 图标固定 200×200 单帧；表情有三代几何（新 128×128、上一轮 160×160、再上
         // 一代 200×200），帧长按「总字节 / 帧数」反推——固件也按同一比例解边长。这里
         // 若写死一档，手机上已经存好的旧素材会卡在本地校验里传不出去，圆屏收不到视频。
@@ -1521,6 +1521,9 @@ final class ESP32BLECentral: NSObject {
     private var weatherPageEnabled = true
     /// 歌词样式同理：整体覆盖，只留最新一份，断连/未 ready 时靠它补发。
     private var pendingLyricStyle: MotoLyricStyle?
+    /// 车辆信息（OBD）快照：整体覆盖，只留最新一份；开关单独存。
+    private var pendingObd: RoundObdSnapshot?
+    private var obdPageEnabled = true
     private var lastDemoAheadGuidance: PhoneAheadGuidance?
     private var mapSceneDelivery = BLEMapSceneDelivery()
     private var mapSceneFinalFrame: Data?
@@ -2240,6 +2243,15 @@ final class ESP32BLECentral: NSObject {
         flushPendingLyricStyle()
     }
 
+    /// 车辆信息（0x2F）：手机连 ELM327 盒读到的 PID 快照，圆屏「车辆信息」页
+    /// 显示。pageEnabled 带「在圆屏显示车辆信息」的勾选，所以关掉时也要真的
+    /// 发一条（flags=0），固件据此把该页摘出页序。
+    func sendObd(_ snapshot: RoundObdSnapshot, pageEnabled: Bool) {
+        pendingObd = snapshot
+        obdPageEnabled = pageEnabled
+        flushPendingObd()
+    }
+
     /// Average-speed (区间测速) zone overlay for the round display's classic
     /// zone card. Sent as its own low-frequency message; the newest value is
     /// re-transmitted with every navigation snapshot, so a failed write is
@@ -2564,6 +2576,14 @@ final class ESP32BLECentral: NSObject {
         input.routeShadow = UInt32(clamping: max(0, values.routeShadow))
         input.remainBorderPx = UInt8(clamping: min(12, max(0, values.remainBorderPx)))
         input.remainBorder = UInt32(clamping: max(0, values.remainBorder))
+        input.buildingsMode = UInt8(clamping: min(2, max(0, values.buildingsMode)))
+        // 12-25（需求 20）：「路网范围」「支路网范围」已从设置里去掉，这里恒发
+        // 完整路网 + 支路 100%，协议字段保留是为了旧固件仍能解析同一包。
+        input.networkMode = 0
+        input.branchRoadPct = 0
+        input.branchRoadExplicit = false
+        // v8：极简地图（只画路线 + 沿途路口交叉带）。
+        input.mapMinimal = values.mapMinimal ? 1 : 0
         do {
             _ = try send(codec.encodeThemeStyle(input))
         } catch {
@@ -3091,6 +3111,7 @@ final class ESP32BLECentral: NSObject {
                 flushPendingAheadGuidance()
                 flushPendingWeather()
                 flushPendingLyricStyle()
+                flushPendingObd()
             }
         } catch {
             recoverFromTransportError(error.localizedDescription)
@@ -3189,6 +3210,7 @@ final class ESP32BLECentral: NSObject {
         pendingAheadGuidance = nil
         pendingWeather = nil
         pendingLyricStyle = nil
+        pendingObd = nil
         phoneToDeviceCharacteristic = nil
         deviceToPhoneCharacteristic = nil
         codec = nil
@@ -3691,6 +3713,38 @@ final class ESP32BLECentral: NSObject {
         } catch {
             // 写失败留到下一次 ready 再补，用户在手机上不用重做一遍。
             pendingLyricStyle = style
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    private func flushPendingObd() {
+        guard protocolReady, let codec, let snapshot = pendingObd else { return }
+
+        pendingObd = nil
+        do {
+            try send(codec.encodeObdInfoFlags(
+                snapshot.encodedFlags,
+                connected: snapshot.connected ? 1 : 0,
+                rpm: snapshot.encodedRPM(),
+                speedKph: snapshot.encodedSpeed(),
+                coolantC: snapshot.encodedCoolant(),
+                intakeC: snapshot.encodedIntake(),
+                throttlePct: snapshot.encodedThrottle(),
+                loadPct: snapshot.encodedLoad(),
+                mapKpa: snapshot.encodedMap(),
+                batteryMv: snapshot.encodedBattery(),
+                fuelPct: snapshot.encodedFuel(),
+                fuelRateLph: snapshot.encodedFuelRate(),
+                ambientC: snapshot.encodedAmbient(),
+                odometerKm: snapshot.encodedOdometer(),
+                dtcCount: UInt8(clamping: snapshot.dtcCount),
+                mil: snapshot.mil ? 1 : 0,
+                fuelType: snapshot.fuelType,
+                tripKm: UInt16(clamping: snapshot.tripKm)
+            ))
+        } catch {
+            // 写失败留到下一次 ready 再补。
+            pendingObd = snapshot
             recoverFromTransportError(error.localizedDescription)
         }
     }

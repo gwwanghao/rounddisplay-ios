@@ -9,12 +9,12 @@ import SwiftUI
 ///
 ///   · 边缘环  kRingMid 222、行程环 4px（绿 0x21DD42 整圈 + 已走灰 0x5A5C5A）、
 ///             倒计时环 10/14px（黄 0xF6C618 / 近档橙 0xFF7D18）、底轨 0x292829 10px
-///   · 车速    kSpeedY 32、48 号粗体；单位 kUnitY 86；有测速牌时整体左移 40px
+///   · 车速    kSpeedY 32、48 号粗体，仅显示数字；有测速牌时整体左移 40px
 ///   · 测速牌  圆心 (kCx+52, 60)，黑底 r27 / 红环 r25 / 白面 r19
 ///   · 车道条  kLaneY 100（无测速牌）/ 114（有），高 30，最大宽 210
 ///   · 转向卡  arrow 84×60（近档）/ 60×50（远档），整组上移 kBadgeLift 40
 ///   · 路名    kRoadY 334，tint 0xDDDDDD
-///   · 行程行  kTripY 404，容器内边距 10/5，24 号字，尾部红绿灯灯箱 13×26
+///   · 行程行  kTripY 368（12-24 二次上移避免圆边裁切），内边距 10/9，32 号字，尾部红绿灯灯箱 16×32
 ///   · 地图    夜间样式 1：底 0x211839、路网 0x634D8C、路线内芯 0xF649C5 /
 ///             描边 0x520839、HUD 主色 0x6BEBFF
 struct MotoNavFaceCanvas: View {
@@ -22,6 +22,9 @@ struct MotoNavFaceCanvas: View {
     /// 底部剩余米数字体描边宽度与颜色（主题设置 v6，0 = 固件默认 2px 黑）。
     var outlinePx: CGFloat = 2
     var outlineColor: Int = 0x000000
+    /// 地图显示开关（v7 建筑显影 + v8 极简地图），与固件同语义。
+    var buildingsVisible: Bool = true
+    var mapMinimal: Bool = false
 
     // MARK: 固件几何常量（与 nav_theme_motonav.cpp 逐值对应）
 
@@ -29,7 +32,6 @@ struct MotoNavFaceCanvas: View {
         static let canvas: CGFloat = 466
         static let cx: CGFloat = 233
         static let speedY: CGFloat = 32
-        static let unitY: CGFloat = 86
         static let speedShiftWhenCam: CGFloat = -40
         static let camX: CGFloat = 233 + 52
         static let camY: CGFloat = 60
@@ -41,9 +43,11 @@ struct MotoNavFaceCanvas: View {
         static let laneH: CGFloat = 30
         static let laneMaxW: CGFloat = 210
         static let roadY: CGFloat = 334
-        // 12-24：用户要求底部行程行上移、加高、内容增大 → 顶部 404→388。
-        static let tripY: CGFloat = 388
-        static let badgeGap: CGFloat = 10
+        // 12-24：用户要求底部行程行上移、加高、内容增大 → 顶部 404→388→368。
+        // 12-24 三次调整：368 时卡片压住了转向箭头框（箭头近档底边 364），用户
+        // 要求卡片往下移 → 392，内边距 9→7，卡片顶 385 / 底 439，仍在圆内。
+        static let tripY: CGFloat = 392
+        static let badgeGap: CGFloat = 14
         static let badgeLift: CGFloat = 40
         static let ringMid: CGFloat = 222
         static let ringTrackW: CGFloat = 10
@@ -119,20 +123,74 @@ struct MotoNavFaceCanvas: View {
 
     // MARK: 地图（底色 + 路网 + 路线 + 车头箭头）
 
+    /// 极简地图的走廊判定：点是否落在路线两侧 30px 带内（与固件
+    /// minimal_band_hit 同语义，没有路线时退化成屏幕中心附近）。
+    private func corridorHit(_ p: CGPoint) -> Bool {
+        guard ride.route.count >= 2 else {
+            return hypot(p.x - K.cx, p.y - K.cx) <= 30
+        }
+        for i in 1..<ride.route.count {
+            let a = ride.route[i - 1]
+            let b = ride.route[i]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let len2 = dx * dx + dy * dy
+            var t = len2 > 0.0001 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0
+            t = min(1, max(0, t))
+            let px = a.x + dx * t - p.x
+            let py = a.y + dy * t - p.y
+            if px * px + py * py <= 30 * 30 { return true }
+        }
+        return false
+    }
+
     private var mapLayer: some View {
         Canvas { context, _ in
             context.fill(Path(CGRect(x: 0, y: 0, width: K.canvas, height: K.canvas)),
                          with: .color(col(C.block)))
 
+            // 建筑物：固件以地面色与底色混合填充（140/255），这里按同比例叠加。
+            // 极简地图下固件整层不画建筑。
+            if buildingsVisible && !mapMinimal {
+                for building in ride.mapBuildings where building.points.count >= 3 {
+                    var path = Path()
+                    path.addLines(building.points.map { CGPoint(x: $0.x, y: $0.y) })
+                    path.closeSubpath()
+                    context.fill(path, with: .color(col(0x3B2A5C, 0.55)))
+                }
+            }
+
             // 路网：取固件下发的投影路网；演示/预览没有真实路网时画几条示意，
             // 线宽与颜色仍按固件 night 样式 1（road 0x634D8C）。
             for road in ride.mapRoads {
                 guard road.points.count >= 2 else { continue }
+                let major = road.kind == "major" || road.kind == "trunk"
+                if mapMinimal {
+                    // 极简地图：逐段裁剪，只画贴到路线走廊（±30px）的那一段，
+                    // 与固件 minimal_pair_hit 同语义，穿过去的路只剩路口一截短桩。
+                    var stubs: [Path] = []
+                    for i in 1..<road.points.count {
+                        let a = road.points[i - 1]
+                        let b = road.points[i]
+                        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+                        guard corridorHit(a) || corridorHit(b) || corridorHit(mid)
+                        else { continue }
+                        var path = Path()
+                        path.addLines([a, b])
+                        stubs.append(path)
+                    }
+                    for path in stubs {
+                        context.stroke(path, with: .color(col(C.road)),
+                                       style: StrokeStyle(lineWidth: major ? 12 : 6,
+                                                          lineCap: .round,
+                                                          lineJoin: .round))
+                    }
+                    continue
+                }
                 var path = Path()
                 path.addLines(road.points.map { CGPoint(x: $0.x, y: $0.y) })
                 // 固件 MotoNav：主干道 12px、次干 6px（nav_road_major_px /
                 // nav_road_minor_px），所有路同一个颜色 C_ROADM。
-                let major = road.kind == "major" || road.kind == "trunk"
                 context.stroke(path, with: .color(col(C.road)),
                                style: StrokeStyle(lineWidth: major ? 12 : 6,
                                                   lineCap: .round, lineJoin: .round))
@@ -239,17 +297,12 @@ struct MotoNavFaceCanvas: View {
 
     private var speedReadout: some View {
         let shift = hasCam ? K.speedShiftWhenCam : 0
-        return VStack(spacing: 0) {
-            Text("\(max(0, ride.speedKPH))")
-                .font(.system(size: 48, weight: .heavy, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(overSpeed ? col(C.red) : col(C.hud))
-            Text("km/h")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(overSpeed ? col(C.over) : col(C.hud))
-        }
-        .frame(width: 200, alignment: .center)
-        .position(x: K.cx + shift, y: K.speedY + 44)
+        return Text("\(max(0, ride.speedKPH))")
+            .font(.system(size: 48, weight: .heavy, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(overSpeed ? col(C.red) : col(C.hud))
+            .frame(width: 200, alignment: .center)
+            .position(x: K.cx + shift, y: K.speedY + 24)
     }
 
     private var limitDisc: some View {
@@ -340,13 +393,14 @@ struct MotoNavFaceCanvas: View {
     /// 行尾是灯箱 16×32 + 灯数。
     private var tripRow: some View {
         let remain = ride.remainingDistanceM
+        // 与固件 nav_theme_motonav.cpp 的 remain 格式一致（无空格）。
         let text = remain >= 1000
-            ? String(format: "%.1f km", remain / 1000)
-            : "\(Int(remain)) m"
+            ? String(format: "%.1fkm", remain / 1000)
+            : "\(Int(remain))m"
         return HStack(spacing: K.badgeGap) {
             Text(text)
                 .font(.system(size: 32, weight: .bold))
-                .foregroundStyle(col(C.hud))
+                .foregroundStyle(col(C.white))
             if ride.signal != .none {
                 ZStack {
                     RoundedRectangle(cornerRadius: 5).fill(col(0x210404))
@@ -361,9 +415,10 @@ struct MotoNavFaceCanvas: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 12).fill(col(C.black, 0.70)))
-        .position(x: K.cx, y: K.tripY + 12)
+        // 固件容器顶部 = kTripY - kTripBackdropPadY = 385，卡片高约 54 → 中心 412。
+        .position(x: K.cx, y: K.tripY + 19)
     }
 }
 
