@@ -12,7 +12,7 @@ extension AppModel {
         }
         switch device.connection {
         case .connected: return deviceReady ? "已连接" : "正在准备"
-        case .scanning: return "正在搜索圆屏"
+        case .scanning: return "正在搜索方屏"
         case .connecting: return "正在连接"
         case .failed: return "等待重连"
         case .bluetoothUnavailable: return "蓝牙不可用"
@@ -55,25 +55,25 @@ extension AppModel {
     }
 
     var deviceDetailText: String {
-        // Wi-Fi 直传固件不开 BLE，蓝牙扫描状态永远停在“搜索圆屏”，
+        // Wi-Fi 直传固件不开 BLE，蓝牙扫描状态永远停在“搜索方屏”，
         // 这里直接展示 Wi-Fi 链路状态，避免误以为设备丢了。
         if wifiMirrorEnabled { return wifiMirrorStatus }
         switch device.connection {
         case .connected:
             if !deviceReady { return "正在准备同步导航。" }
-            return isNavigationActive ? "驾驶中，圆屏会随导航更新。" : "开始导航后，转向和距离会显示在圆屏上。"
+            return isNavigationActive ? "驾驶中，方屏会随导航更新。" : "开始导航后，转向和距离会显示在方屏上。"
         case .failed:
-            return "请确认圆屏已开机并靠近 iPhone。roundDisplay 会自动重试。"
+            return "请确认方屏已开机并靠近 iPhone。roundDisplay 会自动重试。"
         case .bluetoothUnavailable:
             if needsBluetoothPermission { return "请在系统设置中允许 roundDisplay 使用蓝牙。" }
             if CBManager.authorization == .restricted { return "iPhone 已限制蓝牙权限。请检查设备的使用限制。" }
-            return "请在 iPhone 上开启蓝牙，roundDisplay 会继续搜索圆屏。"
+            return "请在 iPhone 上开启蓝牙，roundDisplay 会继续搜索方屏。"
         case .scanning:
-            return "请打开圆屏电源并靠近 iPhone。找到圆屏后会自动连接。"
+            return "请打开方屏电源并靠近 iPhone。找到方屏后会自动连接。"
         case .connecting:
-            return "请让圆屏保持开机，正在建立导航连接。"
+            return "请让方屏保持开机，正在建立导航连接。"
         case .idle:
-            return "打开圆屏电源，将它放在 iPhone 附近。"
+            return "打开方屏电源，将它放在 iPhone 附近。"
         }
     }
 
@@ -83,7 +83,7 @@ extension AppModel {
         case .scanning: return "停止搜索"
         case .connecting: return "取消连接"
         case .failed: return "重新连接"
-        case .idle: return "连接圆屏"
+        case .idle: return "连接方屏"
         case .bluetoothUnavailable: return needsBluetoothPermission ? "打开 App 设置" : "重新检查蓝牙"
         }
     }
@@ -119,8 +119,8 @@ extension AppModel {
     var rideDetail: String {
         if let navigationFailure { return navigationFailure }
         if navigation.stateName == "navigating" {
-            if isDemoActive { return "模拟行驶过程，预览圆屏上的导航指引。" }
-            return deviceReady ? "圆屏已连接，手机可以锁屏收好。" : "圆屏连接后，导航指引会自动同步。"
+            if isDemoActive { return "模拟行驶过程，预览方屏上的导航指引。" }
+            return deviceReady ? "方屏已连接，手机可以锁屏收好。" : "方屏连接后，导航指引会自动同步。"
         }
         return phaseDetail
     }

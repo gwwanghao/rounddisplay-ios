@@ -492,7 +492,7 @@ enum OSMRasterTileRenderer {
         let image = renderer.image { context in
             let cg = context.cgContext
             // 暗色 OSM 底图：与 monav 纯黑 #000000 拉开明显层次，保证在
-            // 466px 圆屏经 JPEG→RGB565 量化后仍能一眼看出真实路网。
+            // 466px 方屏经 JPEG→RGB565 量化后仍能一眼看出真实路网。
             cg.setFillColor(UIColor(red: 0.075, green: 0.098, blue: 0.125, alpha: 1).cgColor)
             cg.fill(CGRect(x: 0, y: 0, width: mosaicSize, height: mosaicSize))
 
@@ -525,7 +525,7 @@ enum OSMRasterTileRenderer {
                 cg.setLineWidth(width)
                 stroke(points, in: cg)
 
-                // 仅在干道上标少量路名，避免 466px 圆屏被密集文字糊掉。
+                // 仅在干道上标少量路名，避免 466px 方屏被密集文字糊掉。
                 if code <= 1, labelCount < 28,
                    let name = road.name, !name.isEmpty,
                    let anchor = labelAnchor(points) {

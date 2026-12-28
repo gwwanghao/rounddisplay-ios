@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 /// 照片/视频轮播：最多 5 个槽位，照片或视频（视频最多 5 秒，App 端自由剪裁）。
-/// 视频在手机上预渲染成 4fps 的 200×200 RGB565 帧序列推给圆屏，圆屏只做播放。
+/// 视频在手机上预渲染成 4fps 的 200×200 RGB565 帧序列推给方屏，方屏只做播放。
 enum CarouselTransitionOption: Int, CaseIterable, Identifiable {
     case none = 0
     case fade = 1
@@ -256,7 +256,7 @@ struct CarouselAssetPicker: View {
                                 .font(.footnote)
                                 .foregroundStyle(Moto.critical)
                         }
-                        Text("视频会按 4 帧/秒抽帧并发到圆屏播放，可在下一步自由剪裁起点与范围。")
+                        Text("视频会按 4 帧/秒抽帧并发到方屏播放，可在下一步自由剪裁起点与范围。")
                             .font(.caption2)
                             .foregroundStyle(Moto.inkTertiary)
                             .multilineTextAlignment(.center)
@@ -302,7 +302,7 @@ struct CarouselAssetPicker: View {
     }
 }
 
-/// 照片自由剪裁：拖动 + 双指缩放，圆圈内为圆屏可见区域。
+/// 照片自由剪裁：拖动 + 双指缩放，框内为方屏可见区域。
 private struct CarouselPhotoCropView: View {
     let image: UIImage
     let onConfirm: (Data, UIImage) -> Void
@@ -316,7 +316,7 @@ private struct CarouselPhotoCropView: View {
         GeometryReader { proxy in
             let side = max(120, min(proxy.size.width - 48, proxy.size.height - 180))
             VStack(spacing: 16) {
-                Text("拖动和双指缩放，圆圈内为圆屏可见区域")
+                Text("拖动和双指缩放，框内为方屏可见区域")
                     .font(.footnote)
                     .foregroundStyle(Moto.inkSecondary)
 
@@ -330,9 +330,13 @@ private struct CarouselPhotoCropView: View {
                         .offset(offset)
                 }
                 .frame(width: side, height: side)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 2))
-                .contentShape(Circle())
+                .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                            style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                          style: .continuous)
+                    .strokeBorder(.white.opacity(0.85), lineWidth: 2))
+                .contentShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                               style: .continuous))
                 .gesture(DragGesture()
                     .onChanged { value in
                         offset = CGSize(width: baseOffset.width + value.translation.width,
@@ -416,8 +420,11 @@ private struct CarouselVideoTrimView: View {
 
             CarouselLoopingVideo(url: videoURL)
                 .frame(width: 240, height: 240)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 2))
+                .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(240),
+                                            style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RoundFace.displayCorner(240),
+                                          style: .continuous)
+                    .strokeBorder(.white.opacity(0.85), lineWidth: 2))
 
             if duration > 0 {
                 VStack(alignment: .leading, spacing: 6) {
@@ -467,7 +474,7 @@ private struct CarouselVideoTrimView: View {
                 ProgressView()
             }
 
-            Text("视频按 4 帧/秒抽帧成 200 × 200 画面，圆屏循环播放这段片段。")
+            Text("视频按 4 帧/秒抽帧成 200 × 200 画面，方屏循环播放这段片段。")
                 .font(.caption2)
                 .foregroundStyle(Moto.inkTertiary)
                 .multilineTextAlignment(.center)
@@ -571,7 +578,7 @@ struct CarouselSettingsView: View {
             } header: {
                 Text("轮播内容（最多 5 个）")
             } footer: {
-                Text("每个槽位可以放一张照片或一段不超过 5 秒的视频；视频在手机上抽帧后发到圆屏播放。圆屏左右滑到「轮播」页即可看到。")
+                Text("每个槽位可以放一张照片或一段不超过 5 秒的视频；视频在手机上抽帧后发到方屏播放。方屏左右滑到「轮播」页即可看到。")
             }
 
             Section {
@@ -579,7 +586,7 @@ struct CarouselSettingsView: View {
                     model.syncCarouselToDisplay()
                 } label: {
                     HStack {
-                        Text("同步到圆屏")
+                        Text("同步到方屏")
                         Spacer()
                         if model.isSyncingCarousel {
                             ProgressView(value: model.carouselSyncProgress)
@@ -599,7 +606,7 @@ struct CarouselSettingsView: View {
                 if !model.device.supportsCarousel {
                     Text("当前固件不支持照片轮播，请先更新固件。")
                 } else {
-                    Text("连接圆屏后也会自动同步；上传大视频时导航数据优先传输，请耐心等待。")
+                    Text("连接方屏后也会自动同步；上传大视频时导航数据优先传输，请耐心等待。")
                 }
             }
         }

@@ -1,7 +1,7 @@
 import Foundation
 import MotoNavigationCore
 
-/// 圆屏天气页的一份快照，字段与 BLE 0x26 `WeatherInfo` 一一对应。
+/// 方屏天气页的一份快照，字段与 BLE 0x26 `WeatherInfo` 一一对应。
 /// 天气码沿用固件侧 `weather_cond_t`：0 未知 / 1 晴 / 2 多云 / 3 阴 / 4 雨 / 5 雪 / 6 雷。
 struct RoundWeatherSnapshot: Equatable {
     /// 缺失温度的哨兵，和 ble_protocol 的 kWeatherNoValue 一致；固件按 120 以上留空。
@@ -13,7 +13,7 @@ struct RoundWeatherSnapshot: Equatable {
     var highC = RoundWeatherSnapshot.noValue
     var lowC = RoundWeatherSnapshot.noValue
     var city = ""
-    /// 抓取成功的时刻，用来算下发给圆屏的数据年龄。
+    /// 抓取成功的时刻，用来算下发给方屏的数据年龄。
     var fetchedAt = Date()
 
     var ageSeconds: Int {
@@ -44,11 +44,11 @@ enum WeatherServiceError: LocalizedError {
 /// 直接走高德 Web 服务：逆地理编码拿到 6 位 adcode，再取实况 + 预报。
 /// 和 AmapDirectPlaceProvider 一样用骑手自己的 Key，不经过任何中转服务器。
 final class WeatherService: @unchecked Sendable {
-    /// 圆屏没有天气源，靠手机定时补推；15 分钟和高德实况的更新周期对齐。
+    /// 方屏没有天气源，靠手机定时补推；15 分钟和高德实况的更新周期对齐。
     static let refreshInterval: TimeInterval = 15 * 60
     /// 和 ble_protocol 的 kMaxWeatherCityBytes 保持一致。
     static let maximumCityBytes = 23
-    /// 高德实况里的城市名可能带"市/区"，圆屏一行放不下太长，按字节裁。
+    /// 高德实况里的城市名可能带"市/区"，方屏一行放不下太长，按字节裁。
     private static func fitCity(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasSuffix("市"), text.count > 3 { text.removeLast() }
@@ -85,7 +85,7 @@ final class WeatherService: @unchecked Sendable {
     }
 
     /// 三步：regeo → adcode，实况 → 天气码/温度/湿度，预报 → 今日最高最低。
-    /// 预报失败不影响整页：缺的字段按哨兵值下发，圆屏会留空。
+    /// 预报失败不影响整页：缺的字段按哨兵值下发，方屏会留空。
     func fetch(near location: WGS84Point) async throws -> RoundWeatherSnapshot {
         guard location.isValid else { throw WeatherServiceError.noAdcode }
         let (adcode, cityName) = try await resolveAdcode(for: location)
@@ -217,7 +217,7 @@ final class WeatherService: @unchecked Sendable {
         min(119, max(-60, value))
     }
 
-    /// 高德实况是中文描述，圆屏只有 6 个矢量图标，按关键字归类。
+    /// 高德实况是中文描述，方屏只有 6 个矢量图标，按关键字归类。
     /// 顺序有意义：雷阵雨、雨夹雪这类要先落到更强的天气码上。
     static func conditionCode(for text: String) -> Int {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,7 +234,7 @@ final class WeatherService: @unchecked Sendable {
 
     /// 高德不给体感温度，用澳洲体感温度公式（Steadman 简化式）从湿度反推：
     /// AT = T + 0.33e − 0.70v − 4.00，e 是水面饱和水汽压增量。风速取 2 m/s 的
-    /// 常量，够圆屏显示个"体感 X°"的量级，不做逐小时风场的精度承诺。
+    /// 常量，够方屏显示个"体感 X°"的量级，不做逐小时风场的精度承诺。
     static func apparentTemperature(celsius: Int, humidityPercent: Int?) -> Int {
         guard let humidity = humidityPercent, humidity >= 0, humidity <= 100 else {
             return RoundWeatherSnapshot.noValue

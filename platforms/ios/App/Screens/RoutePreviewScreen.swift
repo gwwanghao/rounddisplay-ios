@@ -218,7 +218,7 @@ struct RoutePreviewScreen: View {
                     Text("保存沿途地图")
                         .font(.body.weight(.medium))
                         .foregroundStyle(Moto.ink)
-                    Text("信号不好的路段，圆屏也有道路参照")
+                    Text("信号不好的路段，方屏也有道路参照")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                 }

@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// The former settings sheet, now embedded on the home screen as cards.
-/// Reboot lives in the home top bar;「我的圆屏」is reached from the status pill.
+/// Reboot lives in the home top bar;「我的方屏」is reached from the status pill.
 struct HomeSettingsCards: View {
     @ObservedObject var model: AppModel
     let present: (MotoSheet) -> Void
@@ -35,7 +35,7 @@ struct HomeSettingsCards: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("圆屏")
+                MotoSectionHeader("方屏")
                 NavigationLink {
                     HomePagesSettingsView(model: model)
                 } label: {
@@ -82,7 +82,7 @@ struct HomeSettingsCards: View {
                 }
                 .accessibilityIdentifier("custom-icon-settings")
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("圆屏主题")
+                    Text("方屏主题")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 6)
@@ -159,7 +159,7 @@ struct HomeSettingsCards: View {
                              value: vehicleSummary)
                 }
                 .accessibilityIdentifier("vehicle-info-button")
-                Text("手机连 ELM327 蓝牙盒读 OBD-II：转速、水温、电压、故障码、就绪状态与油耗统计都在这里看。要点可以同步到圆屏的「车辆信息」页。")
+                Text("手机连 ELM327 蓝牙盒读 OBD-II：转速、水温、电压、故障码、就绪状态与油耗统计都在这里看。要点可以同步到方屏的「车辆信息」页。")
                     .font(.footnote)
                     .foregroundStyle(Moto.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -312,7 +312,7 @@ struct MotoAppGlyph: View {
     }
 }
 
-/// 主题选择卡：紧凑文本与选中态描边高亮，不显示圆屏缩略图。
+/// 主题选择卡：紧凑文本与选中态描边高亮，不显示方屏缩略图。
 struct ThemeOptionCard: View {
     let title: String
     let isSelected: Bool
@@ -583,9 +583,9 @@ enum ThemeStyleStore {
     }
 }
 
-// MARK: - 圆屏主题背景
+// MARK: - 方屏主题背景
 
-/// 每个圆屏主题独立选择：默认 / 纯色 / 照片（二选一）。
+/// 每个方屏主题独立选择：默认 / 纯色 / 照片（二选一）。
 enum ThemeBackgroundMode: Int, CaseIterable, Identifiable, Hashable {
     case system = 0
     case color = 1
@@ -608,6 +608,7 @@ struct ThemeBackgroundOption: Equatable {
 
 /// 主题背景配置的本地存储。照片保存为 466×466 小端 RGB565，与固件协议一致。
 enum ThemeBackgroundStore {
+    /// 现役固件的画布边长;随固件 480 迁移一起改（见 BLEBootImageError.expectedBytes）。
     static let side = 466
     static let photoBytes = side * side * 2
     /// 支持自定义背景的主题：只有墨黑（MotoNav 自带地图底图，不需要背景图）。
@@ -800,7 +801,7 @@ enum ThemeSettingGroup: String, CaseIterable, Identifiable {
 }
 
 /// 主题设置一级页：每个主题一组分类入口（需求 2/3）。页内所有调节都以草稿
-/// 方式写本地，只有底部「确认并推送」才会经蓝牙下发到圆屏。
+/// 方式写本地，只有底部「确认并推送」才会经蓝牙下发到方屏。
 struct ThemeSettingsView: View {
     @ObservedObject var model: AppModel
     var focusTheme: Int? = nil
@@ -854,7 +855,7 @@ struct ThemeSettingsView: View {
                 } header: {
                     Text(ThemeBackgroundStore.title(for: theme))
                 } footer: {
-                    Text("一行一个分类，点进去调。调完回到这一页点底部「确认并推送」才写入圆屏；不确认则圆屏保持原样。")
+                    Text("一行一个分类，点进去调。调完回到这一页点底部「确认并推送」才写入方屏；不确认则方屏保持原样。")
                 }
             }
 
@@ -881,11 +882,11 @@ struct ThemeSettingsView: View {
                 }
             } footer: {
                 if !model.deviceReady {
-                    Text("未连接圆屏：改动已经保存在手机里，连上后回到这里确认即可推送。")
+                    Text("未连接方屏：改动已经保存在手机里，连上后回到这里确认即可推送。")
                 } else if !model.device.supportsThemeBackground {
                     Text("当前固件不支持自定义主题，请先更新固件。")
                 } else if model.hasPendingThemeEdits {
-                    Text("有未推送的修改——现在圆屏上还是上一次确认的画面。")
+                    Text("有未推送的修改——现在方屏上还是上一次确认的画面。")
                         .foregroundStyle(Moto.critical)
                 } else {
                     Text("配色参数很小，一次推送即可；固件落 NVS，重启仍然生效。")
@@ -914,7 +915,7 @@ struct ThemeSettingsView: View {
 }
 
 /// 主题设置的二级页：一个分类一屏（需求 3）。全部调节都以 `draft: true`
-/// 写入 AppModel，只有主题设置一级页底部的「确认并推送」才下发到圆屏。
+/// 写入 AppModel，只有主题设置一级页底部的「确认并推送」才下发到方屏。
 struct ThemeStyleRowsView: View {
     @ObservedObject var model: AppModel
     let theme: Int
@@ -1260,7 +1261,7 @@ struct ThemeStyleRowsView: View {
 /// 全局地图显示设置（12-25 需求 19/20 重做）：只剩「导航建筑显影」和「极简地图」
 /// 两个开关。原来的「完整/主路网」和「支路网显示范围」被砍掉——完整路网 + 支路
 /// 全开是默认，主路网那套远近淡化在骑行场景几乎看不出区别，却让用户以为画面缺块。
-/// 不属于任何主题：手机与圆屏任一端修改，两端同步保持一致。
+/// 不属于任何主题：手机与方屏任一端修改，两端同步保持一致。
 struct MapDisplaySettingsView: View {
     @ObservedObject var model: AppModel
 

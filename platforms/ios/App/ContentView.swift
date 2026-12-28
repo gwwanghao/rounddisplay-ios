@@ -59,7 +59,7 @@ struct ContentView: View {
             case "device":
                 sheet = .device
             case "display":
-                // 主屏小组件「首页展示项」：直接打开圆屏页面配置。
+                // 主屏小组件「首页展示项」：直接打开方屏页面配置。
                 sheet = .display
             case "transport":
                 // 主屏小组件点「蓝牙 / Wi-Fi」：由 App 执行真正的通道切换。

@@ -314,7 +314,7 @@ enum OpenStreetMapTileDownloader {
         ("waterway", OfflineMapFeature.waterClass),
         ("park", OfflineMapFeature.greenClass),
     ]
-    /// Ponds smaller than this are a few pixels on the 466 px round panel, yet
+    /// Ponds smaller than this are a few pixels on the 466 px panel, yet
     /// every stored ring costs cache bytes and later competes for the shared
     /// 96-point frame budget.
     private static let minimumFeatureAreaM2 = 400.0

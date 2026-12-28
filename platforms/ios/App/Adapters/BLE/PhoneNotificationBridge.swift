@@ -181,9 +181,9 @@ final class PhoneNotificationBridge {
     }
 }
 
-/// 把圆屏手势转发给 SpringBoard。直连端口失效时写入 App 自己的
+/// 把方屏手势转发给 SpringBoard。直连端口失效时写入 App 自己的
 /// Documents，由插件以 10ms 周期读取，避免跨 bootstrap namespace 限制。
-/// 圆屏触摸手势转发：写进本 App 容器里的 spool 文件，由 SpringBoard 侧的
+/// 方屏触摸手势转发：写进本 App 容器里的 spool 文件，由 SpringBoard 侧的
 /// 插件定时取走并注入。高德进程受沙盒限制无法派发 HID 事件，只有 SpringBoard
 /// 能真正把触摸打回系统。
 final class RemoteTouchGestureForwarder {
@@ -545,7 +545,7 @@ final class NavFrameReceiver {
             "enabled": enabled,
             "mode": "live",
             "wifiQuality": wifiHighQuality,
-            // 不再额外下移取图窗口，避免当前位置被压到圆屏底缘。
+            // 不再额外下移取图窗口，避免当前位置被压到方屏底缘。
             "verticalOffset": 0,
             // 切到 Wi-Fi 时让 SpringBoard 插件把控制中心拉下来，
             // 用户直接点「个人热点」电源键即可（App 自己做不到）。

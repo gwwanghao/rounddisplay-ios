@@ -3,9 +3,9 @@ import Foundation
 
 /// ELM327 蓝牙 OBD 盒会话。
 ///
-/// 圆屏没有 OBD 口，手机自己连一个 ELM327 兼容的蓝牙盒，按 OBD-II Mode 01
+/// 方屏没有 OBD 口，手机自己连一个 ELM327 兼容的蓝牙盒，按 OBD-II Mode 01
 /// 读 PID、按 Mode 03 读故障码、按 PID 41 读就绪状态，读到的结果既在 App 的
-/// 「车辆信息」页展示，也用 0x2F 下发给圆屏显示。
+/// 「车辆信息」页展示，也用 0x2F 下发给方屏显示。
 ///
 /// 协议要点（ELM327 AT 命令 + SAE J1979 响应）：
 ///   • 初始化：ATZ → ATE0 → ATL0 → ATS0 → ATH0 → ATI → ATSP0 → 0100

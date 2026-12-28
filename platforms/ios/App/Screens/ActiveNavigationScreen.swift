@@ -125,7 +125,7 @@ struct ActiveNavigationScreen: View {
         .accessibilityIdentifier("background-location-hint")
     }
 
-    // MARK: Mirror of the round display
+    // MARK: Mirror of the square panel
 
     private var mirror: some View {
         let side: CGFloat = dynamicTypeSize.isAccessibilitySize ? 200 : 270
@@ -134,12 +134,17 @@ struct ActiveNavigationScreen: View {
                              buildingsVisible: (style?.buildingsMode ?? 0) != 2,
                              mapMinimal: style?.mapMinimal ?? false)
             .frame(width: side, height: side)
-            .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                 style: .continuous)
+                    .strokeBorder(Moto.hairline, lineWidth: 1)
+            )
             .padding(.vertical, 6)
-            .contentShape(Circle())
+            .contentShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                           style: .continuous))
             .onTapGesture(count: 2) { mapOverview.toggle() }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("圆屏画面")
+            .accessibilityLabel("方屏画面")
             .accessibilityValue(mirrorAccessibilityValue)
             .accessibilityHint("双击切换近景与全览")
             .accessibilityAddTraits(.isButton)
@@ -175,7 +180,7 @@ struct ActiveNavigationScreen: View {
     /// can show which round-face theme is active.
     private var demoThemePanel: some View {
         HStack {
-            Text("圆屏导航主题")
+            Text("方屏导航主题")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Moto.ink)
             Spacer(minLength: 0)
@@ -331,7 +336,7 @@ struct ActiveNavigationScreen: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 Button { present(.device) } label: {
                     StatusTile(
-                        title: "圆屏",
+                        title: "方屏",
                         value: model.deviceStatusText,
                         systemImage: "circle.circle",
                         color: model.deviceStatusColor

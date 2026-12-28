@@ -12,7 +12,7 @@ enum BootSlotKind: String {
 
 /// Two saved custom boot designs. The display still receives one 466 x 466
 /// RGB565 still image; videos are previewed here and written as a single frame
-/// because the round display has no video decoder.
+/// because the panel has no video decoder.
 enum BootSlotStore {
     static let count = 2
 
@@ -119,7 +119,7 @@ struct BootImagePicker: View {
                         Image(systemName: "photo.circle")
                             .font(.system(size: 56, weight: .light))
                             .foregroundStyle(Moto.inkSecondary)
-                        Text("选择图片或视频，按圆屏比例预览后写入")
+                        Text("选择图片或视频，按方屏比例预览后写入")
                             .font(.subheadline)
                             .foregroundStyle(Moto.inkSecondary)
                             .multilineTextAlignment(.center)
@@ -137,7 +137,7 @@ struct BootImagePicker: View {
                                 .font(.footnote)
                                 .foregroundStyle(Moto.critical)
                         }
-                        Text("视频会在 App 内循环预览；圆屏固件只能显示静态画面，写入的是视频中段的一帧。")
+                        Text("视频会在 App 内循环预览；方屏固件只能显示静态画面，写入的是视频中段的一帧。")
                             .font(.caption2)
                             .foregroundStyle(Moto.inkTertiary)
                             .multilineTextAlignment(.center)
@@ -205,14 +205,17 @@ private struct BootVideoCropView: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("视频循环预览 · 圆圈内为圆屏可见区域")
+            Text("视频循环预览 · 框内为方屏可见区域")
                 .font(.footnote)
                 .foregroundStyle(Moto.inkSecondary)
 
             LoopingVideo(url: videoURL)
                 .frame(width: 280, height: 280)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 2))
+                .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(280),
+                                            style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RoundFace.displayCorner(280),
+                                          style: .continuous)
+                    .strokeBorder(.white.opacity(0.85), lineWidth: 2))
 
             Button {
                 guard !isRendering else { return }
@@ -231,7 +234,7 @@ private struct BootVideoCropView: View {
             .tint(Moto.ink)
             .disabled(isRendering)
 
-            Text("固件不支持视频解码：圆屏开机将显示上面视频的第 \(String(format: "%.1f", 0.8)) 秒画面。")
+            Text("固件不支持视频解码：方屏开机将显示上面视频的第 \(String(format: "%.1f", 0.8)) 秒画面。")
                 .font(.caption2)
                 .foregroundStyle(Moto.inkTertiary)
                 .multilineTextAlignment(.center)
@@ -292,7 +295,7 @@ private struct BootCropView: View {
         GeometryReader { proxy in
             let side = max(120, min(proxy.size.width - 48, proxy.size.height - 180))
             VStack(spacing: 16) {
-                Text("拖动和双指缩放，圆圈内为圆屏可见区域")
+                Text("拖动和双指缩放，框内为方屏可见区域")
                     .font(.footnote)
                     .foregroundStyle(Moto.inkSecondary)
 
@@ -306,9 +309,13 @@ private struct BootCropView: View {
                         .offset(offset)
                 }
                 .frame(width: side, height: side)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 2))
-                .contentShape(Circle())
+                .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                            style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                          style: .continuous)
+                    .strokeBorder(.white.opacity(0.85), lineWidth: 2))
+                .contentShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                               style: .continuous))
                 .gesture(dragGesture(side: side))
                 .simultaneousGesture(magnifyGesture(side: side))
 
@@ -329,7 +336,7 @@ private struct BootCropView: View {
                 .tint(Moto.ink)
                 .disabled(isRendering)
 
-                Text("图片会按 466 × 466 保存为圆屏开机画面，约 \(ByteCountFormatter.string(fromByteCount: Int64(466 * 466 * 2), countStyle: .file))。")
+                Text("图片会按 466 × 466 保存为方屏开机画面，约 \(ByteCountFormatter.string(fromByteCount: Int64(466 * 466 * 2), countStyle: .file))。")
                     .font(.caption2)
                     .foregroundStyle(Moto.inkTertiary)
                     .multilineTextAlignment(.center)
@@ -378,7 +385,8 @@ private struct BootCropView: View {
                       height: min(limitY, max(-limitY, proposed.height)))
     }
 
-    /// Draws the visible circle into 466 x 466 little-endian RGB565.
+    /// 整张方形画面（不额外挖圆角，四角由面板自己遮）写成 466 × 466 小端 RGB565；
+    /// 边长跟现役固件一致，见 BLEBootImageError.expectedBytes 的迁移说明。
     static func render(image: UIImage, side: CGFloat, scale: CGFloat,
                        offset: CGSize) -> (data: Data, preview: UIImage)? {
         let dimension = 466

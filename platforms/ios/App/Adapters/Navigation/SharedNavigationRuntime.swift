@@ -281,7 +281,7 @@ final class SharedNavigationRuntime {
     }
 
     /// 磁力计航向滤波：手机横在车把上时金属与震动会让罗盘偶尔抖十几度，
-    /// 圆屏画面就会「自己转几下又回来」。限制最大转向速率（240°/s）并做
+    /// 方屏画面就会「自己转几下又回来」。限制最大转向速率（240°/s）并做
     /// 指数平滑：快速转身仍跟手，抖动与瞬时跳变被吃掉。
     private func filteredDeviceHeading(_ raw: Double) -> Double {
         var value = raw.truncatingRemainder(dividingBy: 360)
@@ -301,7 +301,7 @@ final class SharedNavigationRuntime {
         if delta > maxStep { delta = maxStep }
         if delta < -maxStep { delta = -maxStep }
         // 12-24：手机横在车把上、人不动时，磁力计的几度抖动若每次都按 0.55
-        // 累积，几秒后就会越过设备端驻车门限（9°），让圆屏「自己转一下又复原」。
+        // 累积，几秒后就会越过设备端驻车门限（9°），让方屏「自己转一下又复原」。
         // 4° 以内的抖动直接丢弃、不累积；超过 4° 才缓慢跟随，主动转手机仍跟手。
         let magnitude = abs(delta)
         if magnitude <= 4.0 { return previous }

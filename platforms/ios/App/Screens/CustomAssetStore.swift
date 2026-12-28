@@ -5,9 +5,9 @@ import UIKit
 /// 手机端保存的自定义资产：图标组（最多 3 组 × 6 个入口图标）与表情视频（3 槽）。
 ///
 /// 图标组：每组含 6 张 200×200 静态 RGB565 图，对应 设置/音乐/导航/等待链接/天气/车辆信息。
-/// 组内每个槽可单独上传；一组准备好后整体推送到圆屏（selected=1 表示当前应用组）。
+/// 组内每个槽可单独上传；一组准备好后整体推送到方屏（selected=1 表示当前应用组）。
 /// 表情视频：3 个槽，每个是一段不超过 5 秒视频抽出的 128×128 RGB565 帧序列
-/// （50 帧 @ 10fps），圆屏播放时整层放大铺满 466 的圆
+/// （50 帧 @ 10fps），方屏播放时整层放大铺满 466 的面板
 /// （协议 kCustomAssetFaceSide / kCustomAssetMaxFrames）。
 ///
 /// 帧数据、预览图与视频原件落在 Application Support，元信息存 UserDefaults，
@@ -84,7 +84,7 @@ enum CustomAssetStore {
         for slot in 0 ..< iconSlotCount { clearIcon(group: group, slot: slot) }
     }
 
-    /// 当前选中的图标组编号（推送到圆屏的组）。
+    /// 当前选中的图标组编号（推送到方屏的组）。
     static var selectedGroup: Int {
         get {
             let value = UserDefaults.standard.integer(forKey: "rounddisplay.CustomAssetSelectedGroup")
@@ -185,7 +185,7 @@ enum CustomAssetStore {
 
     /// 表情帧是 128×128（协议 kCustomAssetFaceSide）。表情槽的字节预算是死的
     /// 1,638,400 B，「边长 × 帧数」只能二选一：160 装 32 帧（6.4fps）、128 装 50 帧
-    /// （10fps）。圆屏本来就是整层放大重绘，卡顿感主要来自帧间隔而不是清晰度，
+    /// （10fps）。方屏本来就是整层放大重绘，卡顿感主要来自帧间隔而不是清晰度，
     /// 所以这一轮用 156ms → 100ms 换 3.64 倍放大。
     static let faceSide = 128
     static let faceFrameBytes = faceSide * faceSide * 2   // 32768 B/帧

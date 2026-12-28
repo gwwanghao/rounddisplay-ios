@@ -39,8 +39,8 @@ struct RoundDisplayPages: Codable, Equatable {
     var order = RoundDisplayPage.allCases
     var hidden: Set<RoundDisplayPage> = []
 
-    /// 已下线的页面：照片轮播已从 App 移除，始终不展示、不下发到圆屏。
-    static let retiredPages: Set<RoundDisplayPage> = [.carousel]
+    /// 已下线的页面：照片轮播、表情都已从 App 移除，始终不展示、不下发到方屏。
+    static let retiredPages: Set<RoundDisplayPage> = [.carousel, .face]
 
     /// 生效的隐藏集合 = 用户隐藏 ∪ 已下线页面。
     private var effectiveHidden: Set<RoundDisplayPage> {
@@ -86,7 +86,7 @@ struct RoundDisplayPages: Codable, Equatable {
             saved.order.insert(.navigation, at: 0)
         }
         saved.order += RoundDisplayPage.allCases.filter { !saved.order.contains($0) }
-        // 已下线页面一律归入隐藏，避免旧配置把轮播页推到圆屏。
+        // 已下线页面一律归入隐藏，避免旧配置把轮播页推到方屏。
         saved.hidden.formUnion(Self.retiredPages)
         return saved
     }
@@ -153,7 +153,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var customAssetSyncProgress: Double = 0
     @Published private(set) var customAssetSyncError: String?
     private var customAssetSyncTask: Task<Void, Never>?
-    /// 每个圆屏主题（0 墨黑 / 1 街景）的背景：默认 / 纯色 / 照片。
+    /// 每个方屏主题（0 墨黑 / 1 街景）的背景：默认 / 纯色 / 照片。
     @Published private(set) var themeBackgroundOptions: [Int: ThemeBackgroundOption] =
         ThemeBackgroundStore.loadOptions()
     @Published private(set) var themeBackgroundPreviews: [Int: UIImage] =
@@ -166,7 +166,7 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("DisplayBrightness", valid: 1...100, fallback: 80)
     @Published private(set) var displayBootLogo: Int =
         AppModel.restoredPreference("DisplayBootLogo", valid: 0...5, fallback: 0)
-    /// 圆屏导航主题线值：0 = 墨黑、20 = MotoNav，与固件
+    /// 方屏导航主题线值：0 = 墨黑、20 = MotoNav，与固件
     /// `moto_nav_style_t` 一一对应（固件 DisplaySettings.nav_style 白名单
     /// 只放行 0/20）。16 经典白、17 3D 夜、18 3D 白、19 暗夜象牙、24 monav
     /// 均已删除，收到或存有这些旧值一律归一为 0 = 墨黑。
@@ -174,7 +174,7 @@ final class AppModel: ObservableObject {
         AppModel.normalizedTheme(
             AppModel.restoredPreference("DisplayTheme", valid: 0...24, fallback: 0)
         )
-    /// 主题卡片槽位 → 圆屏导航主题线值，顺序与设置页两张卡片一致：
+    /// 主题卡片槽位 → 方屏导航主题线值，顺序与设置页两张卡片一致：
     /// 槽位 0 → 墨黑(0)、1 → MotoNav(20)。
     static let displayThemeSlots = [0, 20]
     /// 页面沿用「主题卡片槽位」选择：0 = 墨黑、1 = MotoNav。
@@ -182,7 +182,7 @@ final class AppModel: ObservableObject {
     var displayThemePair: Int {
         AppModel.displayThemeSlots.firstIndex(of: displayTheme) ?? 0
     }
-    /// 按时段自动调暗：进入时段后把圆屏亮度切到夜间档，离开后恢复白天档。
+    /// 按时段自动调暗：进入时段后把方屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
         UserDefaults.standard.bool(forKey: "rounddisplay.NightDimEnabled")
     @Published private(set) var nightStartMinutes: Int =
@@ -200,30 +200,30 @@ final class AppModel: ObservableObject {
     @Published private(set) var speedColorHex: Int =
         AppModel.restoredPreference("DisplaySpeedColor", valid: 1...0xFF_FFFF,
                                     fallback: 0xC2453C)
-    /// 消息横幅在圆屏上的停留秒数，固件收到后覆盖默认 5 秒。
+    /// 消息横幅在方屏上的停留秒数，固件收到后覆盖默认 5 秒。
     @Published private(set) var noticeHoldSeconds: Int =
         AppModel.restoredPreference("NoticeHoldSeconds", valid: 1...30, fallback: 5)
-    /// 圆屏页面切换手势：0 左右滑，1 上下滑。
+    /// 方屏页面切换手势：0 左右滑，1 上下滑。
     @Published private(set) var pageSwipeMode: Int =
         AppModel.restoredPreference("PageSwipeMode", valid: 0...1, fallback: 0)
-    /// 圆屏设置页是否显示，由「首页展示项」里的「设置」开关控制，默认开启。
+    /// 方屏设置页是否显示，由「首页展示项」里的「设置」开关控制，默认开启。
     @Published private(set) var displaySettingsPageEnabled: Bool =
         (UserDefaults.standard.object(forKey: "rounddisplay.SettingsPageEnabled") as? Bool) ?? true
-    /// 圆屏天气页是否显示，同样由「首页展示项」里的独立开关控制，默认开启。
+    /// 方屏天气页是否显示，同样由「首页展示项」里的独立开关控制，默认开启。
     /// 页序的 3bit 槽位（id 0..7）已经排满，天气页和设置页一样不占槽位，
     /// 由固件按这条通道上的勾选追加到页序末尾。
     @Published private(set) var weatherPageEnabled: Bool =
         (UserDefaults.standard.object(forKey: "rounddisplay.WeatherPageEnabled") as? Bool) ?? true
-    /// 最近一次抓到的天气快照。连上圆屏时直接推这份缓存，不用干等下一个定时。
+    /// 最近一次抓到的天气快照。连上方屏时直接推这份缓存，不用干等下一个定时。
     @Published private(set) var weatherSnapshot: RoundWeatherSnapshot?
     /// 音乐页悬浮歌词样式（0x27）：从本地存档恢复，改动即下发，连上再补一次。
     @Published private(set) var lyricStyle: MotoLyricStyle = LyricStyleStore.style
-    /// 车辆信息（OBD）：手机连 ELM327 蓝牙盒读 PID，圆屏「车辆信息」页显示。
-    /// 会话本身是独立可观察对象，页面直接观察它；这里只负责往圆屏推快照。
+    /// 车辆信息（OBD）：手机连 ELM327 蓝牙盒读 PID，方屏「车辆信息」页显示。
+    /// 会话本身是独立可观察对象，页面直接观察它；这里只负责往方屏推快照。
     let obd = OBDSession()
-    /// 车辆档案 / 油耗累计 / 圆屏开关的落盘。
+    /// 车辆档案 / 油耗累计 / 方屏开关的落盘。
     let obdStore = OBDStore()
-    /// 12-25（需求 2）：圆屏是否显示「车辆信息」页。
+    /// 12-25（需求 2）：方屏是否显示「车辆信息」页。
     ///
     /// 显隐统一由「首页展示项」的 displayPages.hidden 决定（和导航/车速/音乐
     /// 同一套机制），不再单独存一份开关——两个开关并存迟早会打架。
@@ -243,19 +243,19 @@ final class AppModel: ObservableObject {
     /// 恢复——蓝牙是默认通道，带电投屏会把蓝牙链路直接挤爆。
     @Published private(set) var amapMirrorEnabled = false
     /// 蓝牙通道只监听并转发高德结构化导航，不传 JPEG 画面。
-    /// 12-21 起默认开启：装了越狱插件后，高德一开始导航圆屏就自己出指引，
+    /// 12-21 起默认开启：装了越狱插件后，高德一开始导航方屏就自己出指引，
     /// 不用再进 App 打开关、也不用在 App 里搜地点重新导航一遍。设置页关掉
     /// 后写回 false，长期生效。
     @Published private(set) var bluetoothAmapNavigationEnabled =
         (UserDefaults.standard.object(forKey: "rounddisplay.BluetoothAmapNavigation") as? Bool) ?? true
     /// 最近一次收到插件事件的时间，设置页用它显示「N 秒前」。
     private var mirrorAwaitingSentAt: Date?
-    /// 圆屏上此刻是否停在看门狗补的「等待高德导航」占位帧。只有真正发过占位帧
+    /// 方屏上此刻是否停在看门狗补的「等待高德导航」占位帧。只有真正发过占位帧
     /// 才需要补 inactive 交还，否则自动模式下每 10 秒就会发一帧没用的。
     private var mirrorPlaceholderShown = false
-    /// 用户亲手打开开关后的一分半钟：这段时间允许发占位帧，让圆屏显示
+    /// 用户亲手打开开关后的一分半钟：这段时间允许发占位帧，让方屏显示
     /// 「等待高德导航」当作「监听已生效」的反馈。自动模式不吃这个反馈，
-    /// 否则圆屏会一直卡在导航页。
+    /// 否则方屏会一直卡在导航页。
     private var mirrorWelcomeHoldUntil: Date?
     /// 后台定位/看门狗当前是否已按自动监听跑起来，避免每次蓝牙快照都重开一遍。
     private var mirrorKeepAliveActive = false
@@ -264,10 +264,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var mirrorPluginConnected = false
     /// 本地 47823 监听是否就绪：排障时区分「插件没注入」和「App 没监听」。
     @Published private(set) var mirrorListenerReady = false
-    /// 收到圆屏触摸手势的累计次数，用于排障。
+    /// 收到方屏触摸手势的累计次数，用于排障。
     @Published private(set) var mirrorTouchCount = 0
-    /// 画面通道：false = BLE（默认），true = 直连圆屏热点走 Wi-Fi TCP。
-    /// 圆屏固件分 BLE / Wi-Fi 两种，内部 RAM 放不下两套无线，开关只切 App 侧。
+    /// 画面通道：false = BLE（默认），true = 直连方屏热点走 Wi-Fi TCP。
+    /// 方屏固件分 BLE / Wi-Fi 两种，内部 RAM 放不下两套无线，开关只切 App 侧。
     /// 每次启动都从蓝牙通道开始：Wi-Fi 只在本次会话里手动切换，避免上次
     /// 切过去后重启仍卡在 Wi-Fi。
     @Published private(set) var wifiMirrorEnabled = false
@@ -278,7 +278,7 @@ final class AppModel: ObservableObject {
     private let mirrorBackgroundLocation = MirrorBackgroundLocation()
     /// 实时画面 JPEG 的回环 TCP 接收器（插件 → App）。
     private let navFrameReceiver = NavFrameReceiver()
-    /// 独立观察对象：采样每秒更新时不刷新整个圆屏设置页。
+    /// 独立观察对象：采样每秒更新时不刷新整个方屏设置页。
     let navSampling = NavSamplingModel()
     /// 投屏模式共享偏好域，插件每次抓帧前读取。
     static let navModeDomain = "org.example.motogps.navmode"
@@ -287,13 +287,13 @@ final class AppModel: ObservableObject {
     /// 看门狗只在投屏开关打开时跑；高德被杀时收不到结束帧，得自己补 idle。
     private var mirrorWatchdogTimer: Timer?
     private var mirrorLastActiveEvent = false
-    /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时圆屏
+    /// 计时器每分钟复查一次是否应进入/退出夜间档，保证跨过时段边界时方屏
     /// 亮度自动切换。
     private var nightDimTimer: Timer?
     /// 天气定时补推 + 单次抓取互斥：高德按 Key 计配额，别让一次慢响应叠出并发请求。
     private var weatherTimer: Timer?
     private var weatherFetching = false
-    /// 车辆信息：每秒一次，既把快照推给圆屏，也按空气流量积分油耗。
+    /// 车辆信息：每秒一次，既把快照推给方屏，也按空气流量积分油耗。
     private var obdTimer: Timer?
     /// 上一次累计油耗的时刻，用来算这一秒的积分区间。
     private var obdLastIntegrate: Date?
@@ -363,7 +363,7 @@ final class AppModel: ObservableObject {
     private let touchGestureForwarder = RemoteTouchGestureForwarder()
     private let liveLocation = CoreLocationNavigationSource()
     private let searchLocation = SearchLocationBiasSource()
-    /// 圆屏天气页的数据源，和高德算路/搜索共用同一个 Web 服务 Key。
+    /// 方屏天气页的数据源，和高德算路/搜索共用同一个 Web 服务 Key。
     private var weatherService: WeatherService?
     private let deviceHeading = DeviceHeadingSource()
     private var liveRouteProvider: AmapDirectRouteProvider
@@ -466,12 +466,12 @@ final class AppModel: ObservableObject {
         bluetooth.onTransportModeCorrection = { [weak self] in
             guard let self else { return }
             self.wifiMirrorEnabled = false
-            self.wifiMirrorStatus = "圆屏已回到蓝牙通道"
+            self.wifiMirrorStatus = "方屏已回到蓝牙通道"
         }
         bluetooth.onWiFiTransportDetected = { [weak self] in
             guard let self else { return }
             self.wifiMirrorEnabled = true
-            self.wifiMirrorStatus = "已通过 Wi-Fi 连上圆屏"
+            self.wifiMirrorStatus = "已通过 Wi-Fi 连上方屏"
             self.syncAmapMirrorToPlugin()
         }
         bluetooth.onTouchGesture = { [weak self] gesture in
@@ -480,7 +480,7 @@ final class AppModel: ObservableObject {
                 kind: gesture.kind, phase: gesture.phase,
                 x: gesture.x, y: gesture.y, scale: gesture.scale
             )
-            // 排障用：设置页显示圆屏手势到达次数，区分"固件没发"和"注入没生效"。
+            // 排障用：设置页显示方屏手势到达次数，区分"固件没发"和"注入没生效"。
             Task { @MainActor [weak self] in
                 self?.mirrorTouchCount += 1
             }
@@ -518,7 +518,7 @@ final class AppModel: ObservableObject {
                     else { return .unsupported }
                     self.setTravelMode(mode)
                 case 11:
-                    // 圆屏设置页改了建筑显影，只同步手机本地，不再回发，
+                    // 方屏设置页改了建筑显影，只同步手机本地，不再回发，
                     // 避免与设备互相触发。
                     self.applyDeviceMapStyle {
                         $0.buildingsMode = command.settingValue == 0 ? 2 : 1
@@ -628,7 +628,7 @@ final class AppModel: ObservableObject {
         }
         navFrameReceiver.start()
         syncAmapMirrorToPlugin()
-        // 保活（后台定位 + 看门狗）等圆屏真的连上再开：没连上时数据没地方送，
+        // 保活（后台定位 + 看门狗）等方屏真的连上再开：没连上时数据没地方送，
         // 而且冷启动第一件事就弹「始终允许定位」的体验太差。
         syncMirrorKeepAlive()
 
@@ -659,7 +659,7 @@ final class AppModel: ObservableObject {
             self.searchLocation.prepare()
             MainWatchdog.mark("boot mediaController.start")
             // 12-21：撤掉启动标记帧。这帧是 12-20 为远程验证「新包在跑 / 媒体
-            // 通道通不通」而无条件发上屏的，圆屏音乐页因此在启动时凭空多出
+            // 通道通不通」而无条件发上屏的，方屏音乐页因此在启动时凭空多出
             // 一行 V3|… 诊断字（用户要求移除）。链路是否活着改看下面的
             // watchdog mark，不再占用屏幕。
             if !DiagFlags.isOff("media") {
@@ -732,7 +732,7 @@ final class AppModel: ObservableObject {
         NavigationTravelMode.stored = mode
         liveRouteProvider.updateTravelMode(mode)
         planRoutePreview()
-        // 圆屏设置页也能切换导航方式，本地改完同样需要下发同步。
+        // 方屏设置页也能切换导航方式，本地改完同样需要下发同步。
         synchronizeDisplaySettings()
     }
 
@@ -772,7 +772,7 @@ final class AppModel: ObservableObject {
         switch navigation.stateName {
         case "acquiring": return isDemoActive ? "演示即将开始" : "正在获取位置"
         case "planning": return "正在规划路线"
-        case "navigating": return isDemoActive ? "正在演示导航" : "导航已发送到圆屏"
+        case "navigating": return isDemoActive ? "正在演示导航" : "导航已发送到方屏"
         case "rerouting": return "偏航，正在重新规划"
         case "arrived": return isDemoActive ? "演示完成" : "已经到达"
         default: return "准备出发"
@@ -789,10 +789,10 @@ final class AppModel: ObservableObject {
         switch navigation.stateName {
         case "acquiring": return "请保持精确定位开启"
         case "planning": return "正在读取高德实时路线与路况"
-        case "navigating": return deviceReady ? "手机可以锁屏并放入口袋" : "手机继续导航，圆屏连接后自动同步"
-        case "rerouting": return "新路线生成后会自动同步到圆屏"
+        case "navigating": return deviceReady ? "手机可以锁屏并放入口袋" : "手机继续导航，方屏连接后自动同步"
+        case "rerouting": return "新路线生成后会自动同步到方屏"
         case "arrived": return "本次导航已经完成"
-        default: return "选择终点后，路线会通过蓝牙发送到圆屏"
+        default: return "选择终点后，路线会通过蓝牙发送到方屏"
         }
     }
 
@@ -1023,9 +1023,9 @@ final class AppModel: ObservableObject {
         isDemoActive = false
         navigationFailure = nil
         bluetooth.navigationRoadNameFallback = nil
-        // 退出导航/演示时立即撤掉区间卡，圆屏把该位置还给当前路名。
+        // 退出导航/演示时立即撤掉区间卡，方屏把该位置还给当前路名。
         bluetooth.sendZoneState(active: false, avgKPH: 0, limitKPH: 0, progress: 0)
-        // 同步撤掉 ghost：0x2C 的 clear 包不带路线令牌，不依赖当前快照，圆屏才会
+        // 同步撤掉 ghost：0x2C 的 clear 包不带路线令牌，不依赖当前快照，方屏才会
         // 真的把上一条偏航前路线摘掉，而不是等下一次 route_generation 递增才失效。
         bluetooth.sendGhostRoute(token: 0, polyline: [])
         // NavExtras 同样要显式收尾：token/generation 一起给 0 是协议允许的「无路线」
@@ -1114,7 +1114,7 @@ final class AppModel: ObservableObject {
     func setDisplayPage(_ page: RoundDisplayPage, visible: Bool) {
         var pages = displayPages
         if visible { pages.hidden.remove(page) } else { pages.hidden.insert(page) }
-        // 至少保留一个可见页，否则圆屏没有任何页面可显示。
+        // 至少保留一个可见页，否则方屏没有任何页面可显示。
         let remaining = pages.order.filter {
             !pages.hidden.contains($0) && !RoundDisplayPages.retiredPages.contains($0)
         }
@@ -1150,14 +1150,14 @@ final class AppModel: ObservableObject {
     // MARK: - 照片轮播同步（已下线，保留空实现避免引用处报错）
 
     private func handleCarouselConnection(_ snapshot: BLEDeviceSnapshot) {
-        // 照片轮播功能已从 App 移除：不再自动推送素材，圆屏页序也已排除该页。
+        // 照片轮播功能已从 App 移除：不再自动推送素材，方屏页序也已排除该页。
         if case .connected = snapshot.connection {
         } else {
             carouselAutoSynced = false
         }
     }
 
-    /// 把本地保存的轮播槽位依次推给圆屏；force 会在同步中重启一次任务。
+    /// 把本地保存的轮播槽位依次推给方屏；force 会在同步中重启一次任务。
     func syncCarouselToDisplay(force: Bool = false) {
         synchronizeDisplaySettings()
         if isSyncingCarousel {
@@ -1213,7 +1213,7 @@ final class AppModel: ObservableObject {
     // 只推 3 段表情视频（不动图标）。
     func syncCustomFacesToDisplay() { syncCustomAssets(pushIcons: false, pushFaces: true) }
 
-    /// 图标与表情是两类资产、两个入口，各自单独推；圆屏那边分槽存放，互不覆盖。
+    /// 图标与表情是两类资产、两个入口，各自单独推；方屏那边分槽存放，互不覆盖。
     /// 图标组只在选中组里挑有内容的槽；表情推所有已上传的槽。
     private func syncCustomAssets(pushIcons: Bool, pushFaces: Bool) {
         synchronizeDisplaySettings()
@@ -1251,7 +1251,7 @@ final class AppModel: ObservableObject {
             if pushFaces {
                 for slot in 0 ..< CustomAssetStore.faceCount {
                     // facePushData 按 FaceInfo 裁到整帧、并卡在协议字节上限内：旧槽是
-                    // 160×160 / 200×200，按 50 帧算是 2.56MB / 4MB，超过圆屏表情槽容量
+                    // 160×160 / 200×200，按 50 帧算是 2.56MB / 4MB，超过方屏表情槽容量
                     // 1.64MB 会被整段拒收。
                     guard let info = CustomAssetStore.faceInfo(slot),
                           let frames = CustomAssetStore.facePushData(slot) else { continue }
@@ -1304,7 +1304,7 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    // MARK: - 圆屏主题背景
+    // MARK: - 方屏主题背景
 
     /// 连接建立后自动重推所有主题背景与配色；固件会把两者都落盘，重启后保留。
     private func handleThemeBackgroundConnection(_ snapshot: BLEDeviceSnapshot) {
@@ -1335,7 +1335,7 @@ final class AppModel: ObservableObject {
 
     /// 主题设置页里每次调节都带 `draft: true`：只写 UserDefaults + @Published，
     /// 不发蓝牙。原先「改一个推一个」在 ColorPicker 连续拖动时会把几十条
-    /// ThemeStyle/背景包打进队列，圆屏一路闪，也看不出哪次才算数。现在统一由
+    /// ThemeStyle/背景包打进队列，方屏一路闪，也看不出哪次才算数。现在统一由
     /// 页面底部的「确认并推送」调用 commitThemeEdits() 一次性上屏。
     /// 闸门不能挂在页面生命周期上：子菜单是 NavigationLink 推上去的，父页
     /// onDisappear 会在进子页时误触发，所以只认调用方显式传的 draft 标志。
@@ -1415,13 +1415,13 @@ final class AppModel: ObservableObject {
     }
 
     /// 连接建立、时间设置变更等自动路径的入口：有未确认草稿时一律不推，
-    /// 免得旁路把「还没点确认」的调色盘带上圆屏。
+    /// 免得旁路把「还没点确认」的调色盘带上方屏。
     func syncThemeBackgrounds(force: Bool = false) {
         guard !hasPendingThemeEdits else { return }
         pushThemeBackgrounds(force: force)
     }
 
-    /// 把每个主题的默认/纯色/照片背景推给圆屏；照片按分块顺序上传。
+    /// 把每个主题的默认/纯色/照片背景推给方屏；照片按分块顺序上传。
     private func pushThemeBackgrounds(force: Bool) {
         if isSyncingThemeBackground {
             guard force else { return }
@@ -1469,7 +1469,7 @@ final class AppModel: ObservableObject {
         ThemeStyleStore.loadOptions()
     @Published private(set) var isSyncingThemeStyle = false
 
-    /// 圆屏设置页主动改动后同步手机本地，不回发 BLE，避免双向回环。
+    /// 方屏设置页主动改动后同步手机本地，不回发 BLE，避免双向回环。
     /// 路网/建筑/支路范围是全局地图显示设置，两份主题覆盖一起更新。
     private func applyDeviceMapStyle(_ mutate: (inout ThemeStyleValues) -> Void) {
         for theme in ThemeStyleStore.themes {
@@ -1569,7 +1569,7 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var timeSettings = TimeSettingsStore.load()
 
-    /// 更新车速页时间显示（格式/字号/颜色），保存并推送到圆屏。
+    /// 更新车速页时间显示（格式/字号/颜色），保存并推送到方屏。
     func updateTimeSettings(format: Int, size: Int, color: Int) {
         var settings = timeSettings
         settings.format = max(0, min(1, format))
@@ -1616,7 +1616,7 @@ final class AppModel: ObservableObject {
         let now = UInt32(Date().timeIntervalSince1970)
         forward(kind: .message, token: now, eventUnixS: now,
                 app: "通知测试", title: "来自手机的测试消息",
-                body: "圆屏能显示这张卡片，说明 App → 蓝牙 → 固件链路正常。",
+                body: "方屏能显示这张卡片，说明 App → 蓝牙 → 固件链路正常。",
                 iconPNG: nil, iconCRC: 0, date: Date())
     }
 
@@ -1638,7 +1638,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 统一出口：直接经蓝牙发给圆屏。手机端不再留存消息记录。
+    /// 统一出口：直接经蓝牙发给方屏。手机端不再留存消息记录。
     private func forward(kind: MotoBLENotificationKind, token: UInt32,
                          eventUnixS: UInt32, app: String, title: String,
                          body: String, iconPNG: Data?, iconCRC: UInt32,
@@ -1659,12 +1659,12 @@ final class AppModel: ObservableObject {
 
     // MARK: - 高德导航投屏
 
-    /// 数据断流后仍把圆屏撑在导航页的最长时间，超时补 inactive 交还页面。
+    /// 数据断流后仍把方屏撑在导航页的最长时间，超时补 inactive 交还页面。
     private static let mirrorReleaseSilenceSeconds = 70.0
     /// 用户亲手打开开关后，允许用「等待高德导航」占位帧确认监听生效的时长。
     private static let mirrorWelcomeHoldSeconds = 90.0
 
-    /// 关闭投屏时用的空闲帧：圆屏收到后收起导航卡片，回到 App 内状态。
+    /// 关闭投屏时用的空闲帧：方屏收到后收起导航卡片，回到 App 内状态。
     private static let mirrorInactiveState = MirrorNavigationState(
         active: false,
         maneuver: "unknown",
@@ -1679,8 +1679,8 @@ final class AppModel: ObservableObject {
         exit: 0
     )
 
-    /// 切换画面通道。圆屏固件同样分两种（BLE / Wi-Fi），切换后需要确认
-    /// 圆屏刷的是对应固件，否则画面会停在最后一帧。
+    /// 切换画面通道。方屏固件同样分两种（BLE / Wi-Fi），切换后需要确认
+    /// 方屏刷的是对应固件，否则画面会停在最后一帧。
     func setWiFiMirrorEnabled(_ enabled: Bool) {
         guard enabled != wifiMirrorEnabled else { return }
         wifiMirrorEnabled = enabled
@@ -1694,7 +1694,7 @@ final class AppModel: ObservableObject {
             syncMirrorKeepAlive()
         }
         syncAmapMirrorToPlugin()
-        wifiMirrorStatus = enabled ? "正在查找圆屏…" : "未启用"
+        wifiMirrorStatus = enabled ? "正在查找方屏…" : "未启用"
         // 主屏小组件读这个标记显示当前通道。
         UserDefaults(suiteName: "group.org.example.motogps")?
             .set(enabled, forKey: "rounddisplay.channelWiFi")
@@ -1718,7 +1718,7 @@ final class AppModel: ObservableObject {
         switchTransportToWiFi(ssid: ssid, password: password)
     }
 
-    /// 把圆屏切到 Wi-Fi 通道：经蓝牙下发手机个人热点凭据，圆屏存进 NVS
+    /// 把方屏切到 Wi-Fi 通道：经蓝牙下发手机个人热点凭据，方屏存进 NVS
     /// 后改写启动分区并重启到 Wi-Fi 固件，随后自动加入这个热点，画面走
     /// TCP。手机自己仍留在蜂窝网络，导航和其它联网都不受影响。
     func switchTransportToWiFi(ssid: String, password: String) {
@@ -1732,7 +1732,7 @@ final class AppModel: ObservableObject {
             return
         }
         // 切换前必须先停画面流：投屏帧会把蓝牙带宽占满，切换指令排在后面
-        // 永远发不出去，表现就是「点了切 Wi-Fi，圆屏毫无反应」。
+        // 永远发不出去，表现就是「点了切 Wi-Fi，方屏毫无反应」。
         if amapMirrorEnabled {
             setAmapMirrorEnabled(false)
         }
@@ -1767,7 +1767,7 @@ final class AppModel: ObservableObject {
                     // 省掉用户切完通道再手动点一次。
                     self.setAmapMirrorEnabled(true)
                     self.wifiMirrorStatus =
-                        "圆屏正在切到 Wi-Fi 通道，约 10 秒后画面回来…"
+                        "方屏正在切到 Wi-Fi 通道，约 10 秒后画面回来…"
                     self.scheduleWiFiSwitchFallback()
                     return
                 }
@@ -1777,11 +1777,11 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(500))
             }
             self.wifiMirrorStatus =
-                "蓝牙尚未握手完成，请确认圆屏在蓝牙通道后重试"
+                "蓝牙尚未握手完成，请确认方屏在蓝牙通道后重试"
         }
     }
 
-    /// 12 秒后仍停在蓝牙会话上就回滚界面状态：说明圆屏根本没切过去（多为
+    /// 12 秒后仍停在蓝牙会话上就回滚界面状态：说明方屏根本没切过去（多为
     /// 另一个固件槽是空的）。
     private func scheduleWiFiSwitchFallback() {
         Task { @MainActor [weak self] in
@@ -1791,15 +1791,15 @@ final class AppModel: ObservableObject {
                   !self.bluetooth.isWiFiLinkConnected else { return }
             self.setWiFiMirrorEnabled(false)
             self.wifiMirrorStatus =
-                "切换失败：圆屏仍在蓝牙通道，请确认已刷入整包固件（含 Wi-Fi 槽）"
+                "切换失败：方屏仍在蓝牙通道，请确认已刷入整包固件（含 Wi-Fi 槽）"
         }
     }
 
-    /// 切回蓝牙通道：Wi-Fi 链路上直接下发指令，圆屏重启回蓝牙固件；
-    /// 圆屏本来就在蓝牙固件上时只把 App 侧的发送通道切回来。
+    /// 切回蓝牙通道：Wi-Fi 链路上直接下发指令，方屏重启回蓝牙固件；
+    /// 方屏本来就在蓝牙固件上时只把 App 侧的发送通道切回来。
     func switchTransportToBluetooth() {
         if bluetooth.requestBluetoothTransport() {
-            wifiMirrorStatus = "圆屏正在切回蓝牙通道，约 10 秒后重连…"
+            wifiMirrorStatus = "方屏正在切回蓝牙通道，约 10 秒后重连…"
             return
         }
         if bluetooth.requestTransportMode(wifi: false, ssid: "", password: "") {
@@ -1807,7 +1807,7 @@ final class AppModel: ObservableObject {
             wifiMirrorStatus = "已切回蓝牙通道"
             return
         }
-        wifiMirrorStatus = "圆屏当前既不在蓝牙也不在 Wi-Fi 链路上，请重启圆屏"
+        wifiMirrorStatus = "方屏当前既不在蓝牙也不在 Wi-Fi 链路上，请重启方屏"
     }
 
     /// 启动期结束后：把缓冲的蓝牙快照一次性 commit 出去，之后回到正常
@@ -1846,10 +1846,10 @@ final class AppModel: ObservableObject {
     }
 
     /// 自动监听的保活生命周期。App 切到高德后必须继续跑，否则 TCP 监听和共享
-    /// 偏好轮询都会停，圆屏的高德导航就断在半路——后台定位是唯一可靠的续命
+    /// 偏好轮询都会停，方屏的高德导航就断在半路——后台定位是唯一可靠的续命
     /// 手段（系统截屏、BLE 回调都撑不起持续转发）。所以条件 = 开关开着 +
-    /// 圆屏真的连上：没连上时数据没地方送，不值得一直占着定位蓝点。
-    /// 圆屏只是短暂掉线时不关：高德多半还在导航，重连后第一帧就能接上。
+    /// 方屏真的连上：没连上时数据没地方送，不值得一直占着定位蓝点。
+    /// 方屏只是短暂掉线时不关：高德多半还在导航，重连后第一帧就能接上。
     private func syncMirrorKeepAlive() {
         // amapMirrorEnabled 单独算「链路可用」：Wi-Fi 投屏会话里 BLE 握手已完成
         // 但 isBLEProtocolReady 按通道返回 false，不能因此把保活停掉。
@@ -1956,7 +1956,7 @@ final class AppModel: ObservableObject {
         )
     }
 
-    /// 插件事件 → BLE 投屏帧。active == false 也照发，圆屏才知道要回 idle。
+    /// 插件事件 → BLE 投屏帧。active == false 也照发，方屏才知道要回 idle。
     private func handleNaviMirrorEvent(_ event: NaviMirrorEvent) {
         // 投屏链路诊断：每 20 条记一次，避免刷爆诊断文件。
         Diag.mirrorEvents += 1
@@ -2011,8 +2011,8 @@ final class AppModel: ObservableObject {
     /// 分两种情况：
     /// - 刚收到过 active 但数据断了：先用「等待高德导航」撑住导航页（多半是高德
     ///   被挂起、切回去就能续上），撑到 mirrorReleaseSilenceSeconds 仍无数据，
-    ///   就补一帧 inactive 把圆屏交还给 App 内导航。
-    /// - 根本没在导航：自动监听现在是默认开的，这时绝不能发占位帧，否则圆屏会
+    ///   就补一帧 inactive 把方屏交还给 App 内导航。
+    /// - 根本没在导航：自动监听现在是默认开的，这时绝不能发占位帧，否则方屏会
     ///   永远停在导航页。唯一例外是用户亲手打开开关后的 mirrorWelcomeHoldSeconds
     ///   窗口——那段时间占位帧是「监听已生效」的反馈。
     private func checkMirrorWatchdog() {
@@ -2168,7 +2168,7 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    /// 首页展示项里的「设置」开关：控制圆屏设置页是否进入页序。
+    /// 首页展示项里的「设置」开关：控制方屏设置页是否进入页序。
     func setDisplaySettingsPageEnabled(_ enabled: Bool) {
         guard enabled != displaySettingsPageEnabled else { return }
         displaySettingsPageEnabled = enabled
@@ -2176,7 +2176,7 @@ final class AppModel: ObservableObject {
         synchronizeDisplaySettings()
     }
 
-    /// 首页展示项里的「天气」开关。关掉也要真的下发一条：圆屏是按 WeatherInfo 里的
+    /// 首页展示项里的「天气」开关。关掉也要真的下发一条：方屏是按 WeatherInfo 里的
     /// page_enabled 决定天气页进不进页序，不发它上一页就一直留在屏上。
     func setWeatherPageEnabled(_ enabled: Bool) {
         guard enabled != weatherPageEnabled else { return }
@@ -2186,7 +2186,7 @@ final class AppModel: ObservableObject {
         pushWeather()
     }
 
-    /// 圆屏没有天气源，靠手机补推：连上推一份缓存，之后每 15 分钟抓一次实况。
+    /// 方屏没有天气源，靠手机补推：连上推一份缓存，之后每 15 分钟抓一次实况。
     private func startWeatherClock() {
         guard weatherTimer == nil else { return }
         let timer = Timer(timeInterval: WeatherService.refreshInterval, repeats: true) { [weak self] _ in
@@ -2196,7 +2196,7 @@ final class AppModel: ObservableObject {
         weatherTimer = timer
     }
 
-    /// 圆屏刚变成可用时推一次天气；缓存还新鲜就直接用缓存，免得白跑一次网络。
+    /// 方屏刚变成可用时推一次天气；缓存还新鲜就直接用缓存，免得白跑一次网络。
     private func handleWeatherConnection() {
         guard deviceReady else {
             weatherPushedForSession = false
@@ -2230,7 +2230,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 下发天气快照。开关状态跟着一起走，圆屏据此把天气页加进或摘出页序。
+    /// 下发天气快照。开关状态跟着一起走，方屏据此把天气页加进或摘出页序。
     private func pushWeather() {
         guard let snapshot = weatherSnapshot else { return }
         bluetooth.sendWeather(snapshot, pageEnabled: weatherPageEnabled)
@@ -2238,11 +2238,11 @@ final class AppModel: ObservableObject {
 
     // MARK: - 车辆信息（OBD）
 
-    /// 圆屏「车辆信息」页开关。
+    /// 方屏「车辆信息」页开关。
     ///
     /// 12-25（需求 2）起显隐统一由「首页展示项」的 displayPages.hidden 派生，
     /// 这里保留一个入口给旧调用点：内部转成 displayPages.hidden 的增删，
-    /// 这样不会出现两个开关各说各话、圆屏和手机显示不一致的情况。
+    /// 这样不会出现两个开关各说各话、方屏和手机显示不一致的情况。
     func setObdRoundPageEnabled(_ enabled: Bool) {
         guard enabled != obdRoundPageEnabled else { return }
         obdStore.roundPageEnabled = enabled
@@ -2250,10 +2250,10 @@ final class AppModel: ObservableObject {
         pushObdToDisplay()
     }
 
-    /// 12-25（需求 5）：圆屏「车辆信息」详情页显示哪些字段。
+    /// 12-25（需求 5）：方屏「车辆信息」详情页显示哪些字段。
     @Published private(set) var obdFieldMask: UInt16 = OBDStore().fieldMask
 
-    /// 设置圆屏车辆详情要显示的字段，立刻下发给圆屏。
+    /// 设置方屏车辆详情要显示的字段，立刻下发给方屏。
     func setObdFieldMask(_ mask: UInt16) {
         guard mask != obdFieldMask else { return }
         obdFieldMask = mask
@@ -2337,7 +2337,7 @@ final class AppModel: ObservableObject {
         return 0
     }
 
-    /// 组装当前 OBD 数据成圆屏快照。
+    /// 组装当前 OBD 数据成方屏快照。
     func obdRoundSnapshot() -> RoundObdSnapshot {
         var snapshot = RoundObdSnapshot()
         snapshot.connected = obd.status.isReady
@@ -2359,7 +2359,7 @@ final class AppModel: ObservableObject {
         snapshot.mil = obd.dtcCodes.contains { $0.code.hasPrefix("P") }
         snapshot.fuelType = obdFuelTypeCode
         snapshot.tripKm = Int(fuelEconomy.tripDistanceKm.rounded())
-        // 12-25（需求 5）：勾选的字段掩码跟着快照走，圆屏据此只画勾上的行。
+        // 12-25（需求 5）：勾选的字段掩码跟着快照走，方屏据此只画勾上的行。
         snapshot.fieldMask = obdFieldMask
         return snapshot
     }
@@ -2379,7 +2379,7 @@ final class AppModel: ObservableObject {
         obdTimer = timer
     }
 
-    /// 一秒一记：按空气流量积分油耗、按车速积分里程，顺手把快照推给圆屏。
+    /// 一秒一记：按空气流量积分油耗、按车速积分里程，顺手把快照推给方屏。
     private func tickObd() {
         defer { pushObdToDisplay() }
         guard obd.status.isReady, let update = obd.lastUpdate else { return }
@@ -2436,7 +2436,7 @@ final class AppModel: ObservableObject {
         bluetooth.sendLyricStyle(next)
     }
 
-    /// 圆屏刚变成可用时补发一次样式：断连期间改的设置不会丢，连上就同步过去。
+    /// 方屏刚变成可用时补发一次样式：断连期间改的设置不会丢，连上就同步过去。
     private func handleLyricStyleConnection() {
         guard deviceReady else {
             lyricPushedForSession = false
@@ -2569,7 +2569,7 @@ final class AppModel: ObservableObject {
                 self?.bluetooth.clearDemoAheadGuidance()
             }
             // 区间限速卡走独立的 ZoneState 消息；真实导航目前没有区间数据，
-            // 显式发一帧 inactive，圆屏会把该位置让给当前路名。
+            // 显式发一帧 inactive，方屏会把该位置让给当前路名。
             if self?.isDemoActive == true {
                 self?.pushDemoZoneState(for: snapshot)
             } else {
@@ -2642,7 +2642,7 @@ final class AppModel: ObservableObject {
             lights: ahead
         )
         // ghost 只在同一导航会话内的重路由/换备选时才有；没有就发 clear 包，
-        // 圆屏才会真的把上一条 ghost 摘掉（ble-navigation-v1.md:604-623）。
+        // 方屏才会真的把上一条 ghost 摘掉（ble-navigation-v1.md:604-623）。
         bluetooth.sendGhostRoute(
             token: runtime.ghostToken,
             polyline: runtime.ghostPolyline ?? []
@@ -2754,7 +2754,13 @@ final class AppModel: ObservableObject {
                 if let failure = error as? AmapDirectError {
                     self.failRoutePreview(failure.localizedDescription)
                 } else {
-                    self.failRoutePreview("路线规划失败，请检查网络后重试")
+                    // 以前一律说「检查网络」，解码类失败（例如某个字段类型变了）
+                    // 也会被误判成断网，把真实原因带上才好排查。
+                    let reason = error.localizedDescription
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    self.failRoutePreview(reason.isEmpty
+                        ? "路线规划失败，请检查网络后重试"
+                        : "路线规划失败：\(reason)")
                 }
             }
         }
@@ -3115,7 +3121,7 @@ enum Diag {
 /// 越狱机没有数据线，用「文件」App / Filza 在 App 的 Documents 里新建一个空
 /// 文件即可切换，不必重装一次 App，一轮安装就能做完整个排除法。
 /// 可用名字：ble（蓝牙）、media（Apple Music）、camera（运动相机）、
-/// preview（圆屏预览画面）、anim（界面动画）。
+/// preview（方屏预览画面）、anim（界面动画）。
 enum DiagFlags {
     static let documentsDirectory: String = {
         NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true)

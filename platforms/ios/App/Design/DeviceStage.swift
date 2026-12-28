@@ -2,10 +2,11 @@ import SceneKit
 import SwiftUI
 import UIKit
 
-/// A real-time 3D render of the handlebar display. The body is built from
-/// parametric geometry with physically based aluminium and glass; the screen
-/// shows a live `RoundFace`, so the model always reflects what the hardware
-/// is showing. Drag sideways to turn it.
+/// A real-time 3D render of the ESP-Mosaico head unit. The body is built from
+/// parametric extrusions rather than a surface of revolution: a square 2.16"
+/// module inside a 3D-printed translucent case, with the board showing through
+/// it. The screen shows a live `RoundFace`, so the model always reflects what
+/// the hardware is showing. Drag sideways to turn it.
 struct DeviceStage: View {
     var face: RoundFace
     var interactive = true
@@ -17,11 +18,13 @@ struct DeviceStage: View {
         GeometryReader { proxy in
             ZStack {
                 // Soft contact shadow, drawn in 2D so it stays cheap and clean.
-                Ellipse()
+                // A square footprint replaces the ellipse that matched the old
+                // round case.
+                RoundedRectangle(cornerRadius: proxy.size.width * 0.022, style: .continuous)
                     .fill(Color.black.opacity(colorScheme == .dark ? 0.75 : 0.22))
-                    .frame(width: proxy.size.width * 0.42, height: proxy.size.height * 0.07)
+                    .frame(width: proxy.size.width * 0.30, height: proxy.size.height * 0.055)
                     .blur(radius: proxy.size.height * 0.035)
-                    .offset(y: proxy.size.height * 0.41)
+                    .offset(y: proxy.size.height * 0.40)
 
                 DeviceSceneView(
                     face: face,
@@ -32,7 +35,7 @@ struct DeviceStage: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("roundDisplay 圆屏")
+        .accessibilityLabel("Mosaico 方屏")
         .accessibilityValue(accessibilityDescription)
     }
 
@@ -106,24 +109,41 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private var desiredAnimated = true
     private weak var sceneView: SCNView?
 
-    // Millimetres from Waveshare's ESP32-S3-Touch-AMOLED-1.75C dimension drawing:
-    // Ø55 × 15.05 body, Ø48.96 cover glass, Ø43.76 illuminated AMOLED.
-    // The intermediate radii follow the side elevation and rear product photograph.
-    private typealias Section = (r: Float, z: Float)
-    private let shell: [Section] = [
-        (24.50, 7.30), (24.67, 7.29), (24.90, 7.20), (25.28, 6.99),
-        (25.73, 6.64), (26.20, 6.15), (26.66, 5.48), (27.04, 4.66),
-        (27.32, 3.62), (27.47, 2.51), (27.50, 1.42), (27.43, 0.24),
-        (27.24, -0.98), (26.92, -2.15), (26.47, -3.19),
-        (25.93, -4.09), (25.29, -4.88)
-    ]
+    // MARK: ESP-Mosaico envelope, in millimetres
+    //
+    // The panel is 2.16" on the diagonal and square at 480 × 480, so the active
+    // area is 2.16 × 25.4 / √2 ≈ 38.8 mm on a side. Everything around it comes
+    // from the Espressif product render and the Mosaico FAQ: a near-borderless
+    // square AMOLED module in a 3D-printed translucent case, three physical
+    // keys (BOOT left of USB-C, power right of it, AI at the top corner), and a
+    // magnetic expansion face with pogo pins on each flank.
+    private let screenSide: Float = 38.8
+    private let screenCorner: Float = 3.4
+    private let moduleSide: Float = 43.6
+    private let moduleCorner: Float = 4.6
+    private let moduleFront: Float = 5.0
+    private let moduleBack: Float = 1.2
+    private let caseSide: Float = 49.5
+    private let caseCorner: Float = 6.2
+    private let caseHalf: Float = 4.7
+    private let boardSide: Float = 47.2
+    private let boardCorner: Float = 5.4
+    private let boardFront: Float = 1.2
+    private let boardBack: Float = -0.4
 
-    private let restAngles = SCNVector3(-0.22, -0.57, -0.07)
-    private lazy var alloy = Self.finish(0.77, metal: 0.88, roughness: 0.39)
-    private lazy var backAlloy = Self.finish(0.73, metal: 0.85, roughness: 0.43)
-    private lazy var cutEdge = Self.finish(0.84, metal: 0.94, roughness: 0.22)
-    private lazy var seam = Self.finish(0.13, metal: 0.34, roughness: 0.49)
-    private lazy var inside = Self.finish(0.056, metal: 0.06, roughness: 0.83)
+    // Less yaw than the round case took: a flat square face loses its live map
+    // quickly as it turns away from the camera.
+    private let restAngles = SCNVector3(-0.16, -0.40, -0.03)
+    private lazy var pcb = Self.finish(0.045, metal: 0.06, roughness: 0.74)
+    private lazy var mask = Self.finish(0.018, metal: 0.10, roughness: 0.55)
+    private lazy var shield = Self.finish(0.80, metal: 0.95, roughness: 0.30)
+    private lazy var darkShield = Self.finish(0.30, metal: 0.80, roughness: 0.42)
+    private lazy var steel = Self.finish(0.72, metal: 0.96, roughness: 0.24)
+    private lazy var gold = Self.goldFinish()
+    private lazy var portVoid = Self.finish(0.02, metal: 0.0, roughness: 0.90)
+    private lazy var keyPlate = Self.finish(0.16, metal: 0.25, roughness: 0.55)
+    private lazy var silk = Self.finish(0.86, metal: 0.0, roughness: 0.62)
+    private lazy var acrylic = Self.acrylicFinish()
     private lazy var glass = Self.coverFinish()
 
     override init() {
@@ -189,6 +209,31 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         return material
     }
 
+    private static func goldFinish() -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .physicallyBased
+        material.diffuse.contents = UIColor(red: 0.83, green: 0.63, blue: 0.24, alpha: 1)
+        material.metalness.contents = 1.0
+        material.roughness.contents = 0.26
+        return material
+    }
+
+    /// The printed case is the only translucent part. `dualLayer` draws its far
+    /// walls before the near ones and it never writes depth, so the board
+    /// inside stays readable from every angle.
+    private static func acrylicFinish() -> SCNMaterial {
+        let material = SCNMaterial()
+        material.lightingModel = .physicallyBased
+        material.diffuse.contents = UIColor(red: 0.90, green: 0.93, blue: 0.95, alpha: 1)
+        material.metalness.contents = 0.0
+        material.roughness.contents = 0.10
+        material.transparency = 0.30
+        material.transparencyMode = .dualLayer
+        material.isDoubleSided = true
+        material.writesToDepth = false
+        return material
+    }
+
     private static func coverFinish() -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .blinn
@@ -210,7 +255,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         camera.zFar = 400
         camera.wantsHDR = false
         cameraNode.camera = camera
-        cameraNode.position = SCNVector3(0, 0, 182)
+        cameraNode.position = SCNVector3(0, 0, 176)
         scene.rootNode.addChildNode(cameraNode)
 
         let key = SCNNode()
@@ -230,27 +275,27 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         floatNode.addChildNode(device)
         device.eulerAngles = restAngles
         // Yield between chunks so the loading spinner keeps animating instead
-        // of freezing while the body and features are tessellated.
+        // of freezing while the plates are tessellated.
         await Task.yield()
 
-        // The front housing rolls all the way into the flank. The removable
-        // rear lid begins on the taper and ends in a broad, almost flat crown.
-        addLathe(shell, alloy)
-        addLathe([(25.29,-4.88), (25.18,-4.90), (25.08,-5.01), (25.12,-5.07)], seam)
-        addLathe([(25.12,-5.07), (24.90,-5.30), (24.44,-5.70), (23.85,-6.08),
-                  (23.12,-6.43), (22.20,-6.75), (21.10,-7.04), (19.68,-7.30),
-                  (18.18,-7.46), (16.60,-7.525), (0,-7.525)], backAlloy)
-        await Task.yield()
+        // MARK: Display module
+        //
+        // The CO5300 assembly sits proud of the case front: a black mask
+        // frame, cover glass over it, and the emitting panel inset in both.
+        // Emission lights only the pixels of the live face.
+        addSlab(roundedRect(side: moduleSide, corner: moduleCorner),
+                depth: moduleFront - moduleBack, bevel: 0.35,
+                z: (moduleFront + moduleBack) / 2, mask)
+        addSlab(roundedRect(side: moduleSide - 1.4, corner: moduleCorner - 0.7),
+                depth: 0.55, bevel: 0.24, z: moduleFront - 0.14, glass)
+        // Inactive border beneath the emitting area, so the rounded corners of
+        // the glass read as glass rather than a cropped photograph.
+        addSlab(roundedRect(side: screenSide + 1.6, corner: screenCorner + 0.8),
+                depth: 0.25, bevel: 0.07, z: moduleFront - 0.02, portVoid)
 
-        // The printed black mask surrounds a separately sized live panel.
-        // The polished glass edge and the OLED both receive the same studio
-        // reflections. Emission lights only the pixels of the live face.
-        addLathe([(24.44,7.22), (24.47,7.26), (24.50,7.30)], seam)
-        addLathe([(21.86,7.50), (23.15,7.50), (23.85,7.46),
-                  (24.22,7.36), (24.44,7.22), (24.49,7.07)], glass)
-        let face = SCNPlane(width: 43.76, height: 43.76)
-        face.cornerRadius = 21.88
-        face.cornerSegmentCount = 32
+        let face = SCNPlane(width: CGFloat(screenSide), height: CGFloat(screenSide))
+        face.cornerRadius = CGFloat(screenCorner)
+        face.cornerSegmentCount = 12
         screenMaterial.lightingModel = glass.lightingModel
         screenMaterial.diffuse.contents = glass.diffuse.contents
         screenMaterial.roughness.contents = glass.roughness.contents
@@ -260,156 +305,261 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         screenMaterial.reflective.intensity = glass.reflective.intensity
         face.materials = [screenMaterial]
         let panel = SCNNode(geometry: face)
-        panel.position.z = 7.50
+        panel.position = SCNVector3(0, 0, moduleFront + 0.10)
         device.addChildNode(panel)
         MainWatchdog.mark("stage scene panel done")
         await Task.yield()
 
-        // Features are wrapped around the curved aluminium wall. Each patch
-        // has a perimeter, bevel, and face, including the dark hole interiors.
-        for (angle, length) in [(40.5 as Float, 8.0 as Float), (-37.0, 5.2)] {
-            let button = capsule(width: length, height: 2.75)
-            addDetail(angle: angle, z: 2.2, outline: button,
-                      layers: [(1.10,0.02,seam), (1.0,0.07,inside),
-                               (0.94,0.25,cutEdge), (0.82,0.37,alloy)])
-        }
-        for i in -2...2 {
-            portHole(angle: Float(i) * 4.7, z: 1.55, diameter: 1.32)
-        }
-        MainWatchdog.mark("stage scene ports done")
+        // MARK: Board and the silhouette seen through the case
+        addSlab(roundedRect(side: boardSide, corner: boardCorner),
+                depth: boardFront - boardBack, bevel: 0.12,
+                z: (boardFront + boardBack) / 2, pcb)
+        addSlab(roundedRect(width: 25.0, height: 20.4, corner: 1.2),
+                depth: 1.10, bevel: 0.14, z: boardBack - 0.55,
+                offset: SIMD2(-7.6, 1.6), shield)
+        addSlab(roundedRect(width: 12.6, height: 12.6, corner: 1.0),
+                depth: 0.90, bevel: 0.12, z: boardBack - 0.45,
+                offset: SIMD2(12.8, 11.2), darkShield)
+        addSlab(roundedRect(width: 15.4, height: 9.2, corner: 1.0),
+                depth: 0.70, bevel: 0.10, z: boardBack - 0.35,
+                offset: SIMD2(11.4, -6.4), shield)
+        addSilkscreen("ESP-Mosaico", width: 21.0, z: boardBack - 1.13, at: SIMD2(-4.0, 14.5))
+        addSilkscreen("Curiosity V1.2", width: 13.0, z: boardBack - 1.13, at: SIMD2(-2.0, -14.0))
+        MainWatchdog.mark("stage scene board done")
         await Task.yield()
-        // Auxiliary openings visible on the opposite flank and by the USB cap.
-        portHole(angle: 118, z: 2.2, diameter: 1.38)
-        portHole(angle: -116, z: 1.5, diameter: 1.34)
-        portHole(angle: -122, z: 1.5, diameter: 1.34)
 
-        let plug = capsule(width: 17.0, height: 7.7)
-        let rubber = Self.finish(0.49, metal: 0.03, roughness: 0.67)
-        addDetail(angle: -90, z: -0.22, outline: plug,
-                  layers: [(1.0,0.015,cutEdge), (0.976,0.10,seam),
-                           (0.935,0.15,rubber), (0.86,0.20,rubber)])
-        MainWatchdog.mark("stage scene plug done")
+        // MARK: Case
+        //
+        // An open-front tray rather than a closed box: capping it would lay a
+        // translucent film across the live screen.
+        let shell = addSlab(roundedRect(side: caseSide, corner: caseCorner),
+                            depth: caseHalf * 2, bevel: 0.85, z: 0, acrylic,
+                            frontCap: false)
+        shell.renderingOrder = 100
+        MainWatchdog.mark("stage scene shell done")
         await Task.yield()
-    }
 
-    /// Surface of revolution with normals from the actual meridian slope.
-    /// Each adjacent pair shares its vertices, eliminating visible ring bands.
-    private func addLathe(_ profile: [Section], _ material: SCNMaterial) {
-        let count = 128
-        var points = [SCNVector3]()
-        var normals = [SCNVector3]()
-        var indices = [UInt32]()
-        for (j, p) in profile.enumerated() {
-            let previous = profile[max(0,j-1)]
-            let next = profile[min(j+1,profile.count-1)]
-            let dr = next.r - previous.r, dz = next.z - previous.z
-            let length = hypot(dr,dz)
-            for i in 0..<count {
-                let angle = Float(i) * 2 * .pi / Float(count)
-                let c = cos(angle), s = sin(angle)
-                points.append(SCNVector3(c*p.r, s*p.r, p.z))
-                normals.append(SCNVector3(-dz/length*c, -dz/length*s, dr/length))
-                if j+1 < profile.count {
-                    let a = UInt32(j*count+i), b = UInt32(j*count+(i+1)%count)
-                    let step = UInt32(count)
-                    indices += [a,a+step,b, b,a+step,b+step]
-                }
+        // MARK: Edges
+        //
+        // Bottom: USB-C with BOOT to its left and the power key to its right,
+        // exactly as Espressif documents the three physical keys. Top: the AI
+        // key, offset toward one corner.
+        let bottom = facePivot(.bottom)
+        addSlab(roundedRect(width: 9.4, height: 3.6, corner: 1.7),
+                depth: 1.60, bevel: 0.22, z: 0.20, steel, parent: bottom)
+        addSlab(roundedRect(width: 7.8, height: 2.2, corner: 1.0),
+                depth: 0.70, bevel: 0.10, z: 0.45, portVoid, parent: bottom)
+        addSlab(roundedRect(side: 3.4, corner: 1.2), depth: 0.90, bevel: 0.16, z: 0.25,
+                offset: SIMD2(-9.8, 0.4), keyPlate, parent: bottom)
+        addSlab(roundedRect(side: 3.4, corner: 1.2), depth: 0.90, bevel: 0.16, z: 0.25,
+                offset: SIMD2(9.8, 0.4), keyPlate, parent: bottom)
+
+        let top = facePivot(.top)
+        addSlab(roundedRect(side: 4.0, corner: 1.4), depth: 1.00, bevel: 0.18, z: 0.28,
+                offset: SIMD2(11.5, 0.4), keyPlate, parent: top)
+
+        // Flanks: the magnetic expansion faces. Each carries a recessed pad, a
+        // row of four pogo pins, and a second USB-C toward the front.
+        for axis in [Edge.left, .right] {
+            let flank = facePivot(axis)
+            addSlab(roundedRect(width: 3.0, height: 21.0, corner: 1.4),
+                    depth: 0.50, bevel: 0.10, z: 0.06,
+                    offset: SIMD2(0, -1.0), portVoid, parent: flank)
+            for i in 0..<4 {
+                addSlab(circle(diameter: 1.7), depth: 0.55, bevel: 0.13, z: 0.14,
+                        offset: SIMD2(0, -10.5 + Float(i) * 7.0), gold, parent: flank)
             }
+            addSlab(roundedRect(width: 3.4, height: 9.4, corner: 1.7),
+                    depth: 1.50, bevel: 0.22, z: 0.18,
+                    offset: SIMD2(0, 12.5), steel, parent: flank)
+            addSlab(roundedRect(width: 2.2, height: 7.8, corner: 1.0),
+                    depth: 0.70, bevel: 0.10, z: 0.42,
+                    offset: SIMD2(0, 12.5), portVoid, parent: flank)
         }
-        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: points), SCNGeometrySource(normals: normals)], elements: [element])
-        geometry.materials = [material]
-        device.addChildNode(SCNNode(geometry: geometry))
+        MainWatchdog.mark("stage scene edges done")
+        await Task.yield()
     }
 
-    private func radius(at z: Float) -> Float {
-        for (upper, lower) in zip(shell, shell.dropFirst()) where z >= lower.z {
-            let t = (upper.z - z) / (upper.z - lower.z)
-            return upper.r + t * (lower.r - upper.r)
-        }
-        return shell.last!.r
+    // MARK: Geometry
+
+    /// Rounded square sampled counter-clockwise, in millimetres.
+    private func roundedRect(side: Float, corner: Float, steps: Int = 10) -> [SIMD2<Float>] {
+        roundedRect(width: side, height: side, corner: corner, steps: steps)
     }
 
-    /// A capsule in unwrapped tangential/axial coordinates, wound outwards.
-    private func capsule(width: Float, height: Float) -> [SIMD2<Float>] {
-        let r = height/2, straight = (width-height)/2
+    private func roundedRect(width: Float, height: Float, corner: Float,
+                             steps: Int = 10) -> [SIMD2<Float>] {
+        let r = min(corner, min(width, height) / 2 - 0.001)
+        let hx = width / 2 - r
+        let hy = height / 2 - r
+        let centres = [SIMD2(hx, hy), SIMD2(-hx, hy), SIMD2(-hx, -hy), SIMD2(hx, -hy)]
         var outline = [SIMD2<Float>]()
-        for side in 0...1 {
-            for i in 0...16 {
-                let a = Float(i) * .pi/16 + (side == 0 ? -.pi/2 : .pi/2)
-                outline.append(SIMD2((side == 0 ? straight : -straight) + cos(a)*r, sin(a)*r))
+        outline.reserveCapacity(4 * (steps + 1))
+        for (index, centre) in centres.enumerated() {
+            let start = Float(index) * .pi / 2
+            for step in 0...steps {
+                let angle = start + (.pi / 2) * Float(step) / Float(steps)
+                outline.append(centre + SIMD2(cos(angle), sin(angle)) * r)
             }
         }
         return outline
     }
 
-    private func portHole(angle: Float, z: Float, diameter: Float) {
-        let circle = (0..<24).map { i in
-            let a = Float(i) * .pi / 12
-            return SIMD2(cos(a), sin(a)) * diameter / 2
+    private func circle(diameter: Float, steps: Int = 16) -> [SIMD2<Float>] {
+        (0..<steps).map { i in
+            let angle = Float(i) * 2 * .pi / Float(steps)
+            return SIMD2(cos(angle), sin(angle)) * diameter / 2
         }
-        addDetail(angle: angle, z: z, outline: circle,
-                  layers: [(1.09,0.012,alloy), (1.0,0.034,seam), (0.84,0.016,inside)])
     }
 
-    private func addDetail(angle: Float, z: Float, outline: [SIMD2<Float>],
-                           layers: [(scale: Float, lift: Float, material: SCNMaterial)]) {
-        let count = outline.count, base = angle * .pi / 180
-        func vertex(_ p: SIMD2<Float>, _ lift: Float) -> SCNVector3 {
-            let phi = base + p.x / 27.5, axial = z + p.y
-            let r = radius(at: axial) + lift
-            return SCNVector3(r*cos(phi), r*sin(phi), axial)
-        }
+    /// Extruded plate with a 45° chamfer where each face meets the wall, built
+    /// from any counter-clockwise outline. Rings are duplicated between bands
+    /// so the caps stay sharp while each face shades on its own normal.
+    ///
+    /// `depth` and `z` are in millimetres; the plate spans `z ± depth/2` along
+    /// the node's local axis, with the outline's own origin as its centre.
+    @discardableResult
+    private func addSlab(_ outline: [SIMD2<Float>], depth: Float, bevel: Float,
+                         z plateZ: Float, _ material: SCNMaterial,
+                         offset: SIMD2<Float> = .zero,
+                         frontCap: Bool = true,
+                         backCap: Bool = true,
+                         parent: SCNNode? = nil) -> SCNNode {
+        let half = depth / 2
+        let b = max(0.005, min(bevel, half * 0.8))
+        let count = outline.count
         var positions = [SCNVector3]()
-        var elements = [SCNGeometryElement]()
-        var triangles = [Int32]()
-        for (j, layer) in layers.enumerated() {
-            positions += outline.map { vertex($0 * layer.scale, layer.lift) }
-            guard j > 0 else { continue }
-            var idx = [Int32]()
+        var normals = [SCNVector3]()
+        var indices = [Int32]()
+
+        func outward(_ i: Int) -> SIMD2<Float> {
+            let tangent = outline[(i + 1) % count] - outline[(i - 1 + count) % count]
+            let length = simd_length(tangent)
+            guard length > 0 else { return SIMD2(1, 0) }
+            // Counter-clockwise outline: outward is the tangent turned -90°.
+            return SIMD2(tangent.y / length, -tangent.x / length)
+        }
+
+        func point(_ i: Int, inset: Float) -> SIMD2<Float> {
+            outline[i] - outward(i) * inset + offset
+        }
+
+        func ring(_ inset: Float, _ plane: Float, _ tilt: Float) -> Int {
+            let base = positions.count
+            // Unit normals: a chamfer band tips 45°, a straight wall stays flat.
+            let lateral = tilt == 0 ? Float(1) : 0.7071
             for i in 0..<count {
-                let a = Int32((j-1)*count+i), b = Int32((j-1)*count+(i+1)%count)
-                let n = Int32(count)
-                idx += [a,b,a+n, b,b+n,a+n]
+                let p = point(i, inset: inset)
+                let o = outward(i)
+                positions.append(SCNVector3(p.x, p.y, plane + plateZ))
+                normals.append(SCNVector3(o.x * lateral, o.y * lateral, tilt))
             }
-            triangles += idx
-            elements.append(SCNGeometryElement(indices:idx, primitiveType:.triangles))
+            return base
         }
-        // Tessellate the curved top in concentric rings, so a wide rubber
-        // cover follows the body without chords disappearing into the shell.
-        let last = layers[layers.count-1]
-        var cap = [Int32]()
-        for k in 1...6 {
-            let start = positions.count - count
-            positions += outline.map { vertex($0 * last.scale * (1-Float(k)/7), last.lift) }
+
+        /// Quad strip between two consecutive rings, the first one nearer the
+        /// camera. Wound so the outward face is counter-clockwise on screen.
+        func wall(_ front: Int) {
+            let step = Int32(count)
             for i in 0..<count {
-                let a = Int32(start+i), b = Int32(start+(i+1)%count), n = Int32(count)
-                cap += [a,b,a+n, b,b+n,a+n]
+                let a = Int32(front + i), c = Int32(front + (i + 1) % count)
+                indices += [a, a + step, c, c, a + step, c + step]
             }
         }
-        let centre = Int32(positions.count)
-        positions.append(vertex(.zero,last.lift))
-        for i in 0..<count {
-            cap += [centre-Int32(count)+Int32(i), centre-Int32(count)+Int32((i+1)%count), centre]
+
+        func fan(_ inset: Float, _ plane: Float, _ direction: Float) {
+            let base = positions.count
+            positions.append(SCNVector3(offset.x, offset.y, plane + plateZ))
+            normals.append(SCNVector3(0, 0, direction))
+            for i in 0..<count {
+                let p = point(i, inset: inset)
+                positions.append(SCNVector3(p.x, p.y, plane + plateZ))
+                normals.append(SCNVector3(0, 0, direction))
+            }
+            for i in 0..<count {
+                let a = Int32(base + 1 + i), c = Int32(base + 1 + (i + 1) % count)
+                indices += direction > 0 ? [Int32(base), a, c] : [Int32(base), c, a]
+            }
         }
-        elements.append(SCNGeometryElement(indices:cap, primitiveType:.triangles))
-        triangles += cap
-        var normals = Array(repeating: SIMD3<Float>.zero, count: positions.count)
-        let xyz = positions.map { SIMD3<Float>($0.x, $0.y, $0.z) }
-        for i in stride(from: 0, to: triangles.count, by: 3) {
-            let a = Int(triangles[i]), b = Int(triangles[i + 1]), c = Int(triangles[i + 2])
-            let normal = simd_cross(xyz[b] - xyz[a], xyz[c] - xyz[a])
-            normals[a] += normal
-            normals[b] += normal
-            normals[c] += normal
+
+        /// One band of the wall: two adjacent rings joined as a quad strip.
+        func band(_ inset0: Float, _ plane0: Float, _ tilt0: Float,
+                  _ inset1: Float, _ plane1: Float, _ tilt1: Float) {
+            let front = ring(inset0, plane0, tilt0)
+            _ = ring(inset1, plane1, tilt1)
+            wall(front)
         }
-        let directions = normals.map { normal -> SCNVector3 in
-            let unit = simd_length_squared(normal) > 0 ? simd_normalize(normal) : SIMD3<Float>(1, 0, 0)
-            return SCNVector3(unit.x, unit.y, unit.z)
+
+        if frontCap { fan(b, half, 1) }
+        // Front chamfer, straight wall, rear chamfer. A tilt of ±0.7071 tips the
+        // normal 45° toward or away from the face; 0 leaves it on the silhouette.
+        band(b, half, 0.7071, 0, half - b, 0.7071)
+        band(0, half - b, 0, 0, -half + b, 0)
+        band(0, -half + b, -0.7071, b, -half, -0.7071)
+        if backCap { fan(b, -half, -1) }
+
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        let geometry = SCNGeometry(
+            sources: [SCNGeometrySource(vertices: positions),
+                      SCNGeometrySource(normals: normals)],
+            elements: [element])
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        (parent ?? device).addChildNode(node)
+        return node
+    }
+
+    /// Node whose local +z points out of one face of the case, so edge detail
+    /// can be authored as a flat plate.
+    private enum Edge {
+        case top, bottom, left, right
+    }
+
+    private func facePivot(_ edge: Edge) -> SCNNode {
+        let node = SCNNode()
+        let half = caseSide / 2
+        switch edge {
+        case .bottom:
+            node.position = SCNVector3(0, -half, 0)
+            node.eulerAngles = SCNVector3(.pi / 2, 0, 0)
+        case .top:
+            node.position = SCNVector3(0, half, 0)
+            node.eulerAngles = SCNVector3(-.pi / 2, 0, 0)
+        case .left:
+            node.position = SCNVector3(-half, 0, 0)
+            node.eulerAngles = SCNVector3(0, -.pi / 2, 0)
+        case .right:
+            node.position = SCNVector3(half, 0, 0)
+            node.eulerAngles = SCNVector3(0, .pi / 2, 0)
         }
-        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: positions), SCNGeometrySource(normals: directions)], elements: elements)
-        geometry.materials = layers.map { $0.material }
-        device.addChildNode(SCNNode(geometry:geometry))
+        device.addChildNode(node)
+        return node
+    }
+
+    /// Raised rear silkscreen. The plate is turned a half turn about Y so the
+    /// text reads correctly when the model is rotated to show its back.
+    private func addSilkscreen(_ string: String, width target: Float, z: Float,
+                               at origin: SIMD2<Float>) {
+        guard let font = UIFont(name: "HelveticaNeue", size: 10) else { return }
+        let text = SCNText(string: string, extrusionDepth: 0.05)
+        text.font = font
+        text.isFlattened = true
+        text.materials = [silk]
+        var lo = SCNVector3Zero
+        var hi = SCNVector3Zero
+        text.boundingBox(&lo, max: &hi)
+        let measured = hi.x - lo.x
+        guard measured > 0.01 else { return }
+        let scale = target / measured
+        let holder = SCNNode()
+        holder.position = SCNVector3(origin.x, origin.y, z)
+        holder.eulerAngles = SCNVector3(0, .pi, 0)
+        let node = SCNNode(geometry: text)
+        node.scale = SCNVector3(scale, scale, scale)
+        node.position = SCNVector3(-target / 2, -(hi.y - lo.y) * scale / 2, 0)
+        node.castsShadow = false
+        holder.addChildNode(node)
+        device.addChildNode(holder)
     }
 
     // MARK: State
@@ -491,7 +641,8 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     // MARK: Generated textures
 
     /// An equirectangular "photo studio": a graded cyclorama with large soft
-    /// boxes. Its reflections are what make the aluminium read as metal.
+    /// boxes. Its reflections are what make the metal shields and the pogo pins
+    /// read as metal through the translucent case.
     /// Fixed for the lifetime of the app: rebuilding this blurred studio map
     /// for every stage (home hero, device sheet) cost a visible main-thread
     /// stall when a sheet opened.
@@ -519,7 +670,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
                 cg.restoreGState()
             }
             if !dark {
-                // Black flags: a horizon band and two verticals give the rim
+                // Black flags: a horizon band and two verticals give the edges
                 // the dark reflections that make metal look like metal.
                 softbox(CGRect(x: 0, y: 236, width: 1024, height: 34), 0.12, blur: 26)
                 softbox(CGRect(x: 520, y: 60, width: 70, height: 300), 0.18, blur: 30)

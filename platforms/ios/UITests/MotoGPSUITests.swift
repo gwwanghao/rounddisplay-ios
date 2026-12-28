@@ -84,7 +84,7 @@ final class MotoGPSUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: 3))
         let connection = app.buttons["device-connection-action"]
         XCTAssertTrue(connection.waitForExistence(timeout: 3))
-        XCTAssertEqual(connection.label, "连接圆屏")
+        XCTAssertEqual(connection.label, "连接方屏")
         XCTAssertFalse(app.staticTexts["蓝牙协议"].exists)
         keepScreenshot(of: app, named: "Glimpse device details")
 

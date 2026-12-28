@@ -28,7 +28,7 @@ struct DeviceSheet: View {
 /// cadence instead of on every 25 Hz navigation tick; doing it at tick rate
 /// made the home hero and this sheet stutter while the demo was running.
 ///
-/// 169 修复：去掉 GeometryReader + StageFacePreview.equatable 组合。越狱机
+/// 169 修复：去掉 GeometryReader + 等值包装（StageFacePreview + .equatable）组合。越狱机
 /// 上这两个修饰器叠加会让 SwiftUI 在每次蓝牙快照 / 状态变更后多触发一轮
 /// UIKit layout，最终把主线程拖进 recursive layout 循环（栈满是
 /// UIKitCore + SwiftUI 的 layout 回调）。改成固定 size 的直接渲染。
@@ -37,8 +37,8 @@ struct LiveDeviceStage: View {
     var interactive = true
 
     /// 是否用 3D 建模（SceneKit + Metal）实时渲染：屏内是实时 RoundFace 贴图，
-    /// 带入场回正动画和横向拖动转体。首页开启；设备页的 List 行里保持 2D 画布，
-    /// 避免 SceneKit 视图参与 List 的自测量。
+    /// 带入场回正动画和横向拖动转体。首页开启；关掉时退回固定 180 尺寸的 2D
+    /// 圆角方屏预览，避免 SceneKit 视图参与 List 的自测量。
     var use3D = false
 
     @State private var face: RoundFace?
@@ -54,20 +54,24 @@ struct LiveDeviceStage: View {
                 if use3D && Self.threeDEnabled {
                     DeviceStage(face: face, interactive: interactive)
                 } else if DiagFlags.isOff("preview") {
-                    Circle()
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(Color.black)
                         .frame(width: 180, height: 180)
                 } else {
-                    RoundFaceCanvas(face: face)
+                    // RoundFaceView 会把 480 栅格整体缩放到给定尺寸并按面板圆角
+                    // 裁切；直接用 RoundFaceCanvas 会按 480 原尺寸溢出、只截到中间。
+                    RoundFaceView(face: face)
                         .frame(width: 180, height: 180)
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(Color.black.opacity(0.35), lineWidth: 2))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(Color.black.opacity(0.35), lineWidth: 2)
+                        )
                 }
             }
             if face == nil {
                 ProgressView()
                     .tint(Moto.inkSecondary)
-                    .accessibilityLabel("正在加载圆屏预览")
+                    .accessibilityLabel("正在加载方屏预览")
             }
         }
         .task {
@@ -76,22 +80,10 @@ struct LiveDeviceStage: View {
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 guard !Task.isCancelled else { break }
                 let next = RoundFace.current(for: model)
-                MainWatchdog.count(4) // 圆屏预览刷新
+                MainWatchdog.count(4) // 方屏预览刷新
                 if next != face { face = next }
             }
         }
-    }
-}
-
-/// 旧的等值包装，保留给 DeviceDetailView List 内使用——那里是静态行，
-/// 父视图不会在 Bluetooth 状态变更时重排，所以 Equatable 没副作用。
-private struct StageFacePreview: View, Equatable {
-    let face: RoundFace
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.face == rhs.face }
-
-    var body: some View {
-        RoundFaceCanvas(face: face)
     }
 }
 
@@ -114,7 +106,7 @@ struct DeviceDetailView: View {
         }
         .listStyle(.insetGrouped)
         .motoCanvas()
-        .navigationTitle("我的圆屏")
+        .navigationTitle("我的方屏")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { MainWatchdog.mark("page device") }
         .accessibilityIdentifier("device-details-sheet")
@@ -202,13 +194,13 @@ private struct DeviceSettingsSection: View {
             DeviceSwipeModePicker(model: model)
             DevicePagesLink(model: model)
         } header: {
-            Text("圆屏设置")
+            Text("方屏设置")
         }
     }
 }
 
-/// 高德导航投屏：原先放在「首页展示项」里，实际是圆屏行为开关，
-/// 统一收到「圆屏设置」，避免用户为了开投屏先进一个改页面顺序的列表。
+/// 高德导航投屏：原先放在「首页展示项」里，实际是方屏行为开关，
+/// 统一收到「方屏设置」，避免用户为了开投屏先进一个改页面顺序的列表。
 private struct AmapMirrorSection: View {
     @ObservedObject var model: AppModel
 
@@ -232,8 +224,6 @@ private struct AmapMirrorSection: View {
             }
         } header: {
             Text("高德导航投屏")
-        } footer: {
-            Text("仅在 Wi-Fi 通道可用；切回蓝牙会自动关闭，否则画面帧会把蓝牙带宽挤爆。开启后把高德导航画面持续投到圆屏，需安装新版 Moto Notify Bridge 并允许本 App 使用定位，切换到高德时才能继续转发。")
         }
     }
 
@@ -257,7 +247,7 @@ private struct AmapMirrorSection: View {
 
     /// 插件侧是否还在送数据。没有事件时给排障提示，有事件时给相对时间。
     private var mirrorStatusText: String {
-        let touchSuffix = " · 圆屏手势 \(model.mirrorTouchCount) 次"
+        let touchSuffix = " · 方屏手势 \(model.mirrorTouchCount) 次"
         if let last = model.mirrorLastEventAt {
             let seconds = max(0, Int(Date().timeIntervalSince(last)))
             if seconds < 5 { return "刚刚收到高德导航数据" + touchSuffix }
@@ -313,24 +303,16 @@ private struct TransportChannelSection: View {
             }
         } header: {
             Text("画面通道")
-        } footer: {
-            Text(footer)
         }
     }
 
-    private var footer: String {
-        guard model.wifiMirrorEnabled else {
-            return "蓝牙通道：码率约 50 KB/s，圆屏不用连任何网络。切到 Wi-Fi 会通过蓝牙把手机热点信息发给圆屏，圆屏重启后自己连上热点，手机不用改网络设置，仍可正常用蜂窝流量导航。"
-        }
-        return "Wi-Fi 通道：热点要开「最大兼容性」（2.4GHz）。关键一步：点了切换之后，立刻切到「设置 → 个人热点」页面停留约 1 分钟、屏幕别锁——iPhone 只有停在这个页面才广播热点名，否则圆屏扫不到它（报 201）。连上后画面走 TCP，手机继续用蜂窝上网；切回蓝牙点上面的按钮即可。"
-    }
 }
 
 private struct DeviceSwipeModePicker: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        Picker("圆屏翻页手势", selection: deferred(Binding(
+        Picker("方屏翻页手势", selection: deferred(Binding(
             get: { model.pageSwipeMode },
             set: { model.setPageSwipeMode($0) }
         ))) {
@@ -442,8 +424,6 @@ struct ChannelSettingsView: View {
                     }
                 } header: {
                     Text("蓝牙导航")
-                } footer: {
-                    Text("默认开启，圆屏连上后自动生效：高德一开始导航，圆屏就自己跳到导航页显示转向、距离、剩余时间、路名和限速，不需要在本 App 里搜索目的地再导航，只传导航数据、不传实时画面。需要安装 Moto Notify Bridge 并把本 App 的定位权限设为「始终」，否则切到高德后转发会停。")
                 }
             }
         }
@@ -454,7 +434,7 @@ struct ChannelSettingsView: View {
     }
 }
 
-/// 圆屏正常亮度与按时段调暗设置。
+/// 方屏正常亮度与按时段调暗设置。
 struct BrightnessSettingsView: View {
     @ObservedObject var model: AppModel
 
@@ -462,20 +442,14 @@ struct BrightnessSettingsView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    LabeledContent("圆屏亮度", value: "\(model.displayBrightness)%")
+                    LabeledContent("方屏亮度", value: "\(model.displayBrightness)%")
                     Slider(value: deferred(Binding(
                         get: { Double(model.displayBrightness) },
                         set: { model.setDisplayBrightness(Int($0.rounded())) }
                     )), in: 1...100, step: 1)
                     .tint(Moto.ink)
-                    .accessibilityLabel("圆屏亮度")
+                    .accessibilityLabel("方屏亮度")
                     .accessibilityValue("\(model.displayBrightness)%")
-                }
-            } footer: {
-                if !model.deviceReady {
-                    Text("连接圆屏后自动应用。")
-                } else if !model.device.supportsDisplaySettings {
-                    Text("更新圆屏固件后可调节亮度、车速页面和开机画面。")
                 }
             }
 
@@ -540,14 +514,6 @@ struct BrightnessSettingsView: View {
                 }
             } header: {
                 Text("时段调暗")
-            } footer: {
-                if model.nightDimEnabled {
-                    Text(model.isNightWindowActive
-                         ? "当前处于夜间时段，圆屏正以 \(model.nightBrightness)% 亮度运行。"
-                         : "每天 \(timeText(model.nightStartMinutes)) 至 \(timeText(model.nightEndMinutes)) 自动切到夜间亮度。")
-                } else {
-                    Text("开启后，夜间时段自动把圆屏调到更低亮度，白天恢复正常。")
-                }
             }
         }
         .listStyle(.insetGrouped)
@@ -561,7 +527,7 @@ struct BrightnessSettingsView: View {
     }
 }
 
-/// 圆屏首页展示项：控制圆屏上有哪些页面、顺序与表情内容。
+/// 方屏首页展示项：控制方屏上有哪些页面、顺序与表情内容。
 struct HomePagesSettingsView: View {
     @ObservedObject var model: AppModel
     /// 默认非编辑态，行内入口可直接点击；点右上角「编辑」再拖动排序。
@@ -587,20 +553,7 @@ struct HomePagesSettingsView: View {
                 .onMove { source, destination in
                     model.reorderDisplayPages(fromOffsets: source, toOffset: destination)
                 }
-                if !model.displayPages.hidden.contains(.face) {
-                    NavigationLink {
-                        CustomFaceSettingsView(model: model)
-                    } label: {
-                        HStack(spacing: 14) {
-                            MotoRowIcon(systemImage: "face.smiling")
-                            Text("表情视频").foregroundStyle(Moto.ink)
-                            Spacer(minLength: 8)
-                            Text("\(uploadedFaceCount)/3")
-                                .font(.subheadline)
-                                .foregroundStyle(Moto.inkSecondary)
-                        }
-                    }
-                }
+                // 表情页已在方屏侧下线，这里不再给入口（RoundDisplayPages.retiredPages）。
                 Toggle(isOn: deferred(Binding(
                     get: { model.displaySettingsPageEnabled },
                     set: { model.setDisplaySettingsPageEnabled($0) }
@@ -611,7 +564,7 @@ struct HomePagesSettingsView: View {
                     }
                 }
                 .disabled(model.deviceReady && !model.device.supportsSettingsPage)
-                // 天气页和设置页一样不占首页那 4 个可拖动槽位：圆屏页序的 3bit 槽位
+                // 天气页和设置页一样不占首页那 4 个可拖动槽位：方屏页序的 3bit 槽位
                 // 已经排满，固件按 WeatherInfo 里的 page_enabled 把它追加到末尾。
                 Toggle(isOn: deferred(Binding(
                     get: { model.weatherPageEnabled },
@@ -655,14 +608,12 @@ struct HomePagesSettingsView: View {
                 }
             } header: {
                 Text("首页展示项")
-            } footer: {
-                Text("开启的项目会按顺序出现在圆屏上，左右滑动切换。点右上角「编辑」后可上下拖动调整顺序（导航也能拖动或关闭），排序会同步到圆屏。「设置」控制圆屏是否显示设置页，关闭后圆屏上不再出现该页。「天气」由手机抓取后推送到圆屏（连上推一次，之后每 15 分钟补一次），圆屏点天气图标即可看详情。「车辆信息」把 OBD 读到的转速、车速、水温、电压等显示到圆屏，进入设置页后点「车辆信息」图标即可查看详情，具体显示哪些字段可在「车辆信息」页勾选。「自定义系统图标」与「歌词样式」已分别移到「圆屏」和「音乐设置」里，这里只管圆屏有哪些页、按什么顺序排。")
             }
 
             if !model.deviceReady {
-                Section { Text("连接圆屏后自动同步。").foregroundStyle(Moto.inkSecondary) }
+                Section { Text("连接方屏后自动同步。").foregroundStyle(Moto.inkSecondary) }
             } else if !model.device.supportsDisplayPageOrder {
-                Section { Text("请更新圆屏固件以同步页面设置。").foregroundStyle(Moto.inkSecondary) }
+                Section { Text("请更新方屏固件以同步页面设置。").foregroundStyle(Moto.inkSecondary) }
             }
         }
         .listStyle(.insetGrouped)
@@ -671,13 +622,6 @@ struct HomePagesSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { EditButton() }
         .environment(\.editMode, $editMode)
-    }
-
-    /// 已上传的自定义表情视频数量，显示在「表情视频」行尾。
-    private var uploadedFaceCount: Int {
-        (0 ..< CustomAssetStore.faceCount)
-            .filter { CustomAssetStore.faceInfo($0) != nil }
-            .count
     }
 
     private func visibleBinding(_ page: RoundDisplayPage) -> Binding<Bool> {
@@ -689,7 +633,7 @@ struct HomePagesSettingsView: View {
 
 }
 
-/// 圆屏车速页的门槛与配色。
+/// 方屏车速页的门槛与配色。
 struct SpeedSettingsView: View {
     @ObservedObject var model: AppModel
 
@@ -722,8 +666,6 @@ struct SpeedSettingsView: View {
                 )), supportsOpacity: false)
             } header: {
                 Text("车速页显示")
-            } footer: {
-                Text("低于显示门槛时居中显示当前时间，达到后显示车速；车速达到变色门槛后数字换成所选颜色。需更新圆屏固件。")
             }
         }
         .listStyle(.insetGrouped)
@@ -772,8 +714,6 @@ struct TimeSettingsView: View {
                 ), supportsOpacity: false)
             } header: {
                 Text("车速页时间")
-            } footer: {
-                Text("时间设置为系统级，对所有主题生效。字号 100% 与默认颜色时跟随固件内置样式；设置后立即推送并保存，圆屏重启保留。")
             }
         }
         .listStyle(.insetGrouped)
@@ -783,7 +723,7 @@ struct TimeSettingsView: View {
     }
 }
 
-/// 圆屏开机画面选择。
+/// 方屏开机画面选择。
 struct BootLogoView: View {
     @ObservedObject var model: AppModel
 
@@ -802,9 +742,7 @@ struct BootLogoView: View {
                 }
                 .pickerStyle(.menu)
             } header: {
-                Text("圆屏开机画面")
-            } footer: {
-                Text("下次开机时显示所选画面。")
+                Text("方屏开机画面")
             }
         }
         .listStyle(.insetGrouped)
@@ -826,8 +764,6 @@ struct LinkageSettingsView: View {
                 Toggle("消息提醒", isOn: $messageNotificationsEnabled)
             } header: {
                 Text("消息提醒")
-            } footer: {
-                Text("微信、短信与来电横幅转发到圆屏。需要系统通知权限与配套越狱插件。")
             }
 
             Section {
@@ -843,8 +779,6 @@ struct LinkageSettingsView: View {
                 }
             } header: {
                 Text("消息弹窗")
-            } footer: {
-                Text(noticeHoldFooter)
             }
         }
         .listStyle(.insetGrouped)
@@ -853,12 +787,6 @@ struct LinkageSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var noticeHoldFooter: String {
-        if model.deviceReady && !model.device.supportsNoticeHold {
-            return "需更新圆屏固件后才能自定义停留时长。"
-        }
-        return "在圆屏上点一下横幅，或上下滑动，可以提前关闭。"
-    }
 }
 
 /// 12-25（需求 5）：音乐相关的设置原先散在「联动设置」（播放器开关）与「首页
@@ -879,13 +807,11 @@ struct MusicSettingsView: View {
                 ))) {
                     HStack(spacing: 14) {
                         MotoRowIcon(systemImage: "music.note")
-                        Text("圆屏音乐页").foregroundStyle(Moto.ink)
+                        Text("方屏音乐页").foregroundStyle(Moto.ink)
                     }
                 }
             } header: {
                 Text("音乐")
-            } footer: {
-                Text("开启后圆屏音乐页显示当前播放器、歌名、封面与歌词，并支持上一首 / 播放 / 下一首；关闭后手机不再读取播放器状态。音乐页本身可以从首页页序里一并关掉，关掉后圆屏不再出现这一页。")
             }
 
             Section {
@@ -901,8 +827,6 @@ struct MusicSettingsView: View {
                             .foregroundStyle(Moto.inkSecondary)
                     }
                 }
-            } footer: {
-                Text("悬浮歌词的字号、颜色与透明度、行间距、倾斜角度都在这页调，保存后立即下发圆屏。")
             }
         }
         .listStyle(.insetGrouped)
@@ -913,7 +837,7 @@ struct MusicSettingsView: View {
 }
 
 /// 9 种 NOMI 表情的轮播勾选。勾选顺序固定为固件设计顺序，取消勾选后
-/// 圆屏会从轮播里跳过该表情。
+/// 方屏会从轮播里跳过该表情。
 private struct FaceExpressionsView: View {
     @ObservedObject var model: AppModel
 
@@ -936,8 +860,6 @@ private struct FaceExpressionsView: View {
                 }
             } header: {
                 Text("参与轮播的表情")
-            } footer: {
-                Text("圆屏表情页按上面的顺序自动轮播，每种停留约 6 秒；取消勾选的表情会被跳过，至少保留一种。修改后立即同步到圆屏。")
             }
         }
         .listStyle(.insetGrouped)
@@ -1002,9 +924,9 @@ func settingsLabel(_ title: String, systemImage: String, value: String? = nil) -
     }
 }
 
-// MARK: - Round-display previews
+// MARK: - Square-panel previews
 
-/// 主题缩略预览：直接复用完整圆屏画布再缩放，和圆屏上看到的画面完全一致。
+/// 主题缩略预览：直接复用完整方屏画布再缩放，和设备上看到的画面完全一致。
 struct ClassicFacePreview: View {
     let theme: FaceTheme
     /// 缩略边长；主题选择卡里用 76pt 小图，其他位置保持 100pt。
@@ -1033,12 +955,12 @@ struct ClassicFacePreview: View {
     }
 
     var body: some View {
-        RoundFaceCanvas(face: face)
-            .frame(width: 466, height: 466)
-            .scaleEffect(side / 466.0)
+        RoundFaceView(face: face)
             .frame(width: side, height: side)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: RoundFace.displayCorner(side), style: .continuous)
+                    .strokeBorder(Moto.hairline, lineWidth: 1)
+            )
             .accessibilityHidden(true)
     }
 }
@@ -1049,23 +971,28 @@ private struct SpeedFacePreview: View {
 
     var body: some View {
         SpeedFaceView(theme: theme, speedKPH: 45)
-            .scaleEffect(100.0 / 466.0)
+            .scaleEffect(100.0 / RoundFace.canvas)
             .frame(width: 100, height: 100)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(100),
+                                        style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: RoundFace.displayCorner(100), style: .continuous)
+                    .strokeBorder(Moto.hairline, lineWidth: 1)
+            )
             .accessibilityHidden(true)
     }
 }
 
-/// A miniature of the roundDisplay's boot screen.
+/// A miniature of the Mosaico panel's boot screen.
 private struct BootLogoPreview: View {
     let logo: Int
 
     var body: some View {
         ZStack {
-            Circle().fill(Color.black)
+            RoundedRectangle(cornerRadius: RoundFace.displayCorner(100), style: .continuous)
+                .fill(Color.black)
             if logo == 0 {
-                Text("roundDisplay")
+                Text("ESP-Mosaico")
                     .font(.system(size: 18, weight: .heavy))
                     .minimumScaleFactor(0.7)
                     .lineLimit(1)
@@ -1091,8 +1018,12 @@ private struct BootLogoPreview: View {
         .frame(width: 200, height: 200)
         .scaleEffect(100.0 / 200.0)
         .frame(width: 100, height: 100)
-        .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Moto.hairline, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(100),
+                                    style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: RoundFace.displayCorner(100), style: .continuous)
+                .strokeBorder(Moto.hairline, lineWidth: 1)
+        )
         .animation(.easeInOut(duration: 0.25), value: logo)
         .accessibilityHidden(true)
     }

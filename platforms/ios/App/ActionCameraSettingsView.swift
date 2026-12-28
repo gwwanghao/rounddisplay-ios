@@ -70,7 +70,7 @@ struct ActionCameraSettingsView: View {
                 }
             }
             if case .connected = device.connection, !device.supportsActionCamera {
-                Section { Text("更新圆屏固件后，可在圆屏上控制相机。").foregroundStyle(Moto.inkSecondary) }
+                Section { Text("更新方屏固件后，可在方屏上控制相机。").foregroundStyle(Moto.inkSecondary) }
             }
         }
         .listStyle(.insetGrouped)

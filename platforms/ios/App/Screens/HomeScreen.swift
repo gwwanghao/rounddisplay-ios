@@ -65,7 +65,7 @@ struct HomeScreen: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.4),
                    value: isSearching)
         .onAppear { MainWatchdog.mark("page home") }
-        .alert("重启圆屏？", isPresented: $showRebootConfirmation) {
+        .alert("重启方屏？", isPresented: $showRebootConfirmation) {
             if model.canRebootDisplay {
                 Button("取消", role: .cancel) {}
                 Button("重启", role: .destructive) { model.rebootDisplay() }
@@ -74,8 +74,8 @@ struct HomeScreen: View {
             }
         } message: {
             Text(model.canRebootDisplay
-                ? "圆屏会短暂黑屏，随后自动重新连接。"
-                : "圆屏未连接或固件不支持重启。")
+                ? "方屏会短暂黑屏，随后自动重新连接。"
+                : "方屏未连接或固件不支持重启。")
         }
         .onChange(of: model.selectedPlace) { place in
             guard place != nil else { return }
@@ -107,7 +107,7 @@ struct HomeScreen: View {
         HStack {
             MotoLockup(height: 21)
             Spacer()
-            MotoGlassIconButton(systemImage: "power", accessibilityLabel: "重启圆屏") {
+            MotoGlassIconButton(systemImage: "power", accessibilityLabel: "重启方屏") {
                 searchFocused = false
                 showRebootConfirmation = true
             }
@@ -136,8 +136,8 @@ struct HomeScreen: View {
 
     private var homeDeviceStatus: String {
         switch model.device.connection {
-        case .idle: return "圆屏未连接"
-        case .connected where model.deviceReady: return "圆屏已连接"
+        case .idle: return "方屏未连接"
+        case .connected where model.deviceReady: return "方屏已连接"
         default: return model.deviceStatusText
         }
     }
@@ -165,9 +165,9 @@ struct HomeScreen: View {
         .motoGlass(in: Capsule(), interactive: true)
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("我的圆屏")
+        .accessibilityLabel("我的方屏")
         .accessibilityValue(model.deviceStatusText)
-        .accessibilityHint("查看连接和圆屏设置")
+        .accessibilityHint("查看连接和方屏设置")
         .accessibilityIdentifier("device-details-button")
     }
 

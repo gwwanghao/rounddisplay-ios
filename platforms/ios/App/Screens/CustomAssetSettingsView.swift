@@ -9,7 +9,7 @@ struct CustomIconRef: Identifiable {
     var id: String { "\(group)-\(slot)" }
 }
 
-/// 自定义系统图标：设置/音乐/导航/等待链接/天气/车辆信息 六个入口，最多预上传 3 组，选一组推圆屏。
+/// 自定义系统图标：设置/音乐/导航/等待链接/天气/车辆信息 六个入口，最多预上传 3 组，选一组推方屏。
 /// 图标抽帧复用 CarouselStore 的 200×200 规格。表情视频另走「表情视频」入口
 /// （CustomFaceSettingsView），两者互不影响，各自单独同步。
 struct CustomIconSettingsView: View {
@@ -88,9 +88,7 @@ private struct IconGroupsView: View {
                     model.syncCustomIconsToDisplay()
                 }
             } header: {
-                Text("选择一组推送到圆屏")
-            } footer: {
-                Text("最多预上传 3 组，每组为设置、音乐、导航、等待链接、天气、车辆信息六个入口各准备一张图标。选中某组后点「同步」把它推到圆屏；圆屏掉电后仍会保留。")
+                Text("选择一组推送到方屏")
             }
 
             ForEach(0 ..< CustomAssetStore.groupCount, id: \.self) { group in
@@ -136,7 +134,7 @@ private struct IconGroupsView: View {
                     model.syncCustomIconsToDisplay()
                 } label: {
                     HStack {
-                        Text("同步到圆屏")
+                        Text("同步到方屏")
                         Spacer()
                         if model.isSyncingCustomAssets {
                             ProgressView(value: model.customAssetSyncProgress)
@@ -177,8 +175,11 @@ private struct CustomIconPicker: View {
                         .resizable()
                         .scaledToFill()
                         .frame(width: 220, height: 220)
-                        .clipShape(Circle())
-                        .overlay(Circle().strokeBorder(.white.opacity(0.85), lineWidth: 2))
+                        .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(220),
+                                                    style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: RoundFace.displayCorner(220),
+                                                  style: .continuous)
+                            .strokeBorder(.white.opacity(0.85), lineWidth: 2))
                     Button("使用这张图") {
                         guard let cg = image.cgImage,
                               let frames = CarouselStore.rgb565(from: cg) else {
@@ -214,7 +215,7 @@ private struct CustomIconPicker: View {
                             .font(.footnote)
                             .foregroundStyle(Moto.critical)
                     }
-                    Text("图标会居中裁成 200 × 200 推送到圆屏入口。")
+                    Text("图标会居中裁成 200 × 200 推送到方屏入口。")
                         .font(.caption2)
                         .foregroundStyle(Moto.inkTertiary)
                         .multilineTextAlignment(.center)
@@ -301,8 +302,6 @@ private struct FaceVideosView: View {
                 }
             } header: {
                 Text("表情视频（3 段）")
-            } footer: {
-                Text("上传后固件预制表情将被替换。每段视频不超过 5 秒，可自由选择起点与片段，手机抽帧后发到圆屏循环播放。")
             }
 
             Section {
@@ -310,7 +309,7 @@ private struct FaceVideosView: View {
                     model.syncCustomFacesToDisplay()
                 } label: {
                     HStack {
-                        Text("同步到圆屏")
+                        Text("同步到方屏")
                         Spacer()
                         if model.isSyncingCustomAssets {
                             ProgressView(value: model.customAssetSyncProgress)

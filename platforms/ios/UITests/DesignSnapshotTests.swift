@@ -33,7 +33,7 @@ final class DesignSnapshotTests: XCTestCase {
         snapshot(app, "Glimpse-Public-Camera")
         app.buttons["camera-done"].tap()
         app.buttons["settings-button"].tap()
-        app.buttons["圆屏页面"].tap()
+        app.buttons["方屏页面"].tap()
         let slider = app.sliders.firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 4))
         XCTAssertTrue(app.switches["运动相机"].exists)

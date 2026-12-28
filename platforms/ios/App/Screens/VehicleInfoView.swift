@@ -10,8 +10,8 @@ import SwiftUI
 ///   • 车辆信息 —— 品牌 / 车型 / 年款 / 燃油类型 / VIN 等档案，可落盘；
 ///   • 油耗 —— 瞬时 / 怠速 / 本次 / 平均 / 长期，外加累计油量与里程。
 ///
-/// 圆屏本身没有 OBD 口，这里同时提供「在圆屏显示车辆信息」开关：开着的話
-/// 转速 / 车速 / 水温 / 电压 / 油量 / 故障码数量会由手机每秒推给圆屏。
+/// 方屏本身没有 OBD 口，这里同时提供「在方屏显示车辆信息」开关：开着的話
+/// 转速 / 车速 / 水温 / 电压 / 油量 / 故障码数量会由手机每秒推给方屏。
 struct VehicleInfoView: View {
     @ObservedObject var model: AppModel
 
@@ -94,10 +94,6 @@ struct VehicleInfoView: View {
                     .foregroundStyle(Moto.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("圆屏没有 OBD 口：手机自己连 ELM327 蓝牙盒读数据，再推给圆屏显示。适配器需要支持蓝牙透传（FEF4/FEF5、FEE1/FEE9、FEA1/FEA9、F0F0 等常见通道）。")
-                .font(.footnote)
-                .foregroundStyle(Moto.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .motoCard()
@@ -114,19 +110,15 @@ struct VehicleInfoView: View {
         return "支持 OBD-II 的车：用 ELM327 蓝牙盒插在诊断口"
     }
 
-    // MARK: - 圆屏显示字段
+    // MARK: - 方屏显示字段
 
-    /// 12-25（需求 5）：勾选圆屏「车辆信息」详情页要显示哪些字段。
+    /// 12-25（需求 5）：勾选方屏「车辆信息」详情页要显示哪些字段。
     ///
-    /// 「是否在圆屏显示车辆信息」这个开关已经移到「首页展示项」里（需求 2），
-    /// 这里只管显示哪些字段——勾上的会在圆屏设置页的二级详情里逐行显示。
+    /// 「是否在方屏显示车辆信息」这个开关已经移到「首页展示项」里（需求 2），
+    /// 这里只管显示哪些字段——勾上的会在方屏设置页的二级详情里逐行显示。
     private var roundFieldsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            MotoSectionHeader("圆屏显示字段")
-            Text("圆屏设置页 → 车辆信息 → 二级详情里会逐行显示下面勾选的字段。")
-                .font(.footnote)
-                .foregroundStyle(Moto.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+            MotoSectionHeader("方屏显示字段")
             VStack(spacing: 0) {
                 ForEach(Array(VehicleField.allCases.enumerated()), id: \.element.id) { index, field in
                     Toggle(isOn: Binding(
@@ -196,10 +188,6 @@ struct VehicleInfoView: View {
                     .foregroundStyle(Moto.onInk)
             }
             .buttonStyle(.plain)
-            Text("燃油类型会影响油耗换算（柴油密度与汽油不同），总里程、累计油量等长期数据会一起保存在本机。")
-                .font(.footnote)
-                .foregroundStyle(Moto.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .motoCard()
@@ -462,10 +450,6 @@ struct VehicleInfoView: View {
                     Divider().opacity(0.35)
                 }
             }
-            Text("油耗优先用 015E（ECU 直读的燃油速率，车厂已做过修正），老车不支持时回退到 0110 空气流量换算：车速积分里程、油耗率积分油量，怠速（车速为 0 且发动机在转）单独记。")
-                .font(.footnote)
-                .foregroundStyle(Moto.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .motoCard()

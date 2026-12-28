@@ -279,7 +279,7 @@ struct MapDownloadsContent: View {
                 } header: {
                     Text("下载离线地图")
                 } footer: {
-                    Text("内置数据无需联网，下载后即使没有网络也能在圆屏上显示道路。")
+                    Text("内置数据无需联网，下载后即使没有网络也能在方屏上显示道路。")
                 }
                 Section {
                     HStack(spacing: 14) {
@@ -290,7 +290,7 @@ struct MapDownloadsContent: View {
                         }
                     }
                 } footer: {
-                    Text("驾驶时自动加载圆屏周边的道路和建筑。网络不可用时，使用已下载的地图。")
+                    Text("驾驶时自动加载方屏周边的道路和建筑。网络不可用时，使用已下载的地图。")
                 }
                 Section {
                     NavigationLink {

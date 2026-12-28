@@ -11,9 +11,9 @@ enum SatelliteTileRenderer {
     static let mosaicSize = 512
     static let tileSize = 128
     static let grid = 4
-    // 0.42 px/m：512px 覆盖 ±609 m，圆屏按 0.86 倍最小缩放只用到 ±475 m，
+    // 0.42 px/m：512px 覆盖 ±609 m，方屏按 0.86 倍最小缩放只用到 ±475 m，
     // 骑手再偏离瓦片原点 100 m 仍能铺满整屏（此前 0.57 px/m 覆盖不够，
-    // 圆屏边缘/旋转后露出马赛克外的底色，看起来就是「卫星图上的黑块」）。
+    // 方屏边缘/旋转后露出马赛克外的底色，看起来就是「卫星图上的黑块」）。
     static let pixelsPerMeterX100: UInt16 = 42
     private static let metersPerDegreeLat = 111_195.0
     private static let webMercatorTileSize = 256.0

@@ -167,7 +167,7 @@ struct OBDSample: Equatable {
     }
 }
 
-/// 12-25（需求 5）：圆屏「车辆信息」详情页可显示的字段。
+/// 12-25（需求 5）：方屏「车辆信息」详情页可显示的字段。
 /// 位序与固件 vehicle_page.h 的 VEHICLE_FIELD_* 严格一致。
 ///
 /// 用 struct 而不是 enum：位掩码的 raw value（1<<7 这种移位表达式）
@@ -213,7 +213,7 @@ enum VehicleField: UInt16, CaseIterable, Identifiable {
     static let all: UInt16 = VehicleField.allCases.reduce(0) { $0 | $1.rawValue }
 }
 
-/// 下发给圆屏的车辆信息快照（协议 0x2F）。
+/// 下发给方屏的车辆信息快照（协议 0x2F）。
 ///
 /// 缩放倍率各不相同，必须与固件 vehicle_page.cpp 的显示口径一致：
 ///   · rpm / speedKph / coolantC / intakeC / mapKpa / ambientC / odometerKm
@@ -221,7 +221,7 @@ enum VehicleField: UInt16, CaseIterable, Identifiable {
 ///   · throttlePct / loadPct / fuelPct —— ×10（0.1%）；
 ///   · fuelRateLph —— ×10（0.1 L/h）；
 ///   · batteryV —— ×1000（mV）。
-/// 缺失用 noValue 哨兵，圆屏据此留空而不是显示 0。
+/// 缺失用 noValue 哨兵，方屏据此留空而不是显示 0。
 struct RoundObdSnapshot {
     var connected = false
     var rpm: Int?
@@ -241,7 +241,7 @@ struct RoundObdSnapshot {
     /// ISO 15031-6 燃油类型编码：0 汽油 / 1 柴油 / 2 乙醇 / 3 混动 / 4 电动。
     var fuelType: UInt8 = 0
     var tripKm = 0
-    /// 12-25（需求 5）：圆屏「车辆信息」详情页要显示哪些字段（位掩码）。
+    /// 12-25（需求 5）：方屏「车辆信息」详情页要显示哪些字段（位掩码）。
     /// 语义与固件 vehicle_page.h 的 VEHICLE_FIELD_* 一致。
     var fieldMask: UInt16 = VehicleField.all
 
@@ -258,7 +258,7 @@ struct RoundObdSnapshot {
     }
 
     /// 12-25（需求 5）：协议 flags 位。
-    /// bit0 = 圆屏是否显示车辆信息；bit8..15 = 要显示的字段掩码低 8 位。
+    /// bit0 = 方屏是否显示车辆信息；bit8..15 = 要显示的字段掩码低 8 位。
     var encodedFlags: UInt16 {
         var flags: UInt16 = 1
         flags |= (fieldMask & 0xFF) << 8
@@ -498,7 +498,7 @@ final class OBDStore {
     private static let profileKey = "MotoGPS.VehicleProfile.v1"
     private static let economyKey = "MotoGPS.OBDFuelEconomy.v1"
     private static let pageKey = "MotoGPS.OBDRoundPageEnabled.v1"
-    /// 12-25（需求 5）：圆屏车辆详情要显示哪些字段。
+    /// 12-25（需求 5）：方屏车辆详情要显示哪些字段。
     private static let fieldKey = "MotoGPS.OBDRoundFieldMask.v1"
 
     private let defaults: UserDefaults
@@ -533,13 +533,13 @@ final class OBDStore {
         }
     }
 
-    /// 「在圆屏显示车辆信息」开关。
+    /// 「在方屏显示车辆信息」开关。
     var roundPageEnabled: Bool {
         get { defaults.object(forKey: Self.pageKey) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Self.pageKey) }
     }
 
-    /// 12-25（需求 5）：圆屏「车辆信息」详情页显示哪些字段（位掩码）。
+    /// 12-25（需求 5）：方屏「车辆信息」详情页显示哪些字段（位掩码）。
     var fieldMask: UInt16 {
         get {
             guard let raw = defaults.object(forKey: Self.fieldKey) as? Int else {

@@ -1,20 +1,20 @@
 import SwiftUI
 
-/// MotoNav（固件 nav_style 20）圆屏预览。
+/// MotoNav（固件 nav_style 20）方屏预览。
 ///
 /// 12-24 用户要求「手机端演示/开始导航时的模拟画面要和设备实际页面完全一致」。
 /// 这个视图逐项照搬固件 `shared/nav_ui/src/nav_theme_motonav.cpp` 与
-/// `moto_nav_ui.cpp` 的几何与配色常量（466×466 画布，kCx = 233），不再用早先那套
+/// `moto_nav_ui.cpp` 的几何与配色常量（480×480 画布，kCx = 240），不再用早先那套
 /// 示意性的手绘缩略图：
 ///
-///   · 边缘环  kRingMid 222、行程环 4px（绿 0x21DD42 整圈 + 已走灰 0x5A5C5A）、
+///   · 边缘环  kRingMid 229（贴 480 方屏屏缘内缩 4）、行程环 4px（绿 0x21DD42 整圈 + 已走灰 0x5A5C5A）、
 ///             倒计时环 10/14px（黄 0xF6C618 / 近档橙 0xFF7D18）、底轨 0x292829 10px
 ///   · 车速    kSpeedY 32、48 号粗体，仅显示数字；有测速牌时整体左移 40px
 ///   · 测速牌  圆心 (kCx+52, 60)，黑底 r27 / 红环 r25 / 白面 r19
 ///   · 车道条  kLaneY 100（无测速牌）/ 114（有），高 30，最大宽 210
 ///   · 转向卡  arrow 84×60（近档）/ 60×50（远档），整组上移 kBadgeLift 40
 ///   · 路名    kRoadY 334，tint 0xDDDDDD
-///   · 行程行  kTripY 368（12-24 二次上移避免圆边裁切），内边距 10/9，32 号字，尾部红绿灯灯箱 16×32
+///   · 行程行  kTripY 404（方屏底部不再被圆边裁切），内边距 10/7，32 号字，尾部红绿灯灯箱 16×32
 ///   · 地图    夜间样式 1：底 0x211839、路网 0x634D8C、路线内芯 0xF649C5 /
 ///             描边 0x520839、HUD 主色 0x6BEBFF
 struct MotoNavFaceCanvas: View {
@@ -29,27 +29,27 @@ struct MotoNavFaceCanvas: View {
     // MARK: 固件几何常量（与 nav_theme_motonav.cpp 逐值对应）
 
     private enum K {
-        static let canvas: CGFloat = 466
-        static let cx: CGFloat = 233
-        static let speedY: CGFloat = 32
+        static let canvas: CGFloat = 480
+        static let cx: CGFloat = 240
+        static let speedY: CGFloat = 33
         static let speedShiftWhenCam: CGFloat = -40
-        static let camX: CGFloat = 233 + 52
-        static let camY: CGFloat = 60
+        static let camX: CGFloat = K.cx + 52
+        static let camY: CGFloat = 62
         static let camRingR: CGFloat = 27
         static let camRedR: CGFloat = 25
         static let camWhiteR: CGFloat = 19
-        static let laneY: CGFloat = 100
-        static let laneYWithCam: CGFloat = 114
+        static let laneY: CGFloat = 103
+        static let laneYWithCam: CGFloat = 117
         static let laneH: CGFloat = 30
         static let laneMaxW: CGFloat = 210
-        static let roadY: CGFloat = 334
-        // 12-24：用户要求底部行程行上移、加高、内容增大 → 顶部 404→388→368。
-        // 12-24 三次调整：368 时卡片压住了转向箭头框（箭头近档底边 364），用户
-        // 要求卡片往下移 → 392，内边距 9→7，卡片顶 385 / 底 439，仍在圆内。
-        static let tripY: CGFloat = 392
+        static let roadY: CGFloat = 344
+        // 圆屏时代这个值被圆边压着反复上移（404→388→368→392）。方屏底部是平的，
+        // 卡片只要避开 44px 圆角即可，因此直接按 480 栅格重新落位：392 × 480/466。
+        static let tripY: CGFloat = 404
         static let badgeGap: CGFloat = 14
         static let badgeLift: CGFloat = 40
-        static let ringMid: CGFloat = 222
+        // 240 − 环身半宽 7 − 贴屏内缩 4：最宽的近档环也不碰屏缘。
+        static let ringMid: CGFloat = 229
         static let ringTrackW: CGFloat = 10
         static let ringTripW: CGFloat = 4
         static let ringProgFarW: CGFloat = 10
@@ -117,7 +117,7 @@ struct MotoNavFaceCanvas: View {
             hudLayer
         }
         .frame(width: K.canvas, height: K.canvas)
-        .clipShape(Circle())
+        .clipShape(RoundedRectangle(cornerRadius: RoundFace.corner, style: .continuous))
         .environment(\.colorScheme, .dark)
     }
 
@@ -197,10 +197,10 @@ struct MotoNavFaceCanvas: View {
             }
             if ride.mapRoads.isEmpty {
                 let hint: [[CGPoint]] = [
-                    [CGPoint(x: 0, y: 150), CGPoint(x: 466, y: 120)],
-                    [CGPoint(x: 120, y: 0), CGPoint(x: 150, y: 466)],
-                    [CGPoint(x: 340, y: 0), CGPoint(x: 310, y: 466)],
-                    [CGPoint(x: 0, y: 300), CGPoint(x: 466, y: 280)],
+                    [CGPoint(x: 0, y: 155), CGPoint(x: 480, y: 124)],
+                    [CGPoint(x: 124, y: 0), CGPoint(x: 155, y: 480)],
+                    [CGPoint(x: 350, y: 0), CGPoint(x: 320, y: 480)],
+                    [CGPoint(x: 0, y: 310), CGPoint(x: 480, y: 289)],
                 ]
                 for line in hint {
                     var path = Path()
@@ -227,6 +227,9 @@ struct MotoNavFaceCanvas: View {
     }
 
     // MARK: 边缘环（固件 draw_edge_ring）
+    //
+    // 方屏上仍走正圆：固件用的是圆弧图元，直译过来就是内切圆，四角留黑是预期
+    // 结果，不要改成沿面板轮廓的圆角矩形（那需要固件侧新增按周长参数化的描边）。
 
     private var ringLayer: some View {
         Canvas { context, _ in
@@ -258,9 +261,9 @@ struct MotoNavFaceCanvas: View {
                 strokeArc(&context, r: K.ringMid, width: K.ringTrackW,
                           from: 0, to: 360, color: col(C.track), rounded: false)
             }
-            // 超速红圈 228..233。
+            // 超速红圈贴屏缘：237.5 + 半宽 2.5 = 240。
             if overSpeed {
-                strokeArc(&context, r: 230.5, width: 5, from: 0, to: 360,
+                strokeArc(&context, r: 237.5, width: 5, from: 0, to: 360,
                           color: col(C.red), rounded: false)
             }
         }
@@ -358,7 +361,7 @@ struct MotoNavFaceCanvas: View {
         let arrowH: CGFloat = near ? 60 : 50
         let numW: CGFloat = max(60, CGFloat(ride.distanceValue.count) * 30 + 34)
         let groupLeft = K.cx - (arrowW + K.badgeGap + numW) * 0.5
-        let badgeTop = (near ? 344 : 368 - up) - K.badgeLift
+        let badgeTop = (near ? 354 : 379 - up) - K.badgeLift
         return ZStack {
             Image(systemName: ride.maneuverSymbol ?? "arrow.up")
                 .font(.system(size: arrowH * 0.78, weight: .bold))
@@ -417,7 +420,7 @@ struct MotoNavFaceCanvas: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 12).fill(col(C.black, 0.70)))
-        // 固件容器顶部 = kTripY - kTripBackdropPadY = 385，卡片高约 54 → 中心 412。
+        // 固件容器顶部 = kTripY - kTripBackdropPadY，卡片高约 54 → 取中心落位。
         .position(x: K.cx, y: K.tripY + 19)
     }
 }

@@ -1,11 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// 圆屏音乐页悬浮歌词的样式（协议 0x27 LyricStyle）。字段与固件侧
+/// 方屏音乐页悬浮歌词的样式（协议 0x27 LyricStyle）。字段与固件侧
 /// `moto::ble::LyricStyle` 一一对应；数值在手机侧先钳一次、编码时再钳一次，
 /// 滑杆怎么拖都不会编出一条被固件丢掉的消息。
 struct MotoLyricStyle: Codable, Equatable {
-    /// 字号档位：0 = 24px / 1 = 28px / 2 = 48px。圆屏用的是烘焙好的位图字体，
+    /// 字号档位：0 = 24px / 1 = 28px / 2 = 48px。方屏用的是烘焙好的位图字体，
     /// 只能在这几档里选，连续缩放会把字边缘抹糊。
     var size = 2
     /// 当前句颜色（0xRRGGBB），默认和固件一致的黄。
@@ -39,7 +39,7 @@ struct MotoLyricStyle: Codable, Equatable {
         return copy
     }
 
-    /// 预览用的字号（pt）：按 466 圆屏等比缩到手机上的预览盘。
+    /// 预览用的字号（pt）：按 480 方屏等比缩到手机上的预览盘。
     var previewPointSize: CGFloat {
         [13.0, 16.0, 27.0][min(Self.sizeMax, max(0, size))]
     }
@@ -103,7 +103,7 @@ struct LyricStyleSettingsView: View {
             Section {
                 preview
             } footer: {
-                Text("预览按圆屏的比例画的：上边是当前句，下边是下一句。圆屏上歌词跟着播放进度滚动，颜色、字号、倾斜和间距都以这里的设置为准。")
+                Text("预览按方屏的比例画的：上边是当前句，下边是下一句。方屏上歌词跟着播放进度滚动，颜色、字号、倾斜和间距都以这里的设置为准。")
             }
 
             Section {
@@ -117,7 +117,7 @@ struct LyricStyleSettingsView: View {
             } header: {
                 Text("字号与排布")
             } footer: {
-                Text("圆屏的字形是预先烘进固件的位图字体，只能在这三档里切换；下一句会自动比当前句小一档。")
+                Text("方屏的字形是预先烘进固件的位图字体，只能在这三档里切换；下一句会自动比当前句小一档。")
             }
 
             Section {
@@ -164,7 +164,7 @@ struct LyricStyleSettingsView: View {
             } header: {
                 Text("下一句")
             } footer: {
-                Text("透明度低于 10% 在圆屏上就只剩一层影子了，所以最低给到 10%。")
+                Text("透明度低于 10% 在方屏上就只剩一层影子了，所以最低给到 10%。")
             }
 
             Section {
@@ -190,9 +190,9 @@ struct LyricStyleSettingsView: View {
                 }
             } footer: {
                 if !model.deviceReady {
-                    Text("未连接圆屏：连上后会把这份设置自动补发一次。")
+                    Text("未连接方屏：连上后会把这份设置自动补发一次。")
                 } else {
-                    Text("修改后立即同步到圆屏；旧固件收到会直接丢掉这条，不会有任何影响。")
+                    Text("修改后立即同步到方屏；旧固件收到会直接丢掉这条，不会有任何影响。")
                 }
             }
         }
@@ -203,10 +203,10 @@ struct LyricStyleSettingsView: View {
         .onDisappear { pushTask?.cancel() }
     }
 
-    /// 预览盘：黑底圆 + 两行字，字号/颜色/透明度/倾斜/间距全跟着设置走。
+    /// 预览盘：黑底圆角方框 + 两行字，字号/颜色/透明度/倾斜/间距全跟着设置走。
     private var preview: some View {
         ZStack {
-            Circle()
+            RoundedRectangle(cornerRadius: RoundFace.displayCorner(200), style: .continuous)
                 .fill(Moto.ink.opacity(0.06))
             VStack(spacing: CGFloat(max(2, style.gapPx)) * 0.5) {
                 Text("我在Twinkle Twinkle里等你")

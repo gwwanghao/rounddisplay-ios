@@ -44,7 +44,7 @@ private struct MusicLyricLine: Sendable {
 private final class MusicLyricsService {
     var onUpdate: (() -> Void)?
     /// 认曲用「歌名+歌手」而不是 trackToken：网易云、汽水这类第三方播放器的镜像
-    /// 曲目每次读到的 persistentID 都可能变，token 一变就等于重新联网匹配，圆屏
+    /// 曲目每次读到的 persistentID 都可能变，token 一变就等于重新联网匹配，方屏
     /// 于是每隔一会闪一次「正在匹配歌词」。
     private var identity = ""
     private var lines: [MusicLyricLine] = []
@@ -79,7 +79,7 @@ private final class MusicLyricsService {
     private var lastPositionSample: Double = -1
     private var frozenSamples = 0
     /// 12-21 定位互校：镜像进度号称可信（tweak 给了推送时刻），可网易云/汽水有
-    /// 时候推来的 elapsed 一直冻在曲目开头——每换一句歌词位置就被拽回 0，圆屏于是
+    /// 时候推来的 elapsed 一直冻在曲目开头——每换一句歌词位置就被拽回 0，方屏于是
     /// 永远停在第一句、上一句永远是空的。标题命中歌词行时把两个来源对一次：连续
     /// 两拍偏差超过 2.5 秒就认定本曲的进度源不可信，改用该行自己的 LRC 时间戳锚定
     /// 挂钟。换歌（指纹变化）后重新给进度源一次机会。
@@ -91,7 +91,7 @@ private final class MusicLyricsService {
     private var recentLineTitles: [String] = []
 
     /// 12-21：镜像通道把前台 App 的 now-playing 原样搬过来，刷短视频时标题也照样是
-    /// 一句话，于是圆屏会在「打开抖音」时冒出一行和画面无关的字。这些音源一律当作
+    /// 一句话，于是方屏会在「打开抖音」时冒出一行和画面无关的字。这些音源一律当作
     /// 「没在放歌」：歌词三行清空，标题/进度照常。协议里没有媒体类型位，只能按名字判。
     private static let nonMusicSources = [
         "抖音", "tiktok", "douyin", "快手", "kuaishou", "视频号", "哔哩", "bilibili",
@@ -135,7 +135,7 @@ private final class MusicLyricsService {
         // 播放器（网易云/汽水）播放中会把「标题」实时换成当前唱的那句歌词，
         // 标题于是每几秒变一次。以前要靠「进度冻结」当触发条件才敢认定这是
         // 歌词行；进度一旦可信（不再冻结），那条触发条件永远不成立，每换
-        // 一句歌词都会清空时间轴重新联网，圆屏一直闪「正在匹配歌词」。
+        // 一句歌词都会清空时间轴重新联网，方屏一直闪「正在匹配歌词」。
         // 现在直接判断：标题命中已获取时间轴里的某一行 = 同一首歌的歌词行。
         let normalizedTitle = Self.normalize(title)
         let knownIndex = lines.firstIndex { Self.normalize($0.text) == normalizedTitle }
@@ -157,7 +157,7 @@ private final class MusicLyricsService {
             unmatchedStreak += 1
         }
         // 「手机端给了推送时刻」不等于「位置真的在走」：网易云、汽水有时把 elapsed
-        // 冻在曲目开头，每换一句都被拽回 0，圆屏于是永远停在第一句、上一句永远是空的。
+        // 冻在曲目开头，每换一句都被拽回 0，方屏于是永远停在第一句、上一句永远是空的。
         // 拿刚命中的歌词行对一次表：位置必须落在这一句自己的时间窗里（下一句开始为止），
         // 前后各留 2.5 秒余量。连续两拍对不上就把本曲的进度源降级，改按歌词行的时间戳
         // 锚定挂钟；换歌后重新给进度源一次机会。
@@ -230,7 +230,7 @@ private final class MusicLyricsService {
             }
             identity = key
             // 只有真的换歌才清空时间轴。原来这里无条件清空，于是「没命中→重连」
-            // 的几秒钟里圆屏三行全空，用户看到的就是「上下两句经常没有」。
+            // 的几秒钟里方屏三行全空，用户看到的就是「上下两句经常没有」。
             if fingerprintChanged || lines.isEmpty {
                 lastShown = ("", "", "")
                 pulseIdentity = ""
@@ -259,9 +259,9 @@ private final class MusicLyricsService {
             }
         }
         state.previousLyric = ""
-        // 取不到歌词就送空串，让圆屏保持「没有歌词行」的原样：以前这里塞的是
+        // 取不到歌词就送空串，让方屏保持「没有歌词行」的原样：以前这里塞的是
         // 「正在匹配歌词 / 暂无匹配歌词」，会被当成一句真歌词推上屏（12-21 用户
-        // 明确要求圆屏不要再出现这类提示文案）。
+        // 明确要求方屏不要再出现这类提示文案）。
         state.currentLyric = ""
         state.nextLyric = ""
         guard !lines.isEmpty else { return state }
@@ -346,7 +346,7 @@ private final class MusicLyricsService {
               let songs = result["songs"] as? [[String: Any]], !songs.isEmpty
         else { return [] }
         // 只按时长挑最近的一条经常选中翻唱/伴奏，而这类条目的歌词文件整篇是
-        // 制作名单，圆屏就一直显示「作词/作曲」。现在先要求歌手名对得上，再比时长。
+        // 制作名单，方屏就一直显示「作词/作曲」。现在先要求歌手名对得上，再比时长。
         let targetMs = Double(durationSeconds) * 1000
         let wantArtist = normalize(artist)
         let song = songs.min { lhs, rhs in
@@ -446,7 +446,7 @@ private final class MusicLyricsService {
             }
             let line = rest.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
-            // 12-18 用户反馈「圆屏只显示作词作曲、没有歌词」：网易云与 LRCLIB 的
+            // 12-18 用户反馈「方屏只显示作词作曲、没有歌词」：网易云与 LRCLIB 的
             // 歌词文件开头就是制作名单（作词 : 周杰伦 / 曲：周杰伦 / 编曲：…），
             // 翻唱条目更是整篇只有名单。这类行不是歌词，解析阶段直接丢掉。
             guard !isCreditLine(line) else { continue }
@@ -554,7 +554,7 @@ final class AppleMusicRemoteController: NSObject {
     private var thirdPartyTask: Task<Void, Never>?
     /// 镜像样本：解析后的状态 + 采集时刻 + 原始字段快照（rawTitle/rawConnected/
     /// rawKeys 用于屏上诊断：镜像状态无效时把 tweak 写进 plist 的原始内容
-    /// 直接显示到圆屏，一眼看清 tweak 到底写了什么）。
+    /// 直接显示到方屏，一眼看清 tweak 到底写了什么）。
     private var thirdPartySample: (state: PhoneMediaState, updatedUptime: TimeInterval,
                                    rawTitle: String, rawConnected: String, rawKeys: Int,
                                    rawPosition: Double, diagSB: String, diagCAP: String,
@@ -692,8 +692,8 @@ final class AppleMusicRemoteController: NSObject {
             cachedArtwork = nil
             progressTask?.cancel()
             progressTask = nil
-            // 12-20 诊断：权限缺失此前发 connected=false，圆屏只会停在等待
-            // 图标、看不到原因。改为 connected=true 让圆屏直接显示提示文字。
+            // 12-20 诊断：权限缺失此前发 connected=false，方屏只会停在等待
+            // 图标、看不到原因。改为 connected=true 让方屏直接显示提示文字。
             emit(PhoneMediaState(
                 connected: true,
                 playing: false,
@@ -774,7 +774,7 @@ final class AppleMusicRemoteController: NSObject {
                 self.publishCurrentState()
                 // 镜像路径也提到 250ms：位置是按「手机端算的位置 + 传输延迟」
                 // 实时外推的，内容永远准，刷新率只决定歌词行切换的及时程度。
-                // 1s 一次会让每句歌词最多晚 1 秒才翻到圆屏上。
+                // 1s 一次会让每句歌词最多晚 1 秒才翻到方屏上。
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -811,7 +811,7 @@ final class AppleMusicRemoteController: NSObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             // 12-20 容错：tweak 早期版本不写 connected 键，缺键但有标题就
             // 认为已连接；一律按 false 处理会把整个镜像通道判死。
-            // 12-20 屏上诊断解码（圆屏显示「镜像0s题=xx连=0」）：实测有 tweak
+            // 12-20 屏上诊断解码（方屏显示「镜像0s题=xx连=0」）：实测有 tweak
             // 版本在播放中仍显式写 connected=false，但文件每秒都在刷新、标题
             // 有效、系统确实在出声。此时以「有标题 + 系统在出声」为准，
             // 不让写坏的 connected 键杀掉整条镜像通道。
@@ -950,7 +950,7 @@ final class AppleMusicRemoteController: NSObject {
 
     /// 网易云、汽水这类第三方播放器是通过系统「正在播放」镜像读到标题和时长的，
     /// 但它们的 currentPlaybackTime 经常不往前走。位置一旦固定在 0，歌词就永远停在
-    /// 第一句（而第一句通常是制作名单），圆屏看起来就是「只有作词作曲、没有歌词」。
+    /// 第一句（而第一句通常是制作名单），方屏看起来就是「只有作词作曲、没有歌词」。
     /// 系统位置有变化时以系统为准；连续不变且确实在播放时按挂钟外推，上限是时长。
     private func resolvedPosition(_ systemSeconds: Double, duration: Double,
                                   identity: String, playing: Bool) -> Double {

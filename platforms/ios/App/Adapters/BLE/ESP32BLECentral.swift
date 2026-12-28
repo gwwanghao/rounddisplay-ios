@@ -40,7 +40,7 @@ enum MainWatchdog {
     private static var imageBases = [UInt64]()
     private static var imageIndices = [UInt32]()
     /// 各路高频事件计数器：卡死时把它们写进日志，谁在疯涨谁就是卡死源头。
-    /// 槽位：0 tick / 1 蓝牙快照 / 2 罗盘 / 3 导航快照 / 4 圆屏预览刷新
+    /// 槽位：0 tick / 1 蓝牙快照 / 2 罗盘 / 3 导航快照 / 4 方屏预览刷新
     /// 5 生命周期 / 6 位置 / 7 其它
     private static var counters = [UInt32](repeating: 0, count: 8)
     private static let hexDigits = Array("0123456789abcdef".utf8)
@@ -390,6 +390,8 @@ private func mainWatchdogSEGVGuard(_ sig: Int32) {
 }
 
 enum BLEBootImageError: LocalizedError {
+    /// 传输层仍按现役固件的 466 × 466 RGB565 收帧。Mosaico 面板是 480,
+    /// 固件侧把 MOTO_UI_CANVAS 改成 480 时,这里和下面几处 466 一起改。
     static let expectedBytes = 466 * 466 * 2
 
     case unsupported
@@ -398,7 +400,7 @@ enum BLEBootImageError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupported: return "圆屏固件不支持自定义开机画面，请先更新固件。"
+        case .unsupported: return "方屏固件不支持自定义开机画面，请先更新固件。"
         case .invalidSize: return "开机图片尺寸不正确，请重新选择。"
         case .cancelled: return "已取消上传。"
         }
@@ -447,7 +449,7 @@ enum BLECarouselError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupported: return "圆屏固件不支持照片轮播，请先更新固件。"
+        case .unsupported: return "方屏固件不支持照片轮播，请先更新固件。"
         case .cancelled: return "已取消上传。"
         case .failed(let message): return message
         }
@@ -461,7 +463,7 @@ enum BLEThemeBackgroundError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupported: return "圆屏固件不支持自定义主题背景，请先更新固件。"
+        case .unsupported: return "方屏固件不支持自定义主题背景，请先更新固件。"
         case .cancelled: return "已取消上传。"
         case .failed(let message): return message
         }
@@ -476,7 +478,7 @@ enum BLECustomAssetError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupported: return "尚未连接圆屏，或固件不支持自定义资产。"
+        case .unsupported: return "尚未连接方屏，或固件不支持自定义资产。"
         case .cancelled: return "已取消上传。"
         case .failed(let message): return message
         }
@@ -923,7 +925,7 @@ final class ESP32BLECentral: NSObject {
     private var displayNoticeHoldMs: UInt16 = 0
     private var displayAmapMirrorEnabled = false
     private var displayPageSwipeMode: UInt8 = 0
-    /// 圆屏设置页是否可见，以及手机端算路方式（0 驾车 / 1 步行 / 2 骑行）。
+    /// 方屏设置页是否可见，以及手机端算路方式（0 驾车 / 1 步行 / 2 骑行）。
     private var displaySettingsPageEnabled = true
     private var displayTravelMode: UInt8 = 0
     private var extendedPageOrder: UInt16 = 0
@@ -1111,7 +1113,7 @@ final class ESP32BLECentral: NSObject {
         UserDefaults.standard.set(max(counter, 1) + 1, forKey: "rounddisplay.CarouselToken")
     }
 
-    /// 圆屏主题背景：默认/纯色只有一包，照片按 466x466 小端 RGB565 分块上传。
+    /// 方屏主题背景：默认/纯色只有一包，照片按 466x466 小端 RGB565 分块上传。
     /// `mode` 与固件一致：0 默认、1 纯色、2 照片。
     func uploadThemeBackground(
         theme: Int,
@@ -1221,7 +1223,7 @@ final class ESP32BLECentral: NSObject {
 
     /// 上传一组自定义资产。category 0=入口图标组(slot 0..5)，1=表情视频(slot 0..2)。
     /// 图标是 1 帧 200×200 小端 RGB565；表情视频是至多 50 帧 128×128 顺序拼接
-    /// （圆屏播放时整层放大铺满 466 的圆）。
+    /// （方屏播放时整层放大铺满 466 的面板）。
     /// selected: 图标组里 1 表示这一组是当前选中的应用组。
     func uploadCustomAsset(
         category: MotoBLECustomAssetCategory,
@@ -1242,7 +1244,7 @@ final class ESP32BLECentral: NSObject {
         let maxSlot = category == .faceVideo ? 3 : 6
         // 图标固定 200×200 单帧；表情有三代几何（新 128×128、上一轮 160×160、再上
         // 一代 200×200），帧长按「总字节 / 帧数」反推——固件也按同一比例解边长。这里
-        // 若写死一档，手机上已经存好的旧素材会卡在本地校验里传不出去，圆屏收不到视频。
+        // 若写死一档，手机上已经存好的旧素材会卡在本地校验里传不出去，方屏收不到视频。
         let frameBytes = category == .faceVideo
             ? data.count / max(frameCount, 1)
             : CarouselStore.frameBytes
@@ -1466,7 +1468,7 @@ final class ESP32BLECentral: NSObject {
     private var pendingNavigationState: MotoNavCoreSnapshot?
     /// 高德投屏的待发帧；优先级高于 pendingNavigationState。
     private var pendingMirrorState: MirrorNavigationState?
-    /// 投屏进行中：此时 App 自己的导航快照只暂存，避免把圆屏画面抢回去。
+    /// 投屏进行中：此时 App 自己的导航快照只暂存，避免把方屏画面抢回去。
     private var mirrorGuidanceActive = false
     /// 车道级实时画面（JPEG）。只保留最新一帧，旧帧在泵任务里被跳过。
     /// arrivedAtMs 记录帧从插件到达的时刻，用来量「等待发送」的真实延迟。
@@ -1480,15 +1482,15 @@ final class ESP32BLECentral: NSObject {
     /// 关键帧兜底间隔。差分链一旦因为丢帧、断链或固件丢块失配，面板就会
     /// 一直跳过区域帧直到下一个关键帧；2 秒意味着最坏情况画面冻两秒。
     private static let navKeyframeIntervalMs: UInt64 = 800
-    /// 画面是否改走 Wi-Fi（圆屏 SoftAP）。BLE 仍负责控制面。
+    /// 画面是否改走 Wi-Fi（方屏 SoftAP）。BLE 仍负责控制面。
     /// 每次启动都默认蓝牙：不读上次持久化的通道，Wi-Fi 只在本次会话手动切。
     private(set) var wifiMirrorEnabled = false
     private let wifiNavSender = WiFiNavSender()
     var onWiFiMirrorStatus: ((String) -> Void)?
-    /// 蓝牙握手成功说明圆屏跑在蓝牙固件上：App 侧记录的画面通道被纠正回来
+    /// 蓝牙握手成功说明方屏跑在蓝牙固件上：App 侧记录的画面通道被纠正回来
     /// 时通知上层，避免界面一直停在 Wi-Fi。
     var onTransportModeCorrection: (() -> Void)?
-    /// 在局域网里发现圆屏的 Wi-Fi 画面链路时通知上层（圆屏跑 Wi-Fi 固件时
+    /// 在局域网里发现方屏的 Wi-Fi 画面链路时通知上层（方屏跑 Wi-Fi 固件时
     /// 没有蓝牙，只能这样识别它）。
     var onWiFiTransportDetected: (() -> Void)?
     /// 投屏用的固定 route token（"MOTO"），固件据此把它当成一条独立路线。
@@ -1625,8 +1627,8 @@ final class ESP32BLECentral: NSObject {
         wifiNavSender.onState = { [weak self] text in
             self?.onWiFiMirrorStatus?(text)
         }
-        // 圆屏一旦跑在 Wi-Fi 固件上蓝牙就是关的，「先连蓝牙再切 Wi-Fi」在那
-        // 种状态下永远走不通。所以发现链路始终开着：只要在局域网里摸到圆屏
+        // 方屏一旦跑在 Wi-Fi 固件上蓝牙就是关的，「先连蓝牙再切 Wi-Fi」在那
+        // 种状态下永远走不通。所以发现链路始终开着：只要在局域网里摸到方屏
         // 的 Wi-Fi 画面端口，就直接启用 Wi-Fi 通道。
         wifiNavSender.onProtocolFrame = { [weak self] frame in
             self?.handleDeviceFrame(frame, fromWiFi: true)
@@ -1637,7 +1639,7 @@ final class ESP32BLECentral: NSObject {
                 self.wifiMirrorEnabled = true
                 UserDefaults.standard.set(true, forKey: "rounddisplay.WiFiMirror")
                 self.wifiSetupFailures = 0
-                // 圆屏已经在 Wi-Fi 固件上，之前排队的 BLE 连接超时必须取消，
+                // 方屏已经在 Wi-Fi 固件上，之前排队的 BLE 连接超时必须取消，
                 // 否则 12 秒后会把刚建立的 Wi-Fi 协议会话当成故障清掉。
                 self.connectionTimeoutTask?.cancel()
                 self.connectionTimeoutTask = nil
@@ -1753,14 +1755,14 @@ final class ESP32BLECentral: NSObject {
     }
 
     func sendNavigationSnapshot(_ state: MotoNavCoreSnapshot) {
-        // 投屏期间核心快照只记住不发：圆屏当前该显示的是越狱插件的高德画面，
+        // 投屏期间核心快照只记住不发：方屏当前该显示的是越狱插件的高德画面，
         // 等投屏结束（active=false 的那帧）再补发。
         pendingNavigationState = state
         guard !mirrorGuidanceActive else { return }
         scheduleNavigationTransmit()
     }
 
-    /// 越狱插件的高德导航状态。inactive 帧同样要发，圆屏才知道该回 idle。
+    /// 越狱插件的高德导航状态。inactive 帧同样要发，方屏才知道该回 idle。
     func sendMirrorNavigationState(_ state: MirrorNavigationState) {
         pendingMirrorState = state
         mirrorGuidanceActive = state.active
@@ -1788,9 +1790,9 @@ final class ESP32BLECentral: NSObject {
         startNavFramePumpIfNeeded()
     }
 
-    /// 切换画面通道：true 走 Wi-Fi 直传，false 回 BLE。圆屏固件也分两种：
+    /// 切换画面通道：true 走 Wi-Fi 直传，false 回 BLE。方屏固件也分两种：
     /// Wi-Fi 直传固件不开 BLE，BLE 固件不链接 Wi-Fi（内部 RAM 放不下两套
-    /// 无线），所以这里只切 App 侧的发送通道，圆屏要刷对应固件。
+    /// 无线），所以这里只切 App 侧的发送通道，方屏要刷对应固件。
     func setWiFiMirrorEnabled(_ enabled: Bool) {
         guard wifiMirrorEnabled != enabled else { return }
         wifiMirrorEnabled = enabled
@@ -1807,8 +1809,8 @@ final class ESP32BLECentral: NSObject {
         navLastKeyframeAtMs = 0
     }
 
-    /// 请求圆屏切换画面通道：true = Wi-Fi（同时下发手机热点凭据），
-    /// false = 蓝牙。圆屏收到后改写启动分区并重启，所以这里不等回复：
+    /// 请求方屏切换画面通道：true = Wi-Fi（同时下发手机热点凭据），
+    /// false = 蓝牙。方屏收到后改写启动分区并重启，所以这里不等回复：
     /// 蓝牙掉线、随后 Wi-Fi 链路连上就是切换成功的信号。
     func requestTransportMode(wifi: Bool, ssid: String, password: String) -> Bool {
         guard protocolReady, let codec else { return false }
@@ -1824,16 +1826,16 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
-    /// 圆屏已经跑在 Wi-Fi 固件上时，让它重启回蓝牙固件。
+    /// 方屏已经跑在 Wi-Fi 固件上时，让它重启回蓝牙固件。
     /// 返回 false 表示当前没有 Wi-Fi 链路可下发指令。
     func requestBluetoothTransport() -> Bool {
         wifiNavSender.switchBackToBLE()
     }
 
-    /// 画面 Wi-Fi 链路（圆屏作为客户端连上了手机热点）是否就绪。
+    /// 画面 Wi-Fi 链路（方屏作为客户端连上了手机热点）是否就绪。
     var isWiFiLinkConnected: Bool { wifiNavSender.isConnected }
 
-    /// 蓝牙会话是否已完成握手。为真说明圆屏此刻跑的是蓝牙固件。
+    /// 蓝牙会话是否已完成握手。为真说明方屏此刻跑的是蓝牙固件。
     var isBLEProtocolReady: Bool { protocolReady && !wifiMirrorEnabled }
 
     /// 退出实时画面模式：取消在途帧并通知固件立即交还合成器。
@@ -1912,7 +1914,7 @@ final class ESP32BLECentral: NSObject {
             while true {
                 guard let self, let frame = self.pendingNavFrame else { break }
                 self.pendingNavFrame = nil
-                // 拥塞时先丢帧，连编码都不做：在途帧越多，圆屏最终显示的画面
+                // 拥塞时先丢帧，连编码都不做：在途帧越多，方屏最终显示的画面
                 // 越旧。直播画面宁可少画一帧，也不能把十几帧排进 TCP 里。
                 if self.wifiMirrorEnabled, self.wifiNavSender.isConnected,
                    self.wifiNavSender.backlog >= WiFiNavSender.maxInFlightFrames {
@@ -1964,7 +1966,7 @@ final class ESP32BLECentral: NSObject {
                     guard sent else {
                         self.navSample.wifiDropped += 1
                         // 丢帧不会破坏差分基准：navReferenceFrame 只在发送成功
-                        // 后才推进，下一帧仍然基于圆屏确实收到的那一帧。
+                        // 后才推进，下一帧仍然基于方屏确实收到的那一帧。
                         // 链路仍然在线时按「这一帧太旧，扔掉」处理；只有掉线
                         // 才退出泵，否则继续会立刻重算下一帧的差分（16 次 JPEG
                         // 编码），主线程被占满、界面点不动甚至闪退。
@@ -1999,7 +2001,7 @@ final class ESP32BLECentral: NSObject {
                         break
                     }
                     // 必须把当前帧发到最后一个分块：固件按 offset 顺序重组，
-                    // 中途放弃会让这一帧永远收不齐（圆屏镜像超时退出）。
+                    // 中途放弃会让这一帧永远收不齐（方屏镜像超时退出）。
                     // 实时性靠「只保留最新待发帧」保证：发送期间新帧覆盖
                     // pendingNavFrame，本帧发完后循环自然取最新画面。
                     guard self.protocolReady, let codec = self.codec else {
@@ -2227,7 +2229,7 @@ final class ESP32BLECentral: NSObject {
         flushPendingAheadGuidance()
     }
 
-    /// 天气页快照（0x26）：圆屏自己没有天气源，靠手机连上即推 + 15 分钟补一次。
+    /// 天气页快照（0x26）：方屏自己没有天气源，靠手机连上即推 + 15 分钟补一次。
     /// pageEnabled 带首页设置里「天气」的勾选，固件据此把天气页加进或摘出页序，
     /// 所以关掉时也要真的发一条，不能直接 return。
     func sendWeather(_ snapshot: RoundWeatherSnapshot, pageEnabled: Bool) {
@@ -2243,8 +2245,8 @@ final class ESP32BLECentral: NSObject {
         flushPendingLyricStyle()
     }
 
-    /// 车辆信息（0x2F）：手机连 ELM327 盒读到的 PID 快照，圆屏「车辆信息」页
-    /// 显示。pageEnabled 带「在圆屏显示车辆信息」的勾选，所以关掉时也要真的
+    /// 车辆信息（0x2F）：手机连 ELM327 盒读到的 PID 快照，方屏「车辆信息」页
+    /// 显示。pageEnabled 带「在方屏显示车辆信息」的勾选，所以关掉时也要真的
     /// 发一条（flags=0），固件据此把该页摘出页序。
     func sendObd(_ snapshot: RoundObdSnapshot, pageEnabled: Bool) {
         pendingObd = snapshot
@@ -2321,7 +2323,7 @@ final class ESP32BLECentral: NSObject {
         let items = sorted.map { camera -> MotoBLECameraItem in
             let kind = camera.kind <= kindCeiling ? camera.kind : kindCeiling
             // 线上 limit_kph 只有 u8，且桥接层对 >255 是拒绝整条而不是静默截断，所以
-            // 超界值按「限速未知」发 0：圆屏只画电子眼图标，不画超速红圈。
+            // 超界值按「限速未知」发 0：方屏只画电子眼图标，不画超速红圈。
             let rawLimit = camera.limitKPH ?? 0
             let limit = rawLimit <= 255 ? rawLimit : 0
             signature += "|\(kind):\(limit):\(Int(camera.routeOffsetM)):"
@@ -2517,7 +2519,7 @@ final class ESP32BLECentral: NSObject {
         let arrival = token != 0 && arrivalUnixS >= MotoBLEProtocolCodec.minimumArrivalUnixS
             ? arrivalUnixS : 0
         let flags: UInt16 = (curveOn ? 1 : 0) | (progressOn ? 2 : 0) | (tripOn ? 4 : 0)
-        // 到达时刻按分钟取整进签名：真秒级 ETA 每帧都变，圆屏只渲染到分钟，
+        // 到达时刻按分钟取整进签名：真秒级 ETA 每帧都变，方屏只渲染到分钟，
         // 跟着秒重发等于白占队列。
         let signature = "\(token):\(generation):\(flags):\(faster):"
             + (arrival == 0 ? "0" : "\(Int(arrival / 60))")
@@ -2614,7 +2616,7 @@ final class ESP32BLECentral: NSObject {
         var pixels = Data(capacity: side * side * 3)
         var alpha = [UInt8](repeating: 0, count: side * side)
         // CGBitmapContext 的缓冲第 0 行就是图像顶行（Quartz 绘制已按此落盘），
-        // 逐行再翻转会让圆屏图标上下颠倒。
+        // 逐行再翻转会让方屏图标上下颠倒。
         for y in 0..<side {
             for x in 0..<side {
                 let base = (y * side + x) * 4
@@ -2643,9 +2645,9 @@ final class ESP32BLECentral: NSObject {
     }
 
     /// 越狱插件截获的系统通知/来电，经 App 转成 PhoneNotification (0x1B)
-    /// 发给圆屏。旧固件没有对应能力位，直接忽略。固件支持图标时，先按
+    /// 发给方屏。旧固件没有对应能力位，直接忽略。固件支持图标时，先按
     /// PhoneNotificationIcon (0x1C) 分块发图标再发通知本体；插件这次没带
-    /// PNG 也要从 NoticeIconLibrary 取到像素，否则圆屏横幅就没有图标。
+    /// PNG 也要从 NoticeIconLibrary 取到像素，否则方屏横幅就没有图标。
     func sendPhoneNotification(kind: MotoBLENotificationKind, token: UInt32,
                                eventUnixS: UInt32, app: String, title: String,
                                body: String, iconPNG: Data? = nil,
@@ -2687,7 +2689,7 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
-    /// 协议 kind=4：让圆屏立即删掉当前横幅，并清空通知页保留的最近几条消息。
+    /// 协议 kind=4：让方屏立即删掉当前横幅，并清空通知页保留的最近几条消息。
     /// 固件只支持整体清空，没有按条删除。
     func sendNotificationClear() {
         let now = UInt32(Date().timeIntervalSince1970)
@@ -2836,7 +2838,7 @@ final class ESP32BLECentral: NSObject {
 
             // A stale retrievePeripherals result can otherwise remain pending
             // indefinitely and prevent discovery of a replacement device.
-            // 但 Wi-Fi 通道下这条 BLE 超时不算故障：圆屏此时根本没跑蓝牙固件，
+            // 但 Wi-Fi 通道下这条 BLE 超时不算故障：方屏此时根本没跑蓝牙固件，
             // 误判会把刚完成的 Wi-Fi 握手清掉（日志里表现为切过去 3 秒就回退）。
             if self.wifiMirrorEnabled && self.wifiNavSender.isConnected { return }
             UserDefaults.standard.removeObject(forKey: Self.knownPeripheralKey)
@@ -2890,7 +2892,7 @@ final class ESP32BLECentral: NSObject {
                   self.shouldMaintainConnection,
                   self.codec == nil
             else { return }
-            self.recoverFromTransportError("恢复圆屏服务超时，正在重新连接")
+            self.recoverFromTransportError("恢复方屏服务超时，正在重新连接")
         }
     }
 
@@ -3026,8 +3028,8 @@ final class ESP32BLECentral: NSObject {
                 handshakeTask = nil
                 protocolReady = true
                 wifiSetupFailures = 0
-                // 蓝牙能完成握手就说明圆屏此刻跑的是蓝牙固件：把 App 侧的画面
-                // 通道纠正回来，圆屏切 Wi-Fi 失败自动回退时界面不会一直挂着
+                // 蓝牙能完成握手就说明方屏此刻跑的是蓝牙固件：把 App 侧的画面
+                // 通道纠正回来，方屏切 Wi-Fi 失败自动回退时界面不会一直挂着
                 // Wi-Fi 状态。
                 if !fromWiFi, wifiMirrorEnabled {
                     trace("BLE ready; correcting transport preference to Bluetooth")
@@ -3462,7 +3464,7 @@ final class ESP32BLECentral: NSObject {
                 return
             }
             if !mirror.active, pendingNavigationState != nil {
-                // 投屏刚结束：把最新的 App 内快照补回去，圆屏才不会停在 idle。
+                // 投屏刚结束：把最新的 App 内快照补回去，方屏才不会停在 idle。
                 scheduleNavigationTransmit()
             }
             return
@@ -3537,14 +3539,14 @@ final class ESP32BLECentral: NSObject {
         }
 
         // 歌词是装饰性数据：任何编码/发送失败都只跳过这一帧，绝不能走
-        // transport 恢复流程，否则一首长歌词会把整条 BLE 会话拖垮，圆屏
+        // transport 恢复流程，否则一首长歌词会把整条 BLE 会话拖垮，方屏
         // 永远停在歌名/作者。
         if state.connected, state.trackToken != 0 {
             let signature = "\(state.trackToken)\u{1f}\(state.previousLyric)\u{1f}\(state.currentLyric)\u{1f}\(state.nextLyric)"
             let now = Self.monotonicMs()
             let changed = signature != lastMediaLyricsSignature
             // 无响应写仍可能被控制器丢弃；每 3 秒补发当前三行，避免一次
-            // 丢包后圆屏长期停在歌名/作者。正常歌词变化仍立即发送。
+            // 丢包后方屏长期停在歌名/作者。正常歌词变化仍立即发送。
             if changed || lastMediaLyricsSentAtMs == 0 ||
                 now - lastMediaLyricsSentAtMs >= 3_000 {
                 do {
@@ -4019,7 +4021,7 @@ final class ESP32BLECentral: NSObject {
         return input
     }
 
-    /// 投屏结束帧：显式 idle，圆屏才会收起导航卡片。
+    /// 投屏结束帧：显式 idle，方屏才会收起导航卡片。
     private static func makeIdleMirrorSnapshotInput() -> MotoBLENavigationSnapshotInput {
         let input = MotoBLENavigationSnapshotInput()
         input.stateName = "idle"
@@ -4471,8 +4473,8 @@ extension ESP32BLECentral: CBPeripheralDelegate {
     }
 }
 
-/// Wi-Fi 画面直传通道：圆屏作为客户端连上手机个人热点，App 连它的 TCP
-/// 47823 推镜像帧。手机仍留在热点这一侧（蜂窝上网照常），因此圆屏不需要
+/// Wi-Fi 画面直传通道：方屏作为客户端连上手机个人热点，App 连它的 TCP
+/// 47823 推镜像帧。手机仍留在热点这一侧（蜂窝上网照常），因此方屏不需要
 /// 抢占手机唯一的 Wi-Fi 连接。
 final class WiFiNavSender {
     static let port = NWEndpoint.Port(rawValue: 47823)!
@@ -4484,7 +4486,7 @@ final class WiFiNavSender {
     /// 先拿到「本地网络」授权，而单纯 connect 一个 IP 在这台设备上不会弹窗，
     /// 连接会一直挂在 preparing，所以这里用一次 Bonjour 浏览主动把弹窗逼出来。
     private static let probeServiceType = "_motonav._tcp"
-    /// 圆屏连上手机热点后每秒广播："MWD1 <ip> <port>"。
+    /// 方屏连上手机热点后每秒广播："MWD1 <ip> <port>"。
     private static let discoveryPort: UInt16 = 47824
 
     private let queue = DispatchQueue(label: "moto.wifi.nav")
@@ -4532,7 +4534,7 @@ final class WiFiNavSender {
     }
     /// 连接状态文案回调，始终回到主线程。
     var onState: ((String) -> Void)?
-    /// 圆屏经 Wi-Fi 透传的 BLE v1 协议帧；统一回原协议解码与命令处理。
+    /// 方屏经 Wi-Fi 透传的 BLE v1 协议帧；统一回原协议解码与命令处理。
     var onProtocolFrame: ((Data) -> Void)?
 
     func start() {
@@ -4571,7 +4573,7 @@ final class WiFiNavSender {
         }
     }
 
-    /// 让圆屏切回蓝牙通道：4 字节 "MWB1"，圆屏收到后改写启动分区并重启，
+    /// 让方屏切回蓝牙通道：4 字节 "MWB1"，方屏收到后改写启动分区并重启，
     /// 之后 App 会重新扫到它的蓝牙广播。返回 false 表示当前没有 Wi-Fi 链路。
     func switchBackToBLE() -> Bool {
         stateLock.lock()
@@ -4583,7 +4585,7 @@ final class WiFiNavSender {
             content: Data([0x4D, 0x57, 0x42, 0x31]),
             completion: .contentProcessed { _ in }
         )
-        publish("已请求圆屏切回蓝牙…")
+        publish("已请求方屏切回蓝牙…")
         return true
     }
 
@@ -4656,7 +4658,7 @@ final class WiFiNavSender {
             if isComplete || error != nil {
                 connection.cancel()
                 self.setConnected(false)
-                self.publish("圆屏 Wi-Fi 协议链路断开，正在重连")
+                self.publish("方屏 Wi-Fi 协议链路断开，正在重连")
                 self.queue.async { self.scheduleRetryLocked() }
                 return
             }
@@ -4703,16 +4705,16 @@ final class WiFiNavSender {
         connection?.cancel()
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
-        // 不能限制 requiredInterfaceType = .wifi：圆屏连的是**手机热点**，
+        // 不能限制 requiredInterfaceType = .wifi：方屏连的是**手机热点**，
         // 到 172.20.10.x 的路由走的是热点 bridge 接口，而不是 Wi-Fi 客户端
-        // 接口，限定 .wifi 会让连接永远停在 waiting（等待圆屏加入热点）。
+        // 接口，限定 .wifi 会让连接永远停在 waiting（等待方屏加入热点）。
         // 目标是私网地址，系统自己会走局域网，不会绕到蜂窝上。
         let connection = NWConnection(
             host: targetHost, port: targetPort, using: parameters
         )
         self.connection = connection
         if announce {
-            publish("正在连接圆屏 \(targetHost.debugDescription):\(targetPort.rawValue)…")
+            publish("正在连接方屏 \(targetHost.debugDescription):\(targetPort.rawValue)…")
         }
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -4734,7 +4736,7 @@ final class WiFiNavSender {
                     self.setConnected(false)
                 case .waiting:
                     self.setConnected(false)
-                    self.publish("等待圆屏加入手机热点（\(self.targetHost.debugDescription)）…")
+                    self.publish("等待方屏加入手机热点（\(self.targetHost.debugDescription)）…")
                     self.scheduleRetryLocked()
                 default:
                     break
@@ -4754,7 +4756,7 @@ final class WiFiNavSender {
             guard let self else { return }
             self.watchdogWork = nil
             guard self.wantsConnection, !self.isConnected else { return }
-            self.publish("正在查找圆屏（当前 \(self.targetHost.debugDescription)）…")
+            self.publish("正在查找方屏（当前 \(self.targetHost.debugDescription)）…")
             self.advanceCandidateLocked()
             self.openLocked()
         }
@@ -4793,7 +4795,7 @@ final class WiFiNavSender {
         browser.start(queue: queue)
     }
 
-    /// 反向架构的发现：圆屏连上手机热点后每秒广播 "MWD1 <ip> <port>"，
+    /// 反向架构的发现：方屏连上手机热点后每秒广播 "MWD1 <ip> <port>"，
     /// 这里收包后把连接目标切到广播出来的地址（手机热点是 172.20.10.x）。
     private func startDiscoveryLocked() {
         guard discoveryFD < 0 else { return }
@@ -4853,7 +4855,7 @@ final class WiFiNavSender {
         UserDefaults.standard.set(host, forKey: "rounddisplay.LastDeviceHost")
         targetHost = endpoint
         targetPort = port
-        publish("发现圆屏 \(host):\(port.rawValue)，正在连接…")
+        publish("发现方屏 \(host):\(port.rawValue)，正在连接…")
         openLocked()
     }
 
