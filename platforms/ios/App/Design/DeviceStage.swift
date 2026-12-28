@@ -4,9 +4,8 @@ import UIKit
 
 /// A real-time 3D render of the ESP-Mosaico head unit. The body is built from
 /// parametric extrusions rather than a surface of revolution: a square 2.16"
-/// module inside a 3D-printed translucent case, with the board showing through
-/// it. The screen shows a live `RoundFace`, so the model always reflects what
-/// the hardware is showing. Drag sideways to turn it.
+/// module inside a black 3D-printed case, with the board showing through it. The
+/// panel carries the `MosaicoTitleFace` wordmark. Drag sideways to turn it.
 struct DeviceStage: View {
     var face: RoundFace
     var interactive = true
@@ -39,11 +38,10 @@ struct DeviceStage: View {
         .accessibilityValue(accessibilityDescription)
     }
 
+    /// The panel is a fixed wordmark now, so the model describes its own artwork
+    /// instead of the dial the hardware happens to be showing.
     private var accessibilityDescription: String {
-        switch face.content {
-        case let .lifecycle(lifecycle): return lifecycle.subtitle
-        case .ride: return "正在显示导航"
-        }
+        "白色 ESP-Mosaico 字样"
     }
 }
 
@@ -97,7 +95,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private let floatNode = SCNNode()   // idle motion
     private let device = SCNNode()
     private let screenMaterial = SCNMaterial()
-    private var renderedFace: RoundFace?
+    private var screenPainted = false
     private var isDark: Bool?
     private var idleMotion: Bool?
     private var dragStart = SCNVector3Zero
@@ -114,7 +112,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     // The panel is 2.16" on the diagonal and square at 480 × 480, so the active
     // area is 2.16 × 25.4 / √2 ≈ 38.8 mm on a side. Everything around it comes
     // from the Espressif product render and the Mosaico FAQ: a near-borderless
-    // square AMOLED module in a 3D-printed translucent case, three physical
+    // square AMOLED module in a black 3D-printed case, three physical
     // keys (BOOT left of USB-C, power right of it, AI at the top corner), and a
     // magnetic expansion face with pogo pins on each flank.
     private let screenSide: Float = 38.8
@@ -131,8 +129,8 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private let boardFront: Float = 1.2
     private let boardBack: Float = -0.4
 
-    // Less yaw than the round case took: a flat square face loses its live map
-    // quickly as it turns away from the camera.
+    // Less yaw than the round case took: a flat square panel goes from lit
+    // display to black slab as soon as it turns away from the camera.
     private let restAngles = SCNVector3(-0.16, -0.40, -0.03)
     private lazy var pcb = Self.finish(0.045, metal: 0.06, roughness: 0.74)
     private lazy var mask = Self.finish(0.018, metal: 0.10, roughness: 0.55)
@@ -141,7 +139,8 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private lazy var steel = Self.finish(0.72, metal: 0.96, roughness: 0.24)
     private lazy var gold = Self.goldFinish()
     private lazy var portVoid = Self.finish(0.02, metal: 0.0, roughness: 0.90)
-    private lazy var keyPlate = Self.finish(0.16, metal: 0.25, roughness: 0.55)
+    private lazy var keyPlate = Self.finish(red: 0.93, green: 0.45, blue: 0.10,
+                                            metal: 0.25, roughness: 0.55)
     private lazy var silk = Self.finish(0.86, metal: 0.0, roughness: 0.62)
     private lazy var acrylic = Self.acrylicFinish()
     private lazy var glass = Self.coverFinish()
@@ -194,16 +193,21 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func applyPending() {
-        guard let face = pendingFace else { return }
+        guard pendingFace != nil else { return }
         setAppearance(dark: desiredDark)
         setIdleMotion(desiredAnimated)
-        show(face)
+        showScreen()
     }
 
     private static func finish(_ value: CGFloat, metal: CGFloat, roughness: CGFloat) -> SCNMaterial {
+        finish(red: value, green: value, blue: value, metal: metal, roughness: roughness)
+    }
+
+    private static func finish(red: CGFloat, green: CGFloat, blue: CGFloat,
+                               metal: CGFloat, roughness: CGFloat) -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
-        material.diffuse.contents = UIColor(white: value, alpha: 1)
+        material.diffuse.contents = UIColor(red: red, green: green, blue: blue, alpha: 1)
         material.metalness.contents = metal
         material.roughness.contents = roughness
         return material
@@ -218,13 +222,13 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         return material
     }
 
-    /// The printed case is the only translucent part. `dualLayer` draws its far
-    /// walls before the near ones and it never writes depth, so the board
-    /// inside stays readable from every angle.
+    /// The printed case is the only translucent part, and it is printed in black:
+    /// `dualLayer` draws its far walls before the near ones and it never writes
+    /// depth, so the board inside stays readable from every angle.
     private static func acrylicFinish() -> SCNMaterial {
         let material = SCNMaterial()
         material.lightingModel = .physicallyBased
-        material.diffuse.contents = UIColor(red: 0.90, green: 0.93, blue: 0.95, alpha: 1)
+        material.diffuse.contents = UIColor.black
         material.metalness.contents = 0.0
         material.roughness.contents = 0.10
         material.transparency = 0.30
@@ -282,7 +286,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         //
         // The CO5300 assembly sits proud of the case front: a black mask
         // frame, cover glass over it, and the emitting panel inset in both.
-        // Emission lights only the pixels of the live face.
+        // Emission lights only the pixels of the wordmark.
         addSlab(roundedRect(side: moduleSide, corner: moduleCorner),
                 depth: moduleFront - moduleBack, bevel: 0.35,
                 z: (moduleFront + moduleBack) / 2, mask)
@@ -584,15 +588,18 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         floatNode.runAction(settle)
     }
 
-    func show(_ face: RoundFace) {
-        guard face != renderedFace else { return }
+    /// The panel carries the product wordmark rather than the selectable dial:
+    /// the list below already previews those at full size, so the model can spend
+    /// its one screen introducing the hardware.
+    func showScreen() {
+        guard !screenPainted else { return }
         MainWatchdog.mark("stage show begin")
-        let renderer = ImageRenderer(content: RoundFaceCanvas(face: face))
+        let renderer = ImageRenderer(content: MosaicoTitleFace())
         renderer.scale = 1
         renderer.isOpaque = true
         guard let image = renderer.uiImage else { return }
         MainWatchdog.mark("stage show rendered")
-        renderedFace = face
+        screenPainted = true
         SCNTransaction.begin()
         SCNTransaction.animationDuration = idleMotion == false ? 0 : 0.35
         screenMaterial.emission.contents = image
@@ -689,4 +696,21 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         return image
     }
 
+}
+
+/// The panel content of the 3D stage: the product wordmark in white on AMOLED
+/// black, laid out on the same 480 grid the firmware canvas uses.
+private struct MosaicoTitleFace: View {
+    var body: some View {
+        ZStack {
+            Color.black
+            Text("ESP-Mosaico")
+                .font(.system(size: 54, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.horizontal, 30)
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
 }
