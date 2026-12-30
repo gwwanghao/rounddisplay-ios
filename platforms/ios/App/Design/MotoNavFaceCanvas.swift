@@ -8,12 +8,15 @@ import SwiftUI
 /// 示意性的手绘缩略图：
 ///
 ///   · 边缘环  12-30 六轮按用户要求整圈删除（含贴屏缘超速红圈 r237.5），本视图已无圆弧；
-///             都不再画圆弧，统一改成贴屏幕边的直条，与墨黑主题同一套 FaceProgressBar
-///             几何（行程条绿 0x21DD42 / 已走灰 0x5A5C5A，倒计时条黄 0xF6C618、
-///             近档橙 0xFF7D18，底轨 0x292829）
+///             进度统一改成贴屏幕边的直条，与墨黑主题同一套 FaceProgressBar 几何
+///             （行程条绿 0x21DD42 / 已走灰 0x5A5C5A）
+///   · 边条数  12-30 七轮：五轮加的「路口倒计时第二直条」删掉，本主题与墨黑一样只剩
+///             一条行程条；近档橙 0xFF7D18 仍用在转向卡箭头上
+///   · 车标    12-30 七轮补上当前位置游标（深灰 0x333333 描边 + 纯白三角，固件
+///             draw_vehicle_marker 同形状同尺寸），落点 = 路线投影原点
 ///   · 车速    kSpeedY 32、48 号粗体，仅显示数字；有测速牌时整体左移 40px
 ///   · 测速牌  圆心 (kCx+52, 60)，黑底 r31 / 红环 r29 / 白面 r23
-///   · 车道条  kLaneY 90（无测速牌）/ 100（有），高 30，最大宽 260
+///   · 车道条  kLaneY 90（无测速牌）/ 100（有），七轮起高 38、最大宽 300
 ///   · 转向卡  arrow 84×60（近档）/ 60×50（远档），整组上移 kBadgeLift 40
 ///   · 路名    kRoadY 334，tint 0xDDDDDD
 ///   · 行程行  kTripY 404（方屏底部不再被圆边裁切），内边距 10/7，32 号字，尾部红绿灯灯箱 16×32
@@ -50,10 +53,12 @@ struct MotoNavFaceCanvas: View {
         // 下缘盖掉 5 px；无牌档 78 又只比 48 号车速字的墨迹底（约 74）留 4 px。用户
         // 这轮只要求墨黑上移，墨彩维持四轮定稿的 90 / 100（红环底 93 与底板顶 100
         // 之间还有 7 px 空档）。
+        // 12-30 七轮：整块加高加宽。单格上限的公式 46·laneH/32 会随 laneH 自动从
+        // 46 抬到 54.6，所以这里只动 laneH 与总宽两个数（箭头字号 = laneH·0.62 同理）。
         static let laneY: CGFloat = 90
         static let laneYWithCam: CGFloat = 100
-        static let laneH: CGFloat = 30
-        static let laneMaxW: CGFloat = 260
+        static let laneH: CGFloat = 38
+        static let laneMaxW: CGFloat = 300
         static let roadY: CGFloat = 344
         // 方屏时代这个值被圆边压着反复上移（404→388→368→392）。方屏底部是平的，
         // 卡片只要避开 44px 圆角即可，因此直接按 480 栅格重新落位：392 × 480/466。
@@ -61,7 +66,6 @@ struct MotoNavFaceCanvas: View {
         static let badgeGap: CGFloat = 14
         static let badgeLift: CGFloat = 40
         static let stageNearM: Double = 100
-        static let stageFarM: Double = 500
     }
 
     // MARK: 固件配色（夜间样式 1 = kMotonavThemesNight[1]）
@@ -72,11 +76,11 @@ struct MotoNavFaceCanvas: View {
         static let route = 0xF649C5
         static let route2 = 0x520839
         static let hud = 0x6BEBFF
-        static let track = 0x292829
         static let tripLeft = 0x21DD42
         static let tripDone = 0x5A5C5A
-        static let yellow = 0xF6C618
         static let orange = 0xFF7D18
+        // 当前位置游标的深灰外框，固件 draw_vehicle_marker 里的 0x333333。
+        static let markerEdge = 0x333333
         static let red = 0xFF0000
         static let over = 0xFF8284
         static let roadTint = 0xDDDDDD
@@ -99,14 +103,6 @@ struct MotoNavFaceCanvas: View {
         Double(ride.distanceValue) ?? 0
     }
     private var near: Bool { distanceM <= K.stageNearM && distanceM > 0 }
-    private var countOn: Bool {
-        ride.maneuverSymbol != nil && distanceM > 0 && distanceM <= K.stageFarM
-    }
-    /// 倒计时条比例 = (STAGE_FAR_M - 距离) / STAGE_FAR_M（固件 updateRingTarget）。
-    private var countShown: Double {
-        guard countOn else { return 0 }
-        return min(1, max(0, (K.stageFarM - distanceM) / K.stageFarM))
-    }
     private var tripShown: Double {
         min(1, max(0, Double(ride.progressPermille) / 1000))
     }
@@ -117,8 +113,8 @@ struct MotoNavFaceCanvas: View {
     var body: some View {
         ZStack {
             mapLayer
+            positionMarker
             progressBar
-            if countOn { countBar }
             hudLayer
         }
         .frame(width: K.canvas, height: K.canvas)
@@ -231,11 +227,13 @@ struct MotoNavFaceCanvas: View {
         }
     }
 
-    // MARK: 两条进度直条（行程 + 路口倒计时）
+    // MARK: 进度直条（七轮起墨彩也只剩一条，与墨黑同轨）
     //
     // 12-30 起行程进度不再是环——方屏四条边是直的，进度改成贴边的直线条；五轮按用户要求
-    // 把路口倒计时也改成第二条直条，和墨黑主题看齐；六轮按用户要求把最后留下的那圈贴屏缘
-    // 超速红圈整块删掉（连同 strokeArc 助手，本视图已无任何圆弧描边）。删的是画在
+    // 把路口倒计时也改成第二条直条（贴行程条对边），六轮按用户要求把最后留下的那圈贴屏缘
+    // 超速红圈整块删掉（连同 strokeArc 助手，本视图已无任何圆弧描边）。七轮按用户反馈
+    // 「怎么左右都有条了」把第二条倒计时条整个删掉：墨黑主题本来就只有一条（RoundFace
+    // 只在 1611 行画行程条），倒计时仍由转向卡的数字与近档橙色表达。六轮那次删的是画在
     // Canvas 上的整圈描边，不是任何进度语义：超速状态仍由车速数字变红体现，测速牌本身的
     // 黑底/红环/白面三块圆片照旧，固件对应物是 nav_theme_motonav.cpp 的 draw_edge_ring
     // ——那是 466 圆屏那一代的设计，480 方屏分支（shared/nav_ui）本来就没有边缘环，
@@ -253,21 +251,34 @@ struct MotoNavFaceCanvas: View {
                         defaultMargin: 22)
     }
 
-    /// 路口倒计时直条（12-30 五轮，替代原来的 r229 倒计时环）：行程条贴左缘时它贴右缘，
-    /// 其余情况贴左缘，两条永不同边。颜色仍是原环的两档——近路口 100 m 内橙 0xFF7D18、
-    /// 否则黄 0xF6C618，底轨用原环的 0x292829。粗细 / 边距 / 填充方向跟随手机端
-    /// 「进度条」设置，但不吃手机端给的条身颜色（那条颜色只归行程条）。
-    private var countBar: some View {
-        var style = arc
-        style.position = arc.position == 3 ? 4 : 3
-        style.solidHex = nil
-        style.borderHex = nil
-        style.borderPx = 0
-        return FaceProgressBar(style: style,
-                               progress: CGFloat(countShown),
-                               fallbackSolid: near ? C.orange : C.yellow,
-                               fallbackTrack: C.track,
-                               defaultMargin: 22)
+    /// 当前位置游标（12-30 七轮补）。固件导航页有 ui.nav_marker —— 26×29 的对象按
+    /// ui.map_angle 旋转、由 draw_vehicle_marker 画「深灰 0x333333 描边三角 + 纯白芯三角」，
+    /// 落点在车头锚点（480 方屏分支 kClassicRiderX/Y 233,308）。本视图此前只画了地图四层
+    /// （底色 / 建筑 / 路网 / 路线），没有这枚车标，所以演示页看不到当前位置。
+    /// 这里不需要再转角度：projectedRoute 已经把整条路线按 heading 旋转过，路线里的
+    /// 「上」就是车头方向。落点取 route 的第一个投影点（它就是投影原点 = 车头），
+    /// 没有路线时按固件同语义整枚隐藏，不落到默认坐标上凭空多出一个箭头。
+    /// 尺寸照固件 layout 0 档：half px(10)、tip = half + 4、tail 5，外框各 +2。
+    private var positionMarker: some View {
+        guard ride.route.count >= 2 else { return AnyView(EmptyView()) }
+        return AnyView(
+            Canvas { context, _ in
+                let p = ride.route[0]
+                func tri(_ half: CGFloat, _ tip: CGFloat, _ tail: CGFloat, _ hex: Int) {
+                    var path = Path()
+                    path.move(to: CGPoint(x: p.x, y: p.y - tip))
+                    path.addLine(to: CGPoint(x: p.x - half, y: p.y + tail))
+                    path.addLine(to: CGPoint(x: p.x + half, y: p.y + tail))
+                    path.closeSubpath()
+                    context.fill(path, with: .color(col(hex)))
+                    context.stroke(path, with: .color(col(hex)),
+                                   style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+                }
+                tri(12, 16, 7, C.markerEdge)
+                tri(10, 14, 5, C.white)
+            }
+            .frame(width: K.canvas, height: K.canvas)
+        )
     }
 
     // MARK: HUD（车速 / 测速牌 / 车道 / 转向卡 / 路名 / 行程行）

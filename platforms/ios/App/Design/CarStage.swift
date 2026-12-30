@@ -253,13 +253,22 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         turntable.addChildNode(model)
     }
 
-    /// 车身漆材质（metal=1、漆面粗糙度、近中性亮灰）统一重写成用户指定的太空银
-    /// sRGB #9C9B9E（156/155/158，中性偏冷、R 与 G 几乎等值）。12-30 五轮：上一档
-    /// #B4B3B6 在去掉太阳光之后仍然偏亮发白，按用户要求再压暗一档。金属度与粗糙度
-    /// 保留导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、红色尾灯、
-    /// 蓝色饰件和贴图材质都不会被命中。
+    /// 只重写车身漆：sRGB #8A8A8B（138/138/139，中性灰）。档位演进
+    /// #CCD2D7 → #B4B3B6 → #9C9B9E → 本轮（用户要求「再暗一点、偏灰一点」，亮度 -18、
+    /// 色差从 3 收到 1）。
+    ///
+    /// 12-30 七轮重要修正：上一版亮度门是 0.40 < bright < 0.85，实测把模型里 4 个金属
+    /// 材质一起吃掉了（逐值核过 Versailles_C5X_silver.usdz 的 default.usda）——
+    ///   · Material_29 0.761/0.776/0.791 rough 0.10 metal 1  Object_18 2.16×1.17×4.84 = 车身外壳
+    ///   · Material_22 0.672/0.687/0.701 rough 0.16 metal 1  Object_9  轮组（与近黑轮胎 Object_10 同框）
+    ///   · Material_37 0.680/0.680/0.680 rough 0.12 metal 1  Object_28 2.15×0.12×0.09 横向镀铬条
+    ///   · Material_25 0.474/0.497/0.527 rough 0.13 metal 1  Object_12 侧裙 / 骨架
+    /// 所以五轮那次压暗连同轮毂与镀铬件一起变暗了。亮度下限从 0.40 抬到 0.72 之后，
+    /// 只有车身外壳（0.776）落在窗口里，其余三件（0.687 / 0.680 / 0.500）保持模型
+    /// 导出的亮银值，就是用户说的「原本的银色镀铬件和轮毂」。轮胎（近黑）、玻璃、
+    /// 红色尾灯、蓝色饰件 Material_36（色差 0.30）和贴图材质依旧不会命中。
     private func retintBodyPaint(_ root: SCNNode) {
-        let silver = UIColor(red: 156.0 / 255, green: 155.0 / 255, blue: 158.0 / 255, alpha: 1)
+        let silver = UIColor(red: 138.0 / 255, green: 138.0 / 255, blue: 139.0 / 255, alpha: 1)
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {
@@ -269,7 +278,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                 let metal = (material.metalness.contents as? CGFloat) ?? 0
                 let rough = (material.roughness.contents as? CGFloat) ?? 1
                 let bright = (r + g + b) / 3
-                guard metal >= 0.9, rough <= 0.20, bright > 0.40, bright < 0.85,
+                guard metal >= 0.9, rough <= 0.20, bright > 0.72, bright < 0.85,
                       max(r, g, b) - min(r, g, b) <= 0.06 else { continue }
                 material.diffuse.contents = silver
             }

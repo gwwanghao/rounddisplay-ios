@@ -448,6 +448,18 @@ struct NavLayoutSpec {
 };
 
 NavLayoutSpec navigation_layout() {
+    // case 0 = 墨黑经典布局。第三个数是车道箭头的底边 y（箭头向上占 lane_height），
+    // 12-30 四轮按用户要求整块往上挪 12（120 → 108），与手机端预览同一档。
+    // 12-30 五轮：再往上挪 12（108 → 96），对应手机端 laneY 76 → 64。
+    // nav_style 20（墨彩）落到 20 & 3 = 0，也就是这套布局，所以两个主题一起上移。
+    // 12-30 六轮：同档再挪 12（96 → 84），对应手机端 laneY 64 → 52，两边恒定差 32。
+    // 另外六轮在手机端删掉了墨彩预览那圈贴屏缘的超速红圈（MotoNavFaceCanvas.swift 的
+    // ringLayer）——本分支的导航页没有对应物：nav_style 20 落到 20 & 3 = 0 就是这套
+    // case 0 布局，进度只有 canvas_progress_bar 的贴边直条，超速也只改车速颜色
+    // （0xE03131，update_navigation 里那个 overspeed 判据），从不画整圈描边；本文件里剩下的整圈
+    // 弧属于音乐页（music_arc）与罗盘，和导航无关。所以这一条固件端无需跟改。
+    // 带贴屏缘边缘环的是 466 圆屏那一代（f25 的 nav_theme_motonav.cpp draw_edge_ring），
+    // 那是原版设计，本轮同样不动。
     switch(nav_style_effective & 3) {
         case 1:
             return {372,150, 304,30,14, 64,180,120,44,
@@ -469,7 +481,7 @@ NavLayoutSpec navigation_layout() {
                     0,0,256, 76,218,16,16,250};
         case 0:
         default:
-            return {372,146, 120,57,34, 148,196,118,40,
+            return {372,146, 84,57,34, 148,196,118,40,
                     96,236,34,8,274,&lv_font_montserrat_28,
                     233,323,448,382,240, 246,161,208,0,
                     144,240,120,&lv_font_montserrat_20,LV_TEXT_ALIGN_RIGHT,
@@ -2401,18 +2413,21 @@ void geo_collect() {
 //   · arc_margin_px：条带外缘距屏幕边缘 0..40，0 = 默认 17。
 //   · progress_arc_px：条身粗细 1..20，0 = 默认 10；progress_border_px：轨道每边
 //     比条身多出的宽度，0 = 默认 1.4。
-//   · progress_arc / progress_border / arc_dot_*：条身色、轨道色、端点圆点。
-// 填充段表示*已完成*里程。弧时代实心段是「剩余路程」（出发时满弧、随路程退场），
-// 直条按「填满」的直觉反过来，绿色那档才读得出进度在往前走。
+//   · progress_arc / progress_border：条身色、轨道色。
+//   · progress_dir（12-30 四轮）：0 由少变满（实心段＝已完成里程）/ 1 由满变少
+//     （整条打底，实心段＝剩余里程）。12-30 五轮：两档的实心段都从填充端起画
+//     （竖条贴底、横条贴左），由满变少只是让自由端（竖条顶端 / 横条右端）往回收，
+//     不再把实心段挂到条带另一头，与手机端 FaceProgressBar 同一套几何。
+// 端点圆点在 12-30 四轮按用户要求去掉了，手机端也不再发这两个字段；协议里的
+// arc_dot_px / arc_dot_color 仍保留在包里恒为 0，旧固件的包结构不受影响。
 // 条长固定 = 画布边长 − 2×24，四条边共用同一个内缩，即「略小于方屏的边长」。
-// 画法只剩两条胶囊：整条轨道 + 已完成段，两端自然是半圆帽。直条的边要么水平要么
+// 画法只剩两条胶囊：整条轨道 + 实心段，两端自然是半圆帽。直条的边要么水平要么
 // 竖直，抗锯齿只剩圆帽那一圈，canvas_capsule 自己按覆盖率落笔，不再需要弧那套
 // 胶囊 SDF + 2x2 超采样（12-24 为了斜边台阶写的整段注释到此作废）。
 void canvas_progress_bar() {
     constexpr float kEndInset = 24.0F;      // 两端各内缩 → 条长 432（480 栅格）
     constexpr float kDefaultMargin = 17.0F;  // 条带外缘默认距屏幕边缘
     constexpr float kDefaultLine = 10.0F;    // 条身默认粗细（弧身是 8）
-    constexpr float kDefaultDot = 10.0F;     // 端点圆点默认直径
     constexpr float kTrackGrow = 1.4F;       // 轨道每边比条身多出
     const moto_theme_style_t &ts = active_theme_style();
     const float side = static_cast<float>(MOTO_UI_CANVAS_WIDTH);
@@ -2425,8 +2440,6 @@ void canvas_progress_bar() {
         ? static_cast<float>(ts.arc_margin_px) : kDefaultMargin;
     const float grow = ts.progress_border_px > 0U
         ? static_cast<float>(ts.progress_border_px) : kTrackGrow;
-    const float dot = ts.arc_dot_px > 0U
-        ? static_cast<float>(ts.arc_dot_px) : kDefaultDot;
     const float half = line * 0.5F;
     const bool horizontal = ts.progress_arc_pos == 1U || ts.progress_arc_pos == 2U;
     // 贴左 / 贴上落在近侧，默认、右、下落在远侧。
@@ -2436,38 +2449,34 @@ void canvas_progress_bar() {
     float done = classic_arc_progress * 0.01F;
     if(done < 0.0F) done = 0.0F;
     if(done > 1.0F) done = 1.0F;
+    // 由满变少那档画的是剩余量：实心段长度取 done 的补，起点仍在填充端。
+    const bool drain = ts.progress_dir == 1U;
+    const float keep = drain ? 1.0F - done : done;
     // 设计色不能直出：565 取整 + 面板高亮度会偏色，moto_hud_tone 那档校正照旧，
     // 手机端自定义的 0xRRGGBB 也走同一个旋钮，否则自定义色比默认色更花。
     const std::uint32_t track_rgb = moto_hud_tone(
         ts.progress_border != 0U ? ts.progress_border : 0xFFFFFFU);
     const std::uint32_t fill_rgb = moto_hud_tone(
         ts.progress_arc != 0U ? ts.progress_arc : 0xF1E7D6U);
-    const std::uint32_t dot_rgb = moto_hud_tone(
-        ts.arc_dot_color != 0U ? ts.arc_dot_color : fill_rgb);
     const std::uint16_t track_ink = canvas_pixel(lv_color_hex(track_rgb));
     const std::uint16_t fill_ink = canvas_pixel(lv_color_hex(fill_rgb));
-    const std::uint16_t dot_ink = canvas_pixel(lv_color_hex(dot_rgb));
-    float head_x = cross;
-    float head_y = cross;
     if(horizontal) {
-        const float x0 = mid - reach;
-        canvas_capsule(x0, cross, mid + reach, cross, half + grow, track_ink, true);
-        if(done <= 0.001F) return;
-        const float to = x0 + length * done;
-        canvas_capsule(x0, cross, to, cross, half, fill_ink, true);
-        head_x = to;
+        const float from = mid - reach;
+        const float to = mid + reach;
+        canvas_capsule(from, cross, to, cross, half + grow, track_ink, true);
+        if(keep <= 0.001F) return;
+        const float a = from;
+        const float b = from + length * keep;
+        canvas_capsule(a, cross, b, cross, half, fill_ink, true);
     } else {
         // 竖条的起点在底部（y 大的一侧），进度往上爬。
-        const float y0 = mid + reach;
-        canvas_capsule(cross, y0, cross, mid - reach, half + grow, track_ink, true);
-        if(done <= 0.001F) return;
-        const float to = y0 - length * done;
-        canvas_capsule(cross, y0, cross, to, half, fill_ink, true);
-        head_y = to;
-    }
-    if(dot > 0.5F) {
-        // 端点圆点压在实心段头部（零长度胶囊 = 圆盘）。
-        canvas_capsule(head_x, head_y, head_x, head_y, dot * 0.5F, dot_ink, true);
+        const float bottom = mid + reach;
+        const float top = mid - reach;
+        canvas_capsule(cross, bottom, cross, top, half + grow, track_ink, true);
+        if(keep <= 0.001F) return;
+        const float a = bottom;
+        const float b = bottom - length * keep;
+        canvas_capsule(cross, a, cross, b, half, fill_ink, true);
     }
 }
 

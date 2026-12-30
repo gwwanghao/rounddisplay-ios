@@ -411,6 +411,12 @@ typedef struct {
     uint8_t arc_margin_px;         /* 条带外缘距屏幕边缘 0..40，0 = 默认 17 */
     uint8_t arc_dot_px;            /* 端点圆点直径 1..24，0 = 默认 10 */
     uint32_t arc_dot_color;        /* 端点圆点颜色，0 = 跟随条身 */
+    /* 12-30 四轮：进度条填充方向（v9 扩展，仍然追加在尾部，旧字段的偏移不动）。
+       progress_dir: 0 = 由少变满（实心段＝已完成里程，默认），1 = 由满变少（整条
+       打底，实心段＝剩余里程）。手机端「主题设置 → 进度条」里可选。
+       提醒：解 BLE 包到这份结构体的转接代码（phone_nav_bridge.cpp 的
+       to_ui_theme_style）要一并抄这个字段，否则设备上永远是「由少变满」。 */
+    uint8_t progress_dir;
 } moto_theme_style_t;
 
 void moto_nav_ui_set_theme_style(uint8_t theme,
