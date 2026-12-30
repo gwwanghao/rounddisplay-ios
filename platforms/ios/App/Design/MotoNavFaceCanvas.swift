@@ -264,7 +264,8 @@ struct MotoNavFaceCanvas: View {
     /// 「上」就是车头方向。落点取投影锚点 (240, 316) 而不是 route 的第一个点 ——
     /// nav_core.cpp 的 kBehindRiderM = 55 让折线从骑手后方 55 m 起画（按 0.587 px/m
     /// 折到屏上就是偏低约 32 px），锚点才是骑手自己。没有路线时整枚隐藏，
-    /// 不凭空多出一个箭头，与固件 has_route_view 的语义一致。
+    /// 不凭空多出一个箭头 —— 固件那边同样是路线点不足 2 个就把 nav_marker 置 HIDDEN
+    /// （moto_nav_ui.cpp:3818 起；:3850 有路线且没顶上来经典 HUD 时才把隐藏位摘掉）。
     /// 尺寸照固件 layout 0 档：half px(10)、tip = half + 4、tail 5，外框各 +2。
     private var positionMarker: some View {
         guard ride.route.count >= 2 else { return AnyView(EmptyView()) }
