@@ -67,7 +67,23 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
       差别就是「墨彩主题的车道 y」那一处 —— 那处上移推上去之后逐像素复查发现会与测速牌打架
       （详见文末第五轮第 4 条），已撤回，所以 1230r 才是最终版，1230q 只在桌面留作预览
       （文件名带「预览」）。
-- 构建配置：Release、真机 arm64、无签名（适合 TrollStore 直接安装）。
+   8) 2026-12-31 凌晨 ios-build/carswitch-1230u（六轮两项 + 七轮六项 + 游标锚点修正，见文末两节）：BUILD SUCCEEDED。
+      run 52861837746 / attempt 1 / 远端头 06cb8ad575be / 同一台 macos-26-intel，同样 arm64 无签名，
+      日志里 31 个步骤全绿。前一个标签 carswitch-1230t（run 52860132064 / 远端头 71ab3a04c1dc）也是
+      BUILD SUCCEEDED，六轮两项与七轮前五项都在里面，只有当前位置游标的落点算错
+      （取成折线起点，见文末第七轮第 2 条），所以本标签是它的替代版，两版只差这一个文件。
+      出包 56,606,427 字节，SHA-256 1b47239b4d76c935118b568ab619f11d532c516733817de61889815d5af53f90，
+      交付名 squaredisplay-0.4.6-1230七轮-墨彩单条进度与游标与图标缩20.ipa。
+      与 1230r 逐条目比过：主二进制 8,827,224 → 8,826,064（六轮七轮八处 UI 改动都在里面）；组件二进制
+      282,504 → 282,504（六轮七轮没动小组件一行代码，差异是重编译噪声）；Assets.car 1,448,968 → 1,467,400
+      （本轮换了 AppIcon 三张 1024 图，car 必然变）；usdz 仍是 33,012,837 且 CRC 不变（车模改的是
+      SceneKit 运行时取色，不是模型文件）。
+      排队说明：六轮那个标签 carswitch-1230s 的 attempt 1 在 15 分钟上限内没排到 mac 机器，
+      build job 被 GitHub 取消且零步骤，没有出过包；所以六轮改动没有独立 IPA，与七轮一起
+      并入本标签构建。本轮同样先排了一次队（attempt 1 才跑通）。
+      出包之后分支头又走了一个纯注释提交 f38c6a186947：把注释里一个臆造出来的固件符号名换成真实位置
+      （moto_nav_ui.cpp:3818 那段 count < 2 → nav_marker 置 HIDDEN），删掉所有 // 行
+      后与构建用那份逐字节一致，不动二进制，所以 ios-build/carswitch-1230u 仍是这份源码的产物、无需重编。
 - 构建脚本自检通过：二进制内不含「暗夜象牙」字符串。
 
 【为兼容 Xcode 14.2 仅修改了以下 3 个源文件（不改功能与视觉样式）】
@@ -528,7 +544,7 @@ README）→ 3bd93208aede（第二轮三处微调，触发 carswitch-1230n）。
      条身颜色、端点大小与颜色、边框粗细与颜色全部读 face.arc 那套参数，0/nil 表示跟随主题默认。
      方屏界面和 MotoNav 预览都调它，所以「演示导航同步调整」是自动成立的 —— 同一个渲染器，
      不存在改一处漏一处。MotoNav 里的语义是「已走=绿、剩余=灰」，跟原来那个环是反的，理由写在注释里。
-   - MotoNavFaceCanvas 删掉了两条行程 strokeArc 和 K.ringTripW，倒计时环、轨道环、超速环保留；
+   - MotoNavFaceCanvas 删掉了两条行程 strokeArc 和 K.ringTripW，倒计时环、轨道环、超速环保留（贴屏缘那圈超速红环六轮已删、墨彩第二条直条七轮已删，见文末两节）；
      默认距边给到 22，避免右侧竖条压到 r229 的倒计时环。DeviceStage 的 3D 面板贴图也传 arc，
      设置页改的东西在模型屏幕上同样生效。
    - 设置页：这组控件原来包在 theme != 20 里，现在两套主题都能调；文案从「进度弧」统一成「进度条」，
@@ -624,3 +640,99 @@ README）→ 3bd93208aede（第二轮三处微调，触发 carswitch-1230n）。
    0.4400×0.1400（与后牌 Object_35 的量级一致），中心点保持不动。网格、贴图、其余
    Xform 一行没改；仍然是 ZIP_STORED、default.usda 在首位、30 个条目顺序不变，
    整包只大 20 字节。用自写的 z-buffer 光栅器渲了正/背两视图核对过比例。
+
+【12-30 深夜 第六轮 UI 改动（carswitch-1230s，实际并入 1230t 构建）】
+
+1. 墨黑主题车道信息再上移 12 —— RoundFace.swift FaceMetrics.ink 的 laneY 64 → 52
+   沿用四、五轮同一档步长（88 → 76 → 64 → 52）。底板是 laneY±20，所以顶边 44 → 32。
+   上方核查过没有可撞的元素：墨黑 palette 的 bezel 是 nil，车速区上面只剩 1px 外圈
+   （canvas inset 1.5）和路线带，屏缘余量 32 px。固件端同档同步，见固件包说明第六轮第 1 条
+   （480 方屏分支 moto_nav_ui.cpp navigation_layout() case 0 的 lane_base_y 96 → 84，
+   手机端 laneY 与设备端 lane_base_y 四轮以来一直是恒定差 32）。
+
+2. 墨彩主题删掉贴屏缘那圈超速红圈 —— MotoNavFaceCanvas.swift
+   用户问「演示导航画面里那个大圆圈是什么」：那是 ringLayer —— 圆心 cx 240、半径 237.5、
+   线宽 5 的整圈 0xFF0000，出现条件是 overSpeed（有限速牌且车速 > 限速）。演示导航默认
+   车速 60、限速 50，所以整程常亮；把设置页那个演示车速滑条拉到 ≤50 就看不到。
+   本轮按用户要求整圈删除：ringLayer 这个 view、body 里对它的引用、以及只有它一处调用的
+   strokeArc 助手（连同 path.addArc）一起删掉，本视图已无任何圆弧图元 —— 行程与倒计时
+   都是直条（五轮定的 FaceProgressBar）。
+   保留没删的是测速牌那三块圆片（黑底 r31 / 红环 r29 / 白面 r23）和超速时那圈红环描边
+   （limitDisc 内部，那不是进度指示），以及车速变红本身。
+   固件端本轮无对应改动：480 方屏分支的导航页本来就不画整圈（超速只切车速文字颜色
+   0xE03131），带整圈边缘环的是 466 圆屏那一代 f25 的 draw_edge_ring，属原版设计，没动。
+
+本轮明确没动的东西：墨彩主题的车道 y（K.laneY 90 / K.laneYWithCam 100，四轮定稿）、
+f25 圆屏分支任何数值、协议字段（0x25 仍是四轮那版带 progress_dir 尾巴的定长帧）。
+
+构建说明：本标签 attempt 1 排队 15 分钟未获得 macos-26-intel，build job 被 GitHub 取消且
+零步骤（这是 hosted runner 排队上限那一类，不是代码问题），未产出 IPA。六轮两项与七轮六项
+一起并入 carswitch-1230t 构建，所以六轮没有独立交付包，桌面 最终源码/ 里那份 1230t 就是
+包含六轮改动的版本。
+
+
+【12-31 凌晨 第七轮 UI 改动（carswitch-1230t → 1230u）】
+
+用户一次提了六项，其中两项是排查出来的缺陷。全部落在手机端，固件源码零改动。
+
+1. 墨彩导航页只剩一条进度条 —— MotoNavFaceCanvas.swift 删掉 countBar
+   排查结论：第二轮给墨彩加过一条贴左边缘 6 px 的第二条直条 countBar（当时按「行程条在右、
+   倒计时条在左」设计，style.position = arc.position == 3 ? 4 : 3 故意取对侧），而墨黑主题
+   从始至终只有一条，所以墨彩看起来「左右各一条」。本轮整块删除 countBar 及其状态
+   countOn / countShown，墨彩与墨黑一致，只留行程条 FaceProgressBar。
+   设备端本来就只有一条贴边直条（默认 position 0 走右侧），所以这条是把手机端往固件靠。
+
+2. 墨彩导航页补上当前位置游标 —— MotoNavFaceCanvas.swift 新增 positionMarker
+   排查结论：mapLayer 只画路线折线，从来没画过游标；设备端一直有 ——
+   moto_nav_ui.cpp:7752 创建 nav_marker（px(26)×px(29)、pivot 13/14.5、中心跟
+   kClassicRiderX/Y 233,308 走），:883 draw_vehicle_marker() 画深灰套白两层三角。本轮按同样语义补：深灰 #333333 三角套纯白三角（尺寸照固件
+   layout 0 档的 half 10 / tip +4 / tail 5，外框各 +2），三角固定朝上、不额外转角度
+   —— 地图折线本身已经按 heading 旋过，「上」就是车头方向；route 不足 2 点时整层
+   EmptyView。1230t 那版把落点取在了 ride.route[0]，见下面「落点修正」。
+   图层顺序改成 mapLayer → positionMarker → progressBar → hudLayer（游标在进度条下面，
+   不会被条子盖住路线，也不会盖住 HUD 文字）。
+   落点修正（1230u）：1230t 那版取的是 ride.route[0]，这是错的 —— nav_core.cpp 里
+   kBehindRiderM = 55 让 route_view 折线从骑手后方 55 m 起算，按 pixelsPerMeter =
+   0.44·480/360 ≈ 0.587 px/m 折算，游标会偏低约 32 px。真正的骑手位置是 route_view_origin，
+   它被 RoundFace.projectedRoute 投到 vehicle(theme) = (240, 316)（本主题
+   usesStreetLayout 为 false），墨黑那侧的 positionDart 一直就画在 (240, 316)。
+   1230u 改成同一个锚点常量 K.riderY = 316，其余不变。
+
+3. 墨彩车道信息块加高加宽 —— MotoNavFaceCanvas.swift laneH 30 → 38、laneMaxW 260 → 300
+   单格上限公式 min(46·laneH/32, laneMaxW/格数) 不用改就随 laneH 自动抬到 54.6，箭头字号
+   laneH·0.62 一起变大，三格四格都跟着加宽加高。
+   设备端没跟改，原因写在固件包说明第九节第 3 条：本分支 navigation_layout() case 0 是
+   {372,146, 84,57,34, …}，按 NavLayoutSpec 的字段顺序 372/146 是 compass_x/compass_y
+   （指南针板位置，不是车道宽度），车道那三个数是 lane_base_y 84 / lane_gap 57 /
+   lane_height 34；nav_style 20（墨彩）& 3 = 0 与墨黑共用同一档，抬 lane_height 会连墨黑
+   一起变大，且 lane_base_y 是箭头下边缘、要同步挪。要么给 nav_style 20 单开一档，
+   要么整档改；本轮按「只改手机端」交付，所以手机端 38 比设备端 34 高 4 px 是已知差异。
+   设备端 draw_lane_panel 不画底板（只有 58×110 缩放出来的箭头字形，3 格跨度约 132 px），
+   所以手机端的 laneMaxW 300 没有设备端对应值可比。
+
+4. 车模车身银色压暗偏灰 —— CarStage.swift 取色改 138/138/139（#8A8A8B）
+   上一版是 #9C9B9E，本轮亮度 -18 并往中性灰偏（R≈G≈B，去掉之前那点蓝调）。
+
+5. 车模镀铬件与轮毂恢复原本的亮银 —— CarStage.swift 识别窗口收到 bright 0.72~0.85
+   这是第 4 条的回归修正：上一版亮度门是 0.40 < bright < 0.85，实测模型里 4 个金属材质都
+   被命中 —— Material_29（0.761/0.776/0.791，Object_18 2.158×1.169×4.843 = 车身外壳）、
+   Material_22（0.672/0.687/0.701，Object_9 轮组）、Material_37（0.680 灰，Object_28
+   2.145×0.124×0.086 = 横向镀铬条）、Material_25（0.474/0.497/0.527，Object_12 侧裙骨架）。
+   后三个亮度都在 0.72 以下，落回新窗口之外，于是它们保留 USDZ 原始 diffuseColor 的亮银，
+   只有车身外壳被换成 #8A8A8B。metal ≥ 0.9 与 rough ≤ 0.20 两道门保持不变。
+
+6. App 图标的 logo 缩小 20% —— AppIcon.appiconset 三张 1024 PNG 重画
+   现状是三张同一个文件（纯黑底 + 白标，标章取自桌面品牌源，alpha 外接框 900×900 满幅）。
+   本轮把标章按自身外接框中心缩到 80%（720×720，中心仍是 (512,512)，墨量比实测 0.642 ≈
+   理论 0.64），底色与构图不动，浅色/深色/着色三档仍共用一张。启动图 LaunchLogo.imageset
+   那 6 张（96/192/288 亮暗两版）本轮没碰。
+
+7. 顺带修一处仓库与交付包不一致 —— shared/nav_ui 两份源码同步
+   app/mosaico-480-1228 分支里的 moto_nav_ui.cpp / moto_nav_ui.h 一直是四轮之前的旧快照，
+   与已交付的固件整包不一致。本轮同步成定稿（cpp 487,777 B / h 21,062 B，含六轮
+   lane_base_y 96 → 84）。SquareMini.xcodeproj/project.pbxproj 对 nav_ui 的引用数是 0，
+   所以这次同步不参与 iOS 编译，只是让仓库不再和包说两套话。
+
+本轮明确没动的东西：协议字段（0x25 仍是四轮那版带 progress_dir 尾巴的定长帧）、f25 圆屏
+分支任何数值、墨黑的 laneY（仍是六轮的 52）、USDZ 模型文件本身、启动图。所以七轮 IPA 与
+四轮、五轮、六轮任意一版固件都能配用，不存在「必须同时升级固件」的约束。
