@@ -254,11 +254,12 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// 车身漆材质（metal=1、漆面粗糙度、近中性亮灰）统一重写成用户指定的太空银
-    /// sRGB #B4B3B6（180/179/182，中性偏冷、R 与 G 几乎等值）。金属度与粗糙度保留
-    /// 导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、红色尾灯、
+    /// sRGB #9C9B9E（156/155/158，中性偏冷、R 与 G 几乎等值）。12-30 五轮：上一档
+    /// #B4B3B6 在去掉太阳光之后仍然偏亮发白，按用户要求再压暗一档。金属度与粗糙度
+    /// 保留导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、红色尾灯、
     /// 蓝色饰件和贴图材质都不会被命中。
     private func retintBodyPaint(_ root: SCNNode) {
-        let silver = UIColor(red: 180.0 / 255, green: 179.0 / 255, blue: 182.0 / 255, alpha: 1)
+        let silver = UIColor(red: 156.0 / 255, green: 155.0 / 255, blue: 158.0 / 255, alpha: 1)
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {

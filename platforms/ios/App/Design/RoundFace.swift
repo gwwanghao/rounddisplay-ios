@@ -480,7 +480,8 @@ struct RoundFaceView: View {
 /// · `linePx`：条身粗细（0 = 默认 10）；`borderPx`：条外面那圈轨道的宽度。
 /// · `solidHex` / `borderHex`：条身色 / 轨道色，nil = 跟随调用方给的主题默认色。
 /// · `dir`：0 = 由少变满（实心段表示*已完成*里程）；1 = 由满变少（整条打底，
-///   实心段表示*剩余*里程，随进度从填充端收掉）。
+///   实心段表示*剩余*里程）。12-30 五轮：两档的实心段都锚在填充端（竖条贴底、横条
+///   贴左），由满变少只是让自由端（竖条顶端 / 横条右端）往回收，不再换到另一端挂住。
 struct FaceProgressBar: View {
     let style: RoundFace.ArcStyle
     /// 0…1，已完成比例。
@@ -488,8 +489,8 @@ struct FaceProgressBar: View {
     /// 主题没显式配色时的条身 / 轨道色（0xRRGGBB）。
     let fallbackSolid: Int
     let fallbackTrack: Int
-    /// 手机端没设「距屏幕边缘」时用的默认边距。MotoNav 要 22（贴右缘的条子
-    /// 不能压到 r229 的倒计时环），墨黑沿用方屏弧原来的 17。
+    /// 手机端没设「距屏幕边缘」时用的默认边距。MotoNav 要 22（贴边条子要和四角圆角、
+    /// 对边那条倒计时条留出间距），墨黑沿用方屏弧原来的 17。
     var defaultMargin: CGFloat = 17
 
     static let length: CGFloat = RoundFace.canvas - 48
@@ -514,16 +515,18 @@ struct FaceProgressBar: View {
                 : CGRect(x: cross - outer, y: mid - Self.length / 2,
                          width: outer * 2, height: Self.length)
             let p = min(1, max(0, progress))
-            // 由满变少时实心段画的是剩余量：从另一端铺满，随进度收掉。
+            // 由满变少时实心段画的是剩余量。12-30 五轮：两档都从「填充端」起画、往
+            // 增长方向收，所以竖条永远贴底、横条永远贴左；由满变少只是让顶边（竖条）
+            // 或右端（横条）往下/左退，不再让实心段挂在条带的另一端。
             let keep = style.dir == 1 ? 1 - p : p
             let track = rgb(style.borderHex ?? fallbackTrack, borderSet ? 1 : 0.34)
             context.fill(Path(roundedRect: band, cornerRadius: outer), with: .color(track))
             guard keep > 0.001 else { return }
             let fill = horizontal
-                ? CGRect(x: style.dir == 1 ? band.minX + band.width * p : band.minX,
-                         y: band.minY, width: band.width * keep, height: band.height)
+                ? CGRect(x: band.minX, y: band.minY,
+                         width: band.width * keep, height: band.height)
                 : CGRect(x: band.minX,
-                         y: style.dir == 1 ? band.minY : band.maxY - band.height * keep,
+                         y: band.maxY - band.height * keep,
                          width: band.width, height: band.height * keep)
             let solidHex = style.solidHex ?? fallbackSolid
             context.fill(Path(roundedRect: fill, cornerRadius: min(line / 2, fill.width / 2,
@@ -560,7 +563,7 @@ enum FaceTheme: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
     var isLight: Bool { false }
     var usesStreetLayout: Bool { false }
-    var title: String { self == .motoNav ? "MotoNav" : "墨黑" }
+    var title: String { self == .motoNav ? "墨彩" : "墨黑" }
     var shortTitle: String { title }
     var palette: FacePalette { .ink }
     var metrics: FaceMetrics { .ink }
@@ -592,7 +595,8 @@ struct FaceMetrics {
         // 12-30：车道块加宽（间距 48 → 60），五车道整块从 242 撑到 306，
         // 箭头之间不再挤成一团；亮起的格子底板同步 58 → 70，留白关系不变。
         // 12-30 四轮：整块往上挪 12（88 → 76），底板顶边落在状态胶囊下方 8 px。
-        laneY: 76, laneSpacing: 60, laneCells: true,
+        // 12-30 五轮：再往上挪 12（76 → 64），给下面的距离/转向文字腾出更大空档。
+        laneY: 64, laneSpacing: 60, laneCells: true,
         laneGlyphScale: 1, laneGlyphStroke: 6,
         signalY: 183, discY: 276, camera: CGPoint(x: 337, y: 247),
         zoneY: 404, vehicleY: 316,

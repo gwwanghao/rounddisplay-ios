@@ -124,7 +124,7 @@ struct SquareDisplaySettingsView: View {
                         themeCard(title: "墨黑", theme: 0,
                                   isSelected: model.displayTheme == 0)
                         .accessibilityIdentifier("home-theme-ink")
-                        themeCard(title: "MotoNav", theme: 20,
+                        themeCard(title: "墨彩", theme: 20,
                                   isSelected: model.displayTheme == 20)
                         .accessibilityIdentifier("home-theme-motonav")
                     }
@@ -692,7 +692,7 @@ enum ThemeBackgroundStore {
 
     static func title(for theme: Int) -> String {
         switch theme {
-        case 20: return "MotoNav"
+        case 20: return "墨彩"
         default: return "墨黑"
         }
     }
@@ -837,7 +837,7 @@ enum ThemeSettingGroup: String, CaseIterable, Identifiable {
         case .maneuver: return "转向箭头与剩余里程"
         case .speed: return "车速与字号"
         case .visibility: return "元素显隐"
-        case .motonav: return "MotoNav 地图配色"
+        case .motonav: return "墨彩地图配色"
         }
     }
 
@@ -871,7 +871,7 @@ enum ThemeSettingGroup: String, CaseIterable, Identifiable {
         case .visibility:
             return "关掉元素只是不画，导航数据照常播报；被隐藏的元素即使已连接也不会占用画面。"
         case .motonav:
-            return "MotoNav 自带的城市底图配色：陆地面、绿地、水面与路径描边。改完回上一页点「确认并推送」。"
+            return "墨彩自带的城市底图配色：陆地面、绿地、水面与路径描边。改完回上一页点「确认并推送」。"
         }
     }
 }
@@ -1155,6 +1155,8 @@ struct ThemeStyleRowsView: View {
             .font(.caption)
             // 12-30 四轮：进度条可选「由少变满」（实心段＝已完成）或
             // 「由满变少」（整条打底，实心段＝剩余里程）。
+            // 12-30 五轮：两档的实心段都锚在填充端（竖条贴底、横条贴左），由满变少
+            // 是让自由端（竖条顶端 / 横条右端）往回收，符合「从上面开始减少」。
             Picker("进度条方向", selection: Binding(
                 get: { style.progressDir },
                 set: { value in

@@ -1435,7 +1435,7 @@ final class AppModel: ObservableObject {
     /// 主题名与线值一致：0 → 墨黑、20 → MotoNav。
     var displayThemeName: String {
         switch displayTheme {
-        case 20: return "MotoNav"
+        case 20: return "墨彩"
         default: return "墨黑"
         }
     }

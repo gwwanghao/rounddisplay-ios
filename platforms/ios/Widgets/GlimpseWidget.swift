@@ -176,7 +176,7 @@ struct MiniSquareDisplayWidgetView: View {
     private var themeName: String {
         let stored = UserDefaults(suiteName: appGroupIdentifier)?
             .object(forKey: themeKey) as? Int
-        return (stored ?? 0) == motoNavTheme ? "MotoNav" : "墨黑"
+        return (stored ?? 0) == motoNavTheme ? "墨彩" : "墨黑"
     }
 
     private var searchURL: URL { URL(string: "squaremini://search")! }

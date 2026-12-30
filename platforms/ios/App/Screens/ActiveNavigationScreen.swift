@@ -183,7 +183,7 @@ struct ActiveNavigationScreen: View {
             )) {
                 // 与首页两张主题卡片的槽位一致：0 = 墨黑、1 = MotoNav。
                 Text("墨黑").tag(0)
-                Text("MotoNav").tag(1)
+                Text("墨彩").tag(1)
             }
             .pickerStyle(.menu)
             .tint(Moto.ink)

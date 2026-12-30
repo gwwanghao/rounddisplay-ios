@@ -7,11 +7,13 @@ import SwiftUI
 /// `moto_nav_ui.cpp` 的几何与配色常量（480×480 画布，kCx = 240），不再用早先那套
 /// 示意性的手绘缩略图：
 ///
-///   · 边缘环  kRingMid 229（贴 480 方屏屏缘内缩 4）、行程环 4px（绿 0x21DD42 整圈 + 已走灰 0x5A5C5A）、
-///             倒计时环 10/14px（黄 0xF6C618 / 近档橙 0xFF7D18）、底轨 0x292829 10px
+///   · 边缘环  只剩贴屏缘的超速红圈 r237.5（5px）。12-30 五轮：行程进度与路口倒计时
+///             都不再画圆弧，统一改成贴屏幕边的直条，与墨黑主题同一套 FaceProgressBar
+///             几何（行程条绿 0x21DD42 / 已走灰 0x5A5C5A，倒计时条黄 0xF6C618、
+///             近档橙 0xFF7D18，底轨 0x292829）
 ///   · 车速    kSpeedY 32、48 号粗体，仅显示数字；有测速牌时整体左移 40px
-///   · 测速牌  圆心 (kCx+52, 60)，黑底 r27 / 红环 r25 / 白面 r19
-///   · 车道条  kLaneY 100（无测速牌）/ 114（有），高 30，最大宽 210
+///   · 测速牌  圆心 (kCx+52, 60)，黑底 r31 / 红环 r29 / 白面 r23
+///   · 车道条  kLaneY 78（无测速牌）/ 88（有），高 30，最大宽 260
 ///   · 转向卡  arrow 84×60（近档）/ 60×50（远档），整组上移 kBadgeLift 40
 ///   · 路名    kRoadY 334，tint 0xDDDDDD
 ///   · 行程行  kTripY 404（方屏底部不再被圆边裁切），内边距 10/7，32 号字，尾部红绿灯灯箱 16×32
@@ -43,8 +45,9 @@ struct MotoNavFaceCanvas: View {
         static let camWhiteR: CGFloat = 23
         // 12-30 四轮：车道块整块上移（与墨黑同一诉求），并按墨黑的 60px 间距比例
         // 放宽单格上限，五车道不再挤在 210 里。
-        static let laneY: CGFloat = 90
-        static let laneYWithCam: CGFloat = 100
+        // 12-30 五轮：再上移 12（90 → 78 / 100 → 88），与墨黑那条 76 → 64 同步。
+        static let laneY: CGFloat = 78
+        static let laneYWithCam: CGFloat = 88
         static let laneH: CGFloat = 30
         static let laneMaxW: CGFloat = 260
         static let roadY: CGFloat = 344
@@ -53,11 +56,6 @@ struct MotoNavFaceCanvas: View {
         static let tripY: CGFloat = 404
         static let badgeGap: CGFloat = 14
         static let badgeLift: CGFloat = 40
-        // 240 − 环身半宽 7 − 贴屏内缩 4：最宽的近档环也不碰屏缘。
-        static let ringMid: CGFloat = 229
-        static let ringTrackW: CGFloat = 10
-        static let ringProgFarW: CGFloat = 10
-        static let ringProgNearW: CGFloat = 14
         static let stageNearM: Double = 100
         static let stageFarM: Double = 500
     }
@@ -100,7 +98,7 @@ struct MotoNavFaceCanvas: View {
     private var countOn: Bool {
         ride.maneuverSymbol != nil && distanceM > 0 && distanceM <= K.stageFarM
     }
-    /// 倒计时环比例 = (STAGE_FAR_M - 距离) / STAGE_FAR_M（固件 updateRingTarget）。
+    /// 倒计时条比例 = (STAGE_FAR_M - 距离) / STAGE_FAR_M（固件 updateRingTarget）。
     private var countShown: Double {
         guard countOn else { return 0 }
         return min(1, max(0, (K.stageFarM - distanceM) / K.stageFarM))
@@ -117,6 +115,7 @@ struct MotoNavFaceCanvas: View {
             mapLayer
             ringLayer
             progressBar
+            if countOn { countBar }
             hudLayer
         }
         .frame(width: K.canvas, height: K.canvas)
@@ -229,35 +228,16 @@ struct MotoNavFaceCanvas: View {
         }
     }
 
-    // MARK: 边缘环（固件 draw_edge_ring）与行程进度条
+    // MARK: 超速红圈（固件 draw_edge_ring）与两条进度直条
     //
-    // 倒计时环在方屏上仍走正圆：固件用的是圆弧图元，直译过来就是内切圆，四角留黑
-    // 是预期结果，不要改成沿面板轮廓的圆角矩形（那需要固件侧新增按周长参数化的描边）。
-    // 行程进度 12-30 起不再是环——方屏四条边是直的，进度改成贴边的直线条。
+    // 12-30 起行程进度不再是环——方屏四条边是直的，进度改成贴边的直线条；12-30 五轮
+    // 按用户要求把路口倒计时也改成第二条直条，和墨黑主题看齐。圆弧图元只剩贴屏缘那圈
+    // 超速红圈（固件同样是整圈描边），它本来就画成正圆、不占进度语义，保留。
 
     private var ringLayer: some View {
         Canvas { context, _ in
-            // 12-30：行程进度改走 `progressBar`（直线条），这里只剩路口倒计时环。
-            // 倒计时环（drawRingProgress）：近路口 14px 橙、否则 10px 黄，两端圆头。
-            if countOn && countShown > 0.002 {
-                let width = near ? K.ringProgNearW : K.ringProgFarW
-                let ink = near ? col(C.orange) : col(C.yellow)
-                strokeArc(&context, r: K.ringMid, width: width,
-                          from: 0, to: CGFloat(countShown * 360),
-                          color: ink, rounded: true)
-                // v5：端点圆点，跟着倒计时环头部走（12 点为 0、顺时针）。
-                let rad: Double = (countShown * 360 - 90) * Double.pi / 180
-                let dx = CGFloat(cos(rad))
-                let dy = CGFloat(sin(rad))
-                let dot = CGRect(x: K.cx + K.ringMid * dx - 6,
-                                 y: K.cx + K.ringMid * dy - 6,
-                                 width: 12, height: 12)
-                context.fill(Path(ellipseIn: dot), with: .color(ink))
-            } else if !countOn {
-                // drawRingTrack：整圈底轨 10px（直行且无行程时不画）。
-                strokeArc(&context, r: K.ringMid, width: K.ringTrackW,
-                          from: 0, to: 360, color: col(C.track), rounded: false)
-            }
+            // 12-30 五轮：行程进度与路口倒计时都改走贴边直条（`progressBar` /
+            // `countBar`），圆弧和 v5 那枚端点圆点一起删掉，这里只剩贴屏缘的超速红圈。
             // 超速红圈贴屏缘：237.5 + 半宽 2.5 = 240。
             if overSpeed {
                 strokeArc(&context, r: 237.5, width: 5, from: 0, to: 360,
@@ -292,6 +272,23 @@ struct MotoNavFaceCanvas: View {
                         fallbackSolid: C.tripLeft,
                         fallbackTrack: C.tripDone,
                         defaultMargin: 22)
+    }
+
+    /// 路口倒计时直条（12-30 五轮，替代原来的 r229 倒计时环）：行程条贴左缘时它贴右缘，
+    /// 其余情况贴左缘，两条永不同边。颜色仍是原环的两档——近路口 100 m 内橙 0xFF7D18、
+    /// 否则黄 0xF6C618，底轨用原环的 0x292829。粗细 / 边距 / 填充方向跟随手机端
+    /// 「进度条」设置，但不吃手机端给的条身颜色（那条颜色只归行程条）。
+    private var countBar: some View {
+        var style = arc
+        style.position = arc.position == 3 ? 4 : 3
+        style.solidHex = nil
+        style.borderHex = nil
+        style.borderPx = 0
+        return FaceProgressBar(style: style,
+                               progress: CGFloat(countShown),
+                               fallbackSolid: near ? C.orange : C.yellow,
+                               fallbackTrack: C.track,
+                               defaultMargin: 22)
     }
 
     // MARK: HUD（车速 / 测速牌 / 车道 / 转向卡 / 路名 / 行程行）
