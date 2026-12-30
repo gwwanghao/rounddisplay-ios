@@ -5,7 +5,7 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
 - 基于用户提供的原始压缩包：
   ESP-Mosaico方屏改造_IPA侧源码_480x480_黑壳橙键白字_20261228.zip
   解压并修复后重新打包（原始压缩包未做任何修改）。
-- 编译验证共四次，都过了：
+- 编译验证共五次，都过了：
   1) 本机 macOS + Xcode 14.2（Swift 5.7，iOS 16.2 SDK）：当时那份树 BUILD SUCCEEDED，
      出包 ESP-Mosaico-480x480-方屏改造-SquareMini.ipa（约 42 MB），
      包内 Payload/rounddisplay.app，SHA-256 1cc6b594bd548afc341122853f4d94266b0a6f1cd9ae22599637debbe4a6aca9。
@@ -35,6 +35,16 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
       8,820,856→8,821,224、组件二进制 271,112→269,608（本轮动的两个 swift 都在里面），
       usdz 33,012,817 字节逐字节未变（本轮没碰资源）；Assets.car 大小相同但哈希不同，
       那是 actool 输出的不确定性，不是图标又改了 —— 图标本轮没动。
+   5) 2026-12-30 晚 carswitch-1230o（第三轮四件事，见文末章节）：BUILD SUCCEEDED。
+      run 52706640984 / 远端头 2f9780fab5af / 同一台 macos-26-intel，同样 arm64 无签名。
+      出包 carswitch-1230o.ipa，53.97 MB（56,596,130 字节），
+      SHA-256 832675eec696a674ef61036e3f44c40c30067f68598308768d977df27182e8ba，
+      bundle / 版本 / minOS / scheme 与上一包一致。与 1230n 对比：主二进制
+      8,821,224→8,825,032、组件二进制 269,608→282,504（小组件六键和进度条重写都在包里），
+      usdz 33,012,817 字节逐字节未变（本轮只改运行时取色，没动模型文件）；Assets.car
+      大小仍是 1,448,968、哈希不同，还是 actool 的不确定性。组件二进制里查得到
+      squaremini://gateway / device / demo 和「演示 设备 网关」三个标题，而 1230n 的
+      组件二进制里查不到 gateway/device —— 六个入口确实进了包，不是复用旧产物。
 - 构建配置：Release、真机 arm64、无签名（适合 TrollStore 直接安装）。
 - 构建脚本自检通过：二进制内不含「暗夜象牙」字符串。
 
@@ -469,3 +479,53 @@ README）→ 3bd93208aede（第二轮三处微调，触发 carswitch-1230n）。
 
 设备侧仍需你判定：车模这个大小和 #CCD2D7 这个银对不对、暗部细节够不够、hero 两个控件居中之后的
 间距顺不顺眼、小组件 80% 内容带是不是你想要的留白比例。
+
+【12-30 晚 第三轮 UI 改动（carswitch-1230o）】
+真机看过 1230n 之后的四件事（含两条补充），动了 9 个文件，推送后远端树仍是 206 个 blob、
+逐 blob 与本地失配 0。先说结论：进度条要的这些旋钮在 ThemeStyle(0x25) 里本来就都有，
+这一轮没有扩协议字段。
+
+1. 小组件改 3×2 六个常用入口 —— platforms/ios/Widgets/GlimpseWidget.swift、App/ContentView.swift
+   中号从两个 tile 变成两行三列：导航 / 展示项 / 主题 / 演示 / 设备 / 网关。后三个是新链接
+   squaremini://demo|device|gateway，ContentView 补了 case "gateway" -> sheet = .gateway
+   （demo、device 上一轮就有）。竖排 tile 字号收到 18/11、图标与文字间距 6，外层 .padding(6)，
+   六格才不挤；小号仍是三行三格，band 80% 内容带原样保留；组件 description 文案同步改了。
+
+2. 车模还是暗、太空银给了准确色值 —— platforms/ios/App/Design/CarStage.swift
+   这次你直接给了 #B4B3B6，就不再自己推了：retintBodyPaint 的 UIColor 换成 180/179/182，
+   注释改成「按用户给定的色值」。补光再抬一档：lightingEnvironment.intensity 0.85 → 1.0、
+   平行光 key.intensity 400 → 560。这两项跟「越转越亮」无关 —— 那个根因是 SCNCamera.wantsHDR
+   的自动曝光，1230m 已经关掉，现在加的是固定强度，不会随视角累积；metalness/roughness 没动。
+   尺寸按「小一点点」收：机位系数 0.94 → 1.00，画面里小约 6%，上一档整车贴到了画幅边。
+
+3. 方屏导航的进度弧改成一条直的进度条 —— App/Design/RoundFace.swift、MotoNavFaceCanvas.swift、
+   SettingsSheet.swift、DeviceStage.swift、shared/nav_ui/include/moto_nav_ui.h、
+   shared/nav_ui/src/moto_nav_ui.cpp
+   - iOS 侧把原来那段圆弧抽成一个共享视图 FaceProgressBar：一条圆头胶囊，轨道色铺满整条、
+     进度色从左往右覆盖、头部再叠一个圆点。位置（默认/上/下/左/右）、距屏幕边缘、条身粗细、
+     条身颜色、端点大小与颜色、边框粗细与颜色全部读 face.arc 那套参数，0/nil 表示跟随主题默认。
+     方屏界面和 MotoNav 预览都调它，所以「演示导航同步调整」是自动成立的 —— 同一个渲染器，
+     不存在改一处漏一处。MotoNav 里的语义是「已走=绿、剩余=灰」，跟原来那个环是反的，理由写在注释里。
+   - MotoNavFaceCanvas 删掉了两条行程 strokeArc 和 K.ringTripW，倒计时环、轨道环、超速环保留；
+     默认距边给到 22，避免右侧竖条压到 r229 的倒计时环。DeviceStage 的 3D 面板贴图也传 arc，
+     设置页改的东西在模型屏幕上同样生效。
+   - 设置页：这组控件原来包在 theme != 20 里，现在两套主题都能调；文案从「进度弧」统一成「进度条」，
+     行序按 位置 → 距边 → 粗细 → 颜色 → 端点大小 → 端点颜色 → 边框粗细 → 边框颜色 排。
+   - 固件侧：moto_nav_ui.cpp 里 ~180 行的 SDF 画弧 canvas_progress_arc() 换成 canvas_progress_bar()，
+     几何与 iOS 一一对应（kEndInset 24 / 默认距边 17 / 默认粗细 10 / 轨道比条身粗 1.4 倍，
+     颜色走 moto_hud_tone 做 565 校正），两处调用点跟着改名；moto_nav_ui.h 里 progress_arc
+     注释改成「进度条条身色」，另外 7 个字段追加在结构体末尾，位置初始化不会被破坏。
+   - 两条必须说清的前提：① shared/nav_ui 不参与 IPA 编译（platforms/ios/project.yml 只编
+     ble_protocol / coordinates / nav_core / nav_app），所以手机上的进度条是 Swift 手工镜像
+     固件几何；② 固件里 BLE→moto_theme_style_t 的桥接和 nav_theme_motonav.cpp 都不在这份源码里，
+     设备侧那个环改不了，cpp 这半边要等你自己出固件才生效 —— 本 IPA 只证明 iOS 侧编得过。
+
+4. 墨黑主题车道块加宽、限速块同步加长 —— platforms/ios/App/Design/RoundFace.swift
+   FaceMetrics.ink 的 laneSpacing 48 → 60，车道高亮格 cellWidth 从 min(58, …) 提到 min(70, …)，
+   格宽仍跟着间距走（比节距宽 10pt），相邻车道点亮时会连成一整块；整行以 x=240 对称排布。
+   底部限速卡 cardWidth 240 → 300、进度条 192 → 252，文字组整体 offset 右移半个增量（30）
+   保持原来的左右留白，外框和描边按新宽度重画。只改 ink 这一套度量，另一套主题的 46 间距没动。
+
+设备侧还要你判定：#B4B3B6 这个银和实车对不对、现在这个亮度和大小够不够、六个键的 3×2 在小号
+下会不会挤、进度条默认位置和距边顺不顺眼（这些都留了可调旋钮，不用重新出包）、车道块加宽之后
+跟车速数字会不会贴太近。
