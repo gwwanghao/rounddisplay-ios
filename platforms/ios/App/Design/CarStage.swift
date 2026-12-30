@@ -161,9 +161,6 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         camera.wantsHDR = true
         camera.bloomIntensity = 0.12
         camera.bloomThreshold = 1.05
-        camera.wantsColorCorrection = true
-        camera.colorCorrection.temperature = 6100
-        camera.colorCorrection.tint = 6
         cameraNode.camera = camera
         scene.rootNode.addChildNode(cameraNode)
         scene.rootNode.addChildNode(turntable)
@@ -267,8 +264,8 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         cameraNode.position = SCNVector3(distance * cp * sin(yaw), distance * sp, distance * cp * cos(yaw))
         cameraNode.look(at: SCNVector3(0, 0, 0), up: SCNVector3(0, 1, 0),
                         localFront: SCNVector3(0, 0, -1))
-        cameraNode.camera?.zNear = max(0.02, distance * 0.02)
-        cameraNode.camera?.zFar = distance * 10 + 20
+        cameraNode.camera?.zNear = max(0.02, Double(distance) * 0.02)
+        cameraNode.camera?.zFar = Double(distance) * 10 + 20
     }
 
     // MARK: 交互
@@ -364,7 +361,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// 压成 8bit 前先做一条软肩曲线，保住顶棚灯和暗地面都还有层次。
     private static func encode(_ x: CGFloat) -> Int {
         let v = x <= 0 ? 0 : (x * (x + 0.6) / (x * x + 0.9 + 0.001))
-        return Int(max(0, min(1, v)) * 255).rounded()
+        return Int((max(0, min(1, v)) * 255).rounded())
     }
 
     private static func studioRadiance(dx: CGFloat, dy: CGFloat, dz: CGFloat)
