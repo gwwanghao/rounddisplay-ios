@@ -169,9 +169,9 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
 
         let key = SCNLight()
         key.type = .directional
-        // 300 -> 400：HDR 已关、曝光恒定，加主光不会重现「越转越亮」，只会把
-        // 引擎盖和车顶的形体读出来。
-        key.intensity = 400
+        // 400 -> 560：漆色按官方 #B4B3B6 回落之后车身暗了一截，亮度改由光照补。
+        // HDR 自动曝光是关着的，加光不会让「越转越亮」复现，只会把钣金转折读出来。
+        key.intensity = 560
         key.castsShadow = false
         let keyNode = SCNNode()
         keyNode.light = key
@@ -200,7 +200,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
             }
             if let faces = outcome.environment {
                 self.scene.lightingEnvironment.contents = faces
-                self.scene.lightingEnvironment.intensity = 0.85
+                self.scene.lightingEnvironment.intensity = 1.0
             }
             self.mount(model)
             MainWatchdog.mark("car stage mounted")
@@ -251,13 +251,12 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         turntable.addChildNode(model)
     }
 
-    /// 官方「太空银」是中性偏冷的浅银灰。车身漆材质（metal=1、漆面粗糙度、近中性
-    /// 亮灰）统一重写成 sRGB #CCD2D7；上一版 #B8BDC2 在关掉头上的 HDR 自动曝光之后
-    /// 显得偏深，钣金转折和型线读不出来，所以整档提到接近官方色卡的浅银。金属度与
-    /// 粗糙度保留导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、
-    /// 红色尾灯、蓝色饰件和贴图材质都不会被命中。
+    /// 车身漆材质（metal=1、漆面粗糙度、近中性亮灰）统一重写成用户指定的太空银
+    /// sRGB #B4B3B6（180/179/182，中性偏冷、R 与 G 几乎等值）。金属度与粗糙度保留
+    /// 导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、红色尾灯、
+    /// 蓝色饰件和贴图材质都不会被命中。
     private func retintBodyPaint(_ root: SCNNode) {
-        let silver = UIColor(red: 204.0 / 255, green: 210.0 / 255, blue: 215.0 / 255, alpha: 1)
+        let silver = UIColor(red: 180.0 / 255, green: 179.0 / 255, blue: 182.0 / 255, alpha: 1)
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {
@@ -285,9 +284,9 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         let halfH = halfV * max(width / height, 0.4)
         let lateral = (halfExtent.x * halfExtent.x + halfExtent.z * halfExtent.z).squareRoot()
         let vertical = halfExtent.y + lateral * abs(sin(pitch))
-        // 1.06 -> 0.94：再放大一档（约 13%）。约束轴仍是侧向，纵向只占约六成半
-        // 画幅，所以车头车尾都还在画面里。
-        distance = max(lateral / max(halfH, 0.01), vertical / max(halfV, 0.01)) * 0.94
+        // 0.94 -> 1.00：上一档放得过开，整车贴到了画幅边，收 6% 回来留出呼吸。
+        // 约束轴仍是侧向，纵向只占约六成半画幅，所以车头车尾都还在画面里。
+        distance = max(lateral / max(halfH, 0.01), vertical / max(halfV, 0.01)) * 1.00
         // 0.20 -> 0.16：放大之后视点抬高量收一点，不然车底下沿会被画面裁掉。
         lift = distance * halfV * 0.16
 

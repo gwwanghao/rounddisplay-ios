@@ -2392,201 +2392,82 @@ void geo_collect() {
     }
 }
 
-// 进度弧：顶部一段胶囊弧。整条弧的边框线半宽 1.4px（2.8px 宽）常驻，与进度无关；
-// 里面的实心胶囊（半宽 4px，共 8px，浅灰）表示*剩余路程*。边框带心到中心线的距离是
-// kHalf + kLine，且按*无符号*距离算，于是它同时构成胶囊轮廓的上半边、下半边和两端
-// 的整圈——是一个闭合的药丸框，不是单侧描边（改成单侧会在端头留下开口钩子，12-17
-// 用户反馈「两端圆角错位」）。外缘含抗锯齿约到 r224.0，离屏缘约 9px；扫描窗口的内缘
-// 要和外缘一样收 band_outer（约 r206.7），只按填充外扩收会把下半边裁掉、上下粗细不一。
-//   · 出发时满填充 + 完整弧框；随路程推进端头从右端往左退，退掉的区段只剩空弧框；
-//     走完就是一条空框。环心始终是空的（12-17 用户第二轮纠正：「一开始就要有完整
-//     进度弧框和内容填充，填充随路程减少」，此前框只跟已走段走，出发时框是缺的）；
-//   · 不画辉光——外扩的柔和光晕会往环心弥散，把「空心」糊成一片，用户明确要求去掉；
-//   · 跨度 84°（以 12 点为中心左右各 42°），比上一版 78° 再加一点点（12-17 用户要求）；
-//   · 抗锯齿斜坡 1.4px（平台宽度不变，只把平台外的过渡拉长），且边框与填充叠着画
-//     而不是互斥，否则接合处会塌成一条虚线暗缝（用户反馈的「锯齿」）；
-//   · 每个像素按 ±0.25 取 4 个子点求平均（2x2 超采样）。1.4px 解析斜坡在 12 点那种
-//     近水平边上够用（边本身就是水平的，没有台阶可言），但弧的两端是 40° 以上的
-//     斜边：单点采样时边界像素只会落到 0.25 或 1.0 两档，中间没有过渡灰，斜边就
-//     直接啃成台阶——12-17 用户反馈「顶部没有锯齿 但是底部有」正是这个（顶部=水平段，
-//     底部=两端斜切段）。离线把 1x 与 8x 同公式真值对比过：1x 的 RMS 0.021、
-//     2x2 降到 0.004，3x3 只再降到 0.002 但要多花一倍算力，不值。整条弧每帧约
-//     2400 像素，4 倍采样约 2ms，在 16-25ms 的几何预算里吃得下。
-//   · 12-18 起弧身两主题统一浅灰 0xC4C8CC；边框线仍按 12-17 要求保持纯白满不透明度。
-//   · 胶囊帽必须坐在跨度*内侧*：路径端点按帽宽对应的角度回缩，圆帽正好顶到端点。
-//     之前端点不缩、圆帽判定又用「整圆」，两端各自往外多伸 8px 还套出一个空心圆环，
-//     看着就是「两端的圆角错位」（12-17 用户反馈）。
-// 性能：仍然一次 atan2 都不用。弧段角度单调、跨度 <180°，「角度在不在区间里」
-// 等价于像素相对两端点的切向点积同号；只有落在区间外的像素才取端点距离，
-// 于是圆帽天然就是半圆，实心段与描边共用同一套胶囊 SDF。
-void canvas_progress_arc() {
-    constexpr float kCx = 233.0F;
-    constexpr float kCy = 233.0F;
-    constexpr float kMid = 216.5F;
-    constexpr float kHalf = 4.0F;      // 实心胶囊半宽（12-18 用户「整体细一点」5.0→4.0）
-    constexpr float kLine = 1.4F;      // 平台半宽 → 线宽 2.8（1.8→1.4）
-    constexpr float kRamp = 1.4F;    // 平台外的抗锯齿斜坡（原先隐含 1.0px，太短）
-    constexpr float kRad = 0.0174532925199F;
-    constexpr float kStart = 312.0F;
-    constexpr float kSpan = 84.0F;
-    // 轨道中心线挪到实心段外侧。
-    constexpr float band_off = kHalf + kLine;
-    const float anchor = kStart - kSpan;  // 弧的左端
-    const float cap_deg = kHalf / kMid / kRad;  // 帽宽折算成的角度 ≈1.06°
-    const float path_from = anchor + cap_deg;
-    const float path_to = kStart - cap_deg;
-    // 实心段表示*剩余*路程：出发时铺满整条弧，之后端头 head 从右端往左退，退掉的
-    // 区段只剩常驻弧框（12-17 用户要求「一开始就有完整进度弧框和填充，随路程
-    // 推进内部填充减少」）。
-    const float head =
-        path_from + (path_to - path_from) *
-                        (100.0F - static_cast<float>(classic_arc_progress)) / 100.0F;
-    const bool has_solid = head > path_from + 0.01F;
-    auto ring_x = [&](float deg) {
-        return kCx + kMid * std::cos(deg * kRad);
-    };
-    auto ring_y = [&](float deg) {
-        return kCy + kMid * std::sin(deg * kRad);
-    };
-    // θ 增大方向（屏幕坐标里即顺时针）的单位切向。
-    auto tan_x = [&](float deg) { return -std::sin(deg * kRad); };
-    auto tan_y = [&](float deg) { return std::cos(deg * kRad); };
-    const float ax = ring_x(path_from), ay = ring_y(path_from);
-    const float bx = ring_x(path_to), by = ring_y(path_to);
-    const float hx = ring_x(head), hy = ring_y(head);
-    const float atx = tan_x(path_from), aty = tan_y(path_from);
-    const float btx = tan_x(path_to), bty = tan_y(path_to);
-    const float htx = tan_x(head), hty = tan_y(head);
-    // 进度弧颜色：12-18 先要「浅灰加细」，随后指定 HUD 统一 #F1E7D6，弧身（填充物）
-    // 跟着走这档暖象牙白。只剩墨黑 0 与 3D 夜 17 两个深色主题，不再按 nav_tile_3d
-    // 分支；手机端调色盘只有一个 progress_arc 覆盖槽、两主题共用，跟着主题走拿不到
-    // 确定色，所以这里和路网/建筑一样直接定色。设计色 #F1E7D6 也不能直出：565 取整
-    // 把 r=241 抬到 246、面板高亮度档再叠约 5 级红，moto_color_fix 又只管红蓝码相等的
-    // 中性像素，上屏就是发红的珊瑚色。这里和 classic HUD 共用 moto_hud_tone 的同一个旋钮。
-    constexpr std::uint32_t hud_ivory = moto_hud_tone(0xF1E7D6U);
-    const std::uint16_t route_ink = canvas_pixel(lv_color_hex(hud_ivory));
-    constexpr unsigned route_opa = 255U;
-    // 边框线不吃调色盘也不跟随弧身，保持纯白（12-17 用户要求「边框线也是纯黑或
-    // 纯白的」，12-18 两轮都只改弧身），空弧段靠它撑出轮廓。
-    // 用满不透明度：半透明白压黑出来的暗灰正是 565 下发紫/发绿的区段，纯白
-    // 会被色彩校正直接跳过，观感才立得住。
-    const std::uint16_t ring_ink = canvas_pixel(lv_color_hex(0xFFFFFFU));
-    // 环带最外缘 = 平台外沿 + 半个斜坡；扫描框按它算，否则两端圆帽最外那 0.2px
-    // 会被 y_last 切掉，看着就是帽形不圆。
-    const float band_outer = band_off + kLine + 0.5F * kRamp;
-    const float outer_radius = kMid + band_outer;
-    // 内缘必须和外缘对称地按 band_outer 收，不能只按填充的外扩（kHalf + kRamp）算。
-    // 边框带是无符号距离 |d-kMid| = kHalf+kLine，它在中心线两侧各出现一次，靠圆心
-    // 那一圈就是框的下半边，最内要到 kMid - band_outer。此前 hole_radius 取的是
-    // kMid - kHalf - kRamp（只到填充的外沿），于是下边框从 kMid-band_outer 到
-    // hole_radius 那 2.9px 根本没被扫描，画出来的下边线只剩不到半像素、上边线却有
-    // 1.8px——12-17 用户反馈「上弧线粗 下弧线细」。多留 0.5px 给子采样点。
-    const float hole_radius = kMid - band_outer - 0.5F;
-    const float end_y = std::max(ay, by);  // 两端点关于竖直轴对称
-
-    auto disc_dist = [](float px, float py, float ox, float oy) {
-        const float dx = px - ox, dy = py - oy;
-        return std::sqrt(dx * dx + dy * dy);
-    };
-    auto clamp01 = [](float v) {
-        if(v <= 0.0F) return 0.0F;
-        return v >= 1.0F ? 1.0F : v;
-    };
-
-    const int y_first = std::max(
-        canvas_min_y(), static_cast<int>(std::floor(kCy - outer_radius)));
-    const int y_last = std::min(
-        canvas_max_y(),
-        static_cast<int>(std::ceil(end_y + band_outer)));
-    for(int y = y_first; y <= y_last; ++y) {
-        const float py = static_cast<float>(y) + 0.5F;
-        const float dy = py - kCy;
-        const float ady = std::fabs(dy);
-        if(ady >= outer_radius) continue;
-        const float outer_x = std::sqrt(outer_radius * outer_radius - dy * dy);
-        const bool crosses_hole = ady < hole_radius;
-        const float inner_x = crosses_hole
-            ? std::sqrt(hole_radius * hole_radius - dy * dy)
-            : 0.0F;
-        auto paint_span = [&](float from_offset, float to_offset) {
-            int x_first = std::max(
-                0, static_cast<int>(std::floor(kCx + from_offset)));
-            const int x_last = std::min(
-                MOTO_UI_CANVAS_WIDTH - 1,
-                static_cast<int>(std::ceil(kCx + to_offset)));
-            for(int x = x_first; x <= x_last; ++x) {
-                // 2x2 超采样：4 个子点各自算一遍覆盖度，再按均值落一次笔。
-                float ring_sum = 0.0F;
-                float solid_sum = 0.0F;
-                for(int sy = 0; sy < 2; ++sy) {
-                    const float qy = static_cast<float>(y) + (sy == 0 ? 0.25F : 0.75F);
-                    const float qdy = qy - kCy;
-                    for(int sx = 0; sx < 2; ++sx) {
-                        const float qx = static_cast<float>(x) + (sx == 0 ? 0.25F : 0.75F);
-                        const float qdx = qx - kCx;
-                        const float d = std::sqrt(qdx * qdx + qdy * qdy);
-                        const float radial = std::fabs(d - kMid);
-                        // 剩余段（实心）：胶囊 [A, H]，区间外取端点距离 => 两端都是圆帽。
-                        float d_solid = 1.0e6F;
-                        if(has_solid) {
-                            const bool inside =
-                                (qx - ax) * atx + (qy - ay) * aty >= 0.0F &&
-                                (qx - hx) * htx + (qy - hy) * hty <= 0.0F;
-                            d_solid = inside
-                                ? radial
-                                : std::min(disc_dist(qx, qy, ax, ay),
-                                           disc_dist(qx, qy, hx, hy));
-                        }
-                        // 边框是「整条弧常驻的轨道」：胶囊 [A, B] 的轮廓，与进度无关。
-                        // 之前它只覆盖已走段 [H, B]，于是出发时（H=B）整圈框消失，屏幕上
-                        // 只剩一根实心胶囊——用户要的是一开始就有完整弧框 + 满填充。
-                        // 带位置用的是到中心线的*无符号*距离 |d-kMid|，所以这条带在中心线
-                        // 两侧各有一次，两端再绕着圆帽转一整圈——合起来就是胶囊的*闭合*轮廓
-                        // （药丸形）。12-17 下一轮曾把它当成「空弧框变成两条同心细线」的缺陷
-                        // 改成只描外侧（有符号距离），结果端头绕到切线方向就断掉，留下一个
-                        // 开口的钩子，用户立刻反馈「两端圆角有点错位」。内侧那一圈不是多余的，
-                        // 它就是框的下半边，必须保留。
-                        const bool ring_inside =
-                            (qx - ax) * atx + (qy - ay) * aty >= 0.0F &&
-                            (qx - bx) * btx + (qy - by) * bty <= 0.0F;
-                        const float d_ring = ring_inside
-                            ? radial
-                            : std::min(disc_dist(qx, qy, ax, ay),
-                                       disc_dist(qx, qy, bx, by));
-                        solid_sum += has_solid
-                            ? clamp01((kHalf + kRamp - d_solid) / kRamp) : 0.0F;
-                        ring_sum += clamp01(
-                            (kLine + 0.5F * kRamp -
-                             std::fabs(d_ring - band_off)) /
-                            (0.5F + 0.5F * kRamp));
-                    }
-                }
-                // 先画常驻边框、再把实心填充压上去，两条都要落笔。之前是
-                // 「填充有覆盖就跳过边框」，而填充的平台只到 d=4.5、边框的平台从
-                // d=5.5 才开始，中间那一圈像素既拿不到边框（被 else 跳过）、填充
-                // 自己又只剩斜坡尾巴 —— 沿弧出一条 1px 的虚线暗缝，就是 12-17 用户
-                // 反馈的「进度弧有锯齿」。填充的平台外缘（d=5.0）与边框平台
-                // （d=5.5）重叠，canvas_put 本身是 alpha over，叠上去天然连续。
-                const unsigned ring_alpha =
-                    static_cast<unsigned>(ring_sum * 63.75F + 0.5F);
-                const unsigned solid_alpha =
-                    static_cast<unsigned>(solid_sum * 63.75F *
-                                              static_cast<float>(route_opa) / 255.0F +
-                                          0.5F);
-                if(ring_alpha > 0U) {
-                    canvas_put(x, y, ring_ink, ring_alpha);
-                }
-                if(solid_alpha > 0U) {
-                    canvas_put(x, y, route_ink, solid_alpha);
-                }
-            }
-        };
-        if(crosses_hole) {
-            paint_span(-outer_x, -inner_x);
-            paint_span(inner_x, outer_x);
-        } else {
-            paint_span(-outer_x, outer_x);
-        }
+// 进度条：方屏上一条贴边的直胶囊（12-30 起取代原来的 84° 进度弧）。
+// 圆屏只能沿边缘走一段弧；480 方屏四条边都是直的、边长又够，弧既占地方又读不出
+// 「还剩多少」，所以按用户要求改成直线条。参数全部来自手机端「主题设置 → 进度条」
+// （协议字段仍叫 progress_arc_*，含义见 moto_theme_style_t）：
+//   · progress_arc_pos：0 默认 / 4 右 = 贴右缘竖条，3 左 = 贴左缘竖条，
+//     1 上 / 2 下 = 横条。竖条自下而上填充、横条自左向右填充。
+//   · arc_margin_px：条带外缘距屏幕边缘 0..40，0 = 默认 17。
+//   · progress_arc_px：条身粗细 1..20，0 = 默认 10；progress_border_px：轨道每边
+//     比条身多出的宽度，0 = 默认 1.4。
+//   · progress_arc / progress_border / arc_dot_*：条身色、轨道色、端点圆点。
+// 填充段表示*已完成*里程。弧时代实心段是「剩余路程」（出发时满弧、随路程退场），
+// 直条按「填满」的直觉反过来，绿色那档才读得出进度在往前走。
+// 条长固定 = 画布边长 − 2×24，四条边共用同一个内缩，即「略小于方屏的边长」。
+// 画法只剩两条胶囊：整条轨道 + 已完成段，两端自然是半圆帽。直条的边要么水平要么
+// 竖直，抗锯齿只剩圆帽那一圈，canvas_capsule 自己按覆盖率落笔，不再需要弧那套
+// 胶囊 SDF + 2x2 超采样（12-24 为了斜边台阶写的整段注释到此作废）。
+void canvas_progress_bar() {
+    constexpr float kEndInset = 24.0F;      // 两端各内缩 → 条长 432（480 栅格）
+    constexpr float kDefaultMargin = 17.0F;  // 条带外缘默认距屏幕边缘
+    constexpr float kDefaultLine = 10.0F;    // 条身默认粗细（弧身是 8）
+    constexpr float kDefaultDot = 10.0F;     // 端点圆点默认直径
+    constexpr float kTrackGrow = 1.4F;       // 轨道每边比条身多出
+    const moto_theme_style_t &ts = active_theme_style();
+    const float side = static_cast<float>(MOTO_UI_CANVAS_WIDTH);
+    const float mid = side * 0.5F;
+    const float length = side - kEndInset * 2.0F;
+    const float reach = length * 0.5F;
+    const float line = ts.progress_arc_px > 0U
+        ? static_cast<float>(ts.progress_arc_px) : kDefaultLine;
+    const float margin = ts.arc_margin_px > 0U
+        ? static_cast<float>(ts.arc_margin_px) : kDefaultMargin;
+    const float grow = ts.progress_border_px > 0U
+        ? static_cast<float>(ts.progress_border_px) : kTrackGrow;
+    const float dot = ts.arc_dot_px > 0U
+        ? static_cast<float>(ts.arc_dot_px) : kDefaultDot;
+    const float half = line * 0.5F;
+    const bool horizontal = ts.progress_arc_pos == 1U || ts.progress_arc_pos == 2U;
+    // 贴左 / 贴上落在近侧，默认、右、下落在远侧。
+    const bool near_side = ts.progress_arc_pos == 3U || ts.progress_arc_pos == 1U;
+    const float cross = mid + (near_side ? -1.0F : 1.0F) *
+        (mid - margin - half - grow);
+    float done = classic_arc_progress * 0.01F;
+    if(done < 0.0F) done = 0.0F;
+    if(done > 1.0F) done = 1.0F;
+    // 设计色不能直出：565 取整 + 面板高亮度会偏色，moto_hud_tone 那档校正照旧，
+    // 手机端自定义的 0xRRGGBB 也走同一个旋钮，否则自定义色比默认色更花。
+    const std::uint32_t track_rgb = moto_hud_tone(
+        ts.progress_border != 0U ? ts.progress_border : 0xFFFFFFU);
+    const std::uint32_t fill_rgb = moto_hud_tone(
+        ts.progress_arc != 0U ? ts.progress_arc : 0xF1E7D6U);
+    const std::uint32_t dot_rgb = moto_hud_tone(
+        ts.arc_dot_color != 0U ? ts.arc_dot_color : fill_rgb);
+    const std::uint16_t track_ink = canvas_pixel(lv_color_hex(track_rgb));
+    const std::uint16_t fill_ink = canvas_pixel(lv_color_hex(fill_rgb));
+    const std::uint16_t dot_ink = canvas_pixel(lv_color_hex(dot_rgb));
+    float head_x = cross;
+    float head_y = cross;
+    if(horizontal) {
+        const float x0 = mid - reach;
+        canvas_capsule(x0, cross, mid + reach, cross, half + grow, track_ink, true);
+        if(done <= 0.001F) return;
+        const float to = x0 + length * done;
+        canvas_capsule(x0, cross, to, cross, half, fill_ink, true);
+        head_x = to;
+    } else {
+        // 竖条的起点在底部（y 大的一侧），进度往上爬。
+        const float y0 = mid + reach;
+        canvas_capsule(cross, y0, cross, mid - reach, half + grow, track_ink, true);
+        if(done <= 0.001F) return;
+        const float to = y0 - length * done;
+        canvas_capsule(cross, y0, cross, to, half, fill_ink, true);
+        head_y = to;
+    }
+    if(dot > 0.5F) {
+        // 端点圆点压在实心段头部（零长度胶囊 = 圆盘）。
+        canvas_capsule(head_x, head_y, head_x, head_y, dot * 0.5F, dot_ink, true);
     }
 }
 
@@ -5380,7 +5261,7 @@ void compositor_frame() {
     if(!static_3d && !speed_mode) {
         geo_collect();
     }
-    // 进度弧：深色主题都画（含 3D 夜）；3D 的弧不进静态层，逐带在 memcpy 之后
+    // 进度条：深色主题都画（含 3D 夜）；3D 的条不进静态层，逐带在 memcpy 之后
     // 压上去，进度变化无需重建地图。
     const bool arc_visible = classic_root != nullptr && classic_guidance_had;
     int band_index = 0;
@@ -5407,7 +5288,7 @@ void compositor_frame() {
                         sizeof(std::uint16_t) *
                             static_cast<std::size_t>(MOTO_UI_CANVAS_WIDTH) *
                             static_cast<std::size_t>(band_rows));
-            if(arc_visible) canvas_progress_arc();
+            if(arc_visible) canvas_progress_bar();
         } else {
             // 墨黑：整屏铺平底色，靠面板圆形遮罩收边（用户反馈删掉外圈黑边）。
             // 3D 夜：天空/地面两段底色本身就铺满整屏，不需要先 canvas_fill。
@@ -5444,8 +5325,8 @@ void compositor_frame() {
                                 static_cast<std::size_t>(band_rows));
             }
             if(arc_visible) {
-                // 进度弧只在导航引导存在时绘制；等待页只留主题背景。
-                canvas_progress_arc();
+                // 进度条只在导航引导存在时绘制；等待页只留主题背景。
+                canvas_progress_bar();
             }
         }
         const std::int64_t t2 = esp_timer_get_time();

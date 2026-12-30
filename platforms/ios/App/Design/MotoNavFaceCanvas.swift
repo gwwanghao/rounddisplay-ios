@@ -19,6 +19,9 @@ import SwiftUI
 ///             描边 0x520839、HUD 主色 0x6BEBFF
 struct MotoNavFaceCanvas: View {
     let ride: RoundFace.Ride
+    /// 手机端「主题设置 → 进度条」的参数（12-30：行程进度从边缘环改成直线条）。
+    /// 没设过的项留空值，由 `FaceProgressBar` 回落到本主题的绿/灰。
+    var arc = RoundFace.ArcStyle()
     /// 底部剩余米数字体描边宽度与颜色（主题设置 v6，0 = 固件默认 2px 黑）。
     var outlinePx: CGFloat = 2
     var outlineColor: Int = 0x000000
@@ -51,7 +54,6 @@ struct MotoNavFaceCanvas: View {
         // 240 − 环身半宽 7 − 贴屏内缩 4：最宽的近档环也不碰屏缘。
         static let ringMid: CGFloat = 229
         static let ringTrackW: CGFloat = 10
-        static let ringTripW: CGFloat = 4
         static let ringProgFarW: CGFloat = 10
         static let ringProgNearW: CGFloat = 14
         static let stageNearM: Double = 100
@@ -112,6 +114,7 @@ struct MotoNavFaceCanvas: View {
         ZStack {
             mapLayer
             ringLayer
+            progressBar
             hudLayer
         }
         .frame(width: K.canvas, height: K.canvas)
@@ -224,21 +227,15 @@ struct MotoNavFaceCanvas: View {
         }
     }
 
-    // MARK: 边缘环（固件 draw_edge_ring）
+    // MARK: 边缘环（固件 draw_edge_ring）与行程进度条
     //
-    // 方屏上仍走正圆：固件用的是圆弧图元，直译过来就是内切圆，四角留黑是预期
-    // 结果，不要改成沿面板轮廓的圆角矩形（那需要固件侧新增按周长参数化的描边）。
+    // 倒计时环在方屏上仍走正圆：固件用的是圆弧图元，直译过来就是内切圆，四角留黑
+    // 是预期结果，不要改成沿面板轮廓的圆角矩形（那需要固件侧新增按周长参数化的描边）。
+    // 行程进度 12-30 起不再是环——方屏四条边是直的，进度改成贴边的直线条。
 
     private var ringLayer: some View {
         Canvas { context, _ in
-            // 行程环（drawTripRing）：整圈「没走的」绿 4px +「已走的」灰。
-            strokeArc(&context, r: K.ringMid, width: K.ringTripW,
-                      from: 0, to: 360, color: col(C.tripLeft), rounded: false)
-            if tripShown > 0.002 {
-                strokeArc(&context, r: K.ringMid, width: K.ringTripW,
-                          from: 0, to: CGFloat(tripShown * 360),
-                          color: col(C.tripDone), rounded: false)
-            }
+            // 12-30：行程进度改走 `progressBar`（直线条），这里只剩路口倒计时环。
             // 倒计时环（drawRingProgress）：近路口 14px 橙、否则 10px 黄，两端圆头。
             if countOn && countShown > 0.002 {
                 let width = near ? K.ringProgNearW : K.ringProgFarW
@@ -281,6 +278,18 @@ struct MotoNavFaceCanvas: View {
                        style: StrokeStyle(lineWidth: width,
                                           lineCap: rounded ? .round : .butt))
         _ = rect
+    }
+
+    /// 行程进度直线条：几何与墨黑主题共用 `FaceProgressBar`（和固件同一条规则）。
+    /// 配色沿用本主题的两档——12-30 起条身 = *已走*（绿）、底槽 = 剩余（灰），
+    /// 与原行程环「绿 = 没走的」正好互换，这样进度条才符合「填满」的直觉。
+    /// 手机端设过进度条颜色 / 边框颜色时以设置为准（每个主题各存一份）。
+    private var progressBar: some View {
+        FaceProgressBar(style: arc,
+                        progress: CGFloat(tripShown),
+                        fallbackSolid: C.tripLeft,
+                        fallbackTrack: C.tripDone,
+                        defaultMargin: 22)
     }
 
     // MARK: HUD（车速 / 测速牌 / 车道 / 转向卡 / 路名 / 行程行）

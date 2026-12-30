@@ -379,7 +379,8 @@ void moto_nav_ui_set_theme_background(uint8_t theme, uint8_t mode,
                                       uint16_t color, const uint8_t *rgb565);
 
 /**
- * 手机端「主题设置」里的调色盘参数。颜色一律 0xRRGGBB，0 表示跟随主题
+ * 手机端「主题设置」里的调色盘参数（进度条那几项见结构体尾部注释）。颜色一律
+ * 0xRRGGBB，0 表示跟随主题
  * 默认值（因此「一键恢复默认」就是把整份结构清零）。theme 为 0 墨黑 /
  * 1/2（已删除的浅色主题）。Must be called on the UI task.
  */
@@ -388,7 +389,7 @@ typedef struct {
     uint8_t speed_border_enabled;  /* 当前车速是否画边框 */
     uint8_t position_border_px;    /* 当前位置标记边框粗细 0..8 */
     uint8_t speed_border_px;       /* 当前车速边框粗细 0..8 */
-    uint32_t progress_arc;         /* 进度弧 */
+    uint32_t progress_arc;         /* 进度条条身色 */
     uint32_t road_name;            /* 路名 */
     uint32_t route;                /* 路径 */
     uint32_t road_net;             /* 路网 */
@@ -398,6 +399,18 @@ typedef struct {
     uint32_t position_border;      /* 当前位置标记边框 */
     uint32_t speed;                /* 当前车速 */
     uint32_t speed_border;         /* 当前车速边框 */
+    /* 12-30：进度从 84° 弧改成贴边直线条，下面几项是它的几何与配色，取值范围与
+       手机端协议里的同名字段一致（ble_protocol.hpp 的 ThemeStyle）。一律 0 = 跟随
+       固件默认。追加在结构体尾部，旧的按位置初始化仍然对得上。
+       注意：把 BLE 包解到这份结构体的转接代码不在本源码树里，新增字段需要那边
+       一并抄过来，否则手机上调了没反应（条子会按默认画在右缘）。 */
+    uint8_t progress_arc_px;       /* 条身粗细 1..20，0 = 默认 10 */
+    uint8_t progress_border_px;    /* 轨道每边宽出 1..10，0 = 默认 1.4 */
+    uint32_t progress_border;      /* 轨道（未走段）颜色 */
+    uint8_t progress_arc_pos;      /* 0 默认右 / 1 上 / 2 下 / 3 左 / 4 右 */
+    uint8_t arc_margin_px;         /* 条带外缘距屏幕边缘 0..40，0 = 默认 17 */
+    uint8_t arc_dot_px;            /* 端点圆点直径 1..24，0 = 默认 10 */
+    uint32_t arc_dot_color;        /* 端点圆点颜色，0 = 跟随条身 */
 } moto_theme_style_t;
 
 void moto_nav_ui_set_theme_style(uint8_t theme,

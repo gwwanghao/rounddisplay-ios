@@ -58,6 +58,9 @@ struct ContentView: View {
             switch url.host {
             case "device":
                 sheet = .device
+            case "gateway":
+                // 主屏小组件「网关」：直接打开网关配置。
+                sheet = .gateway
             case "display":
                 // 主屏小组件「首页展示项」：直接打开方屏页面配置。
                 sheet = .display

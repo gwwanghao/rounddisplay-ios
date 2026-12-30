@@ -655,7 +655,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private func nativeFace(_ face: RoundFace) -> some View {
         Group {
             if face.theme == .motoNav, case let .ride(ride) = face.content {
-                MotoNavFaceCanvas(ride: ride)
+                MotoNavFaceCanvas(ride: ride, arc: face.arc)
             } else {
                 RoundFaceCanvas(face: face)
             }

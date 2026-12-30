@@ -35,8 +35,8 @@ struct RecentProvider: TimelineProvider {
     }
 }
 
-/// White dashboard in the spirit of car-control widgets: one row of tiles.
-/// White dashboard: one row of action tiles, no recent-place line.
+/// White dashboard in the spirit of car-control widgets: a grid of tiles.
+/// White dashboard: 中号 3×2 六块 tile、小号三行；没有「最近目的地」那一行。
 struct MiniSquareDisplayWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: RecentEntry
@@ -77,13 +77,23 @@ struct MiniSquareDisplayWidgetView: View {
         .foregroundStyle(widgetInk)
     }
 
-    /// 中号：三块 tile 横向排开，高度由小组件给（原来固定 64 再整体缩到 0.85，
-    /// 上下就空出一圈）。
+    /// 中号：3 列 × 2 行共六个常用入口。高度由小组件给（原来固定 64 再整体缩到
+    /// 0.85，上下就空出一圈）；两行之间留 8pt，图标和字号各收一档，否则六个键挤在
+    /// 一起会顶到 tile 边上。
     private var medium: some View {
-        HStack(spacing: 8) {
-            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, stacked: true)
-            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, stacked: true)
-            themeTile(stacked: true)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, stacked: true)
+                controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, stacked: true)
+                themeTile(stacked: true)
+            }
+            HStack(spacing: 8) {
+                controlTile(icon: "arrow.triangle.turn.up.right.diamond.fill",
+                            title: "演示", url: demoURL, stacked: true)
+                controlTile(icon: "dot.radiowaves.left.and.right",
+                            title: "设备", url: deviceURL, stacked: true)
+                controlTile(icon: "network", title: "网关", url: gatewayURL, stacked: true)
+            }
         }
         .padding(6)
     }
@@ -129,11 +139,12 @@ struct MiniSquareDisplayWidgetView: View {
     private func tileLabel(icon: String, title: String, stacked: Bool) -> some View {
         Group {
             if stacked {
-                VStack(spacing: 7) {
+                // 六个键排 3×2，每块 tile 比原来三键一行时矮一半，图标/字号各收一档。
+                VStack(spacing: 6) {
                     Image(systemName: icon)
-                        .font(.system(size: 21, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                     Text(title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .lineLimit(1)
                 }
             } else {
@@ -171,6 +182,10 @@ struct MiniSquareDisplayWidgetView: View {
     private var searchURL: URL { URL(string: "squaremini://search")! }
     private var displayURL: URL { URL(string: "squaremini://display")! }
     private var themeURL: URL { URL(string: "squaremini://theme/cycle")! }
+    /// 第二行三个入口，深链都由 ContentView.onOpenURL 接。
+    private var demoURL: URL { URL(string: "squaremini://demo")! }
+    private var deviceURL: URL { URL(string: "squaremini://device")! }
+    private var gatewayURL: URL { URL(string: "squaremini://gateway")! }
 }
 
 /// 小组件底：实白底板，不跟随壁纸也不做毛玻璃。
@@ -226,7 +241,7 @@ struct MiniSquareDisplayWidget: Widget {
         // 关掉系统默认内容边距，白底板才真的铺满整块，四周不会露出一圈系统底色。
         .contentMarginsDisabled()
         .configurationDisplayName("小方屏")
-        .description("主题、展示项与导航快捷入口。")
+        .description("导航、展示项、主题、演示、设备与网关六个快捷入口。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

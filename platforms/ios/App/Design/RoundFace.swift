@@ -95,21 +95,22 @@ struct RoundFace: Equatable {
     /// 方屏导航主题：只剩墨黑（0），与固件连线的 style 数值一致；线值 17 已归一为 0。
     var theme: FaceTheme = .ink
 
-    /// 进度弧的手机端主题设置（方位 / 粗细 / 边距 / 端点圆点）。
-    /// 12-24：预览必须和固件一致，固件的弧中心线半径、方位、线宽、圆点全部来自
-    /// 「主题设置」，这里原样带进来。声明必须放在 theme 之后，memberwise init 才
+    /// 进度条的手机端主题设置（方位 / 粗细 / 边距 / 端点圆点 / 配色）。
+    /// 12-24：预览必须和固件一致，这些值全部来自「主题设置」，这里原样带进来。
+    /// 12-30：进度改成直线条之后字段名沿用协议里的 `progress_arc_*`，语义见
+    /// `FaceProgressBar`。声明必须放在 theme 之后，memberwise init 才
     /// 允许 `RoundFace(content:theme:arc:)` 的调用顺序。
     var arc: ArcStyle = ArcStyle()
 
     struct ArcStyle: Equatable {
-        var position = 0        // 0 默认 / 1 上 / 2 下 / 3 左 / 4 右
-        var linePx: CGFloat = 5 // 弧身粗细（固件默认 5）
+        var position = 0         // 0 默认（右）/ 1 上 / 2 下 / 3 左 / 4 右
+        var linePx: CGFloat = 0  // 条身粗细，0 = 跟随主题默认（10）
         var borderPx: CGFloat = 0
         var marginPx: CGFloat = 0
-        var dotPx: CGFloat = 10 // 端点圆点直径（固件默认 10）
-        var solidHex = 0xF1E7D6
-        var borderHex = 0xFFFFFF
-        var dotHex = 0          // 0 = 跟随弧身色
+        var dotPx: CGFloat = 10  // 端点圆点直径
+        var solidHex: Int?       // nil = 跟随主题默认
+        var borderHex: Int?      // nil = 跟随主题默认
+        var dotHex = 0           // 0 = 跟随条身色
     }
 
     /// ESP-Mosaico panel: 480 × 480 CO5300 at 2.16", square with rounded
@@ -188,7 +189,7 @@ extension RoundFace {
         }
     }
 
-    /// 把手机端「主题设置 → 进度弧」原样搬进预览；没设置过的项跟随固件默认。
+    /// 把手机端「主题设置 → 进度条」原样搬进预览；没设置过的项跟随固件默认。
     @MainActor
     static func arcStyle(for model: AppModel, theme: FaceTheme) -> ArcStyle {
         var arc = ArcStyle()
@@ -448,6 +449,7 @@ struct RoundFaceView: View {
             ZStack {
                 if face.theme == .motoNav, case let .ride(ride) = face.content {
                     MotoNavFaceCanvas(ride: ride,
+                                      arc: face.arc,
                                       buildingsVisible: buildingsVisible,
                                       mapMinimal: mapMinimal)
                 } else {
@@ -462,6 +464,91 @@ struct RoundFaceView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .environment(\.colorScheme, .dark)
+    }
+}
+
+// MARK: - 直线进度条（墨黑与 MotoNav 两个预览共用）
+
+/// 方屏 480 栅格上的直线进度条，与固件 `canvas_progress_bar()` 同一套几何。
+///
+/// 12-30：圆屏时代进度是一条 84° 的弧；方屏边长够长、四条边又是直的，弧既占地方又
+/// 读不出剩余量，所以改成直条。条长固定 432（= 480 − 2×24，略小于方屏边长），沿所
+/// 选边居中。
+///
+/// · `position`：0 默认 / 4 右 = 贴右缘竖条，3 左 = 贴左缘竖条，1 上 / 2 下 = 横条。
+///   竖条自下而上填充、横条自左向右填充，表示*已完成*里程。
+/// · `marginPx`：条带外缘距屏幕边缘的像素（0 = 默认边距，见 `defaultMargin`）。
+/// · `linePx`：条身粗细（0 = 默认 10）；`borderPx`：条外面那圈轨道的宽度。
+/// · `solidHex` / `borderHex`：条身色 / 轨道色，nil = 跟随调用方给的主题默认色。
+/// · `dotPx` / `dotHex`：跟着头部走的端点圆点。
+struct FaceProgressBar: View {
+    let style: RoundFace.ArcStyle
+    /// 0…1，已完成比例。
+    let progress: CGFloat
+    /// 主题没显式配色时的条身 / 轨道色（0xRRGGBB）。
+    let fallbackSolid: Int
+    let fallbackTrack: Int
+    /// 手机端没设「距屏幕边缘」时用的默认边距。MotoNav 要 22（贴右缘的条子
+    /// 不能压到 r229 的倒计时环），墨黑沿用方屏弧原来的 17。
+    var defaultMargin: CGFloat = 17
+
+    static let length: CGFloat = RoundFace.canvas - 48
+    static let defaultLine: CGFloat = 10
+
+    var body: some View {
+        Canvas { context, _ in
+            let side = RoundFace.canvas
+            let mid = side / 2
+            let line = style.linePx > 0 ? style.linePx : Self.defaultLine
+            let border = max(style.borderPx, 0)
+            let inset = style.marginPx > 0 ? style.marginPx : defaultMargin
+            // 条带（含轨道）的半宽，cross 就是中心线到屏幕边的距离。
+            let outer = line / 2 + border
+            let horizontal = style.position == 1 || style.position == 2
+            // 贴左 / 贴上落在近侧，其余（默认、右、下）落在远侧。
+            let near = style.position == 3 || style.position == 1
+            let cross = near ? inset + outer : side - inset - outer
+            let band = horizontal
+                ? CGRect(x: mid - Self.length / 2, y: cross - outer,
+                         width: Self.length, height: outer * 2)
+                : CGRect(x: cross - outer, y: mid - Self.length / 2,
+                         width: outer * 2, height: Self.length)
+            let p = min(1, max(0, progress))
+            let fill = horizontal
+                ? CGRect(x: band.minX, y: band.minY,
+                         width: band.width * p, height: band.height)
+                : CGRect(x: band.minX, y: band.maxY - band.height * p,
+                         width: band.width, height: band.height * p)
+            let track = rgb(style.borderHex ?? fallbackTrack, borderSet ? 1 : 0.34)
+            context.fill(Path(roundedRect: band, cornerRadius: outer), with: .color(track))
+            guard p > 0.001 else { return }
+            let solidHex = style.solidHex ?? fallbackSolid
+            context.fill(Path(roundedRect: fill, cornerRadius: min(line / 2, fill.width / 2,
+                                                                  fill.height / 2)),
+                         with: .color(rgb(solidHex, 1)))
+            // 端点圆点：贴在实心段的头部（竖条朝上、横条朝右）。
+            if style.dotPx > 0.5 {
+                let r = style.dotPx / 2
+                let cx = horizontal ? fill.maxX : cross
+                let cy = horizontal ? cross : fill.minY
+                context.fill(Path(ellipseIn: CGRect(x: cx - r, y: cy - r,
+                                                    width: r * 2, height: r * 2)),
+                             with: .color(rgb(style.dotHex != 0 ? style.dotHex : solidHex, 1)))
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+    }
+
+    /// 手机端设过边框（粗细或颜色）时轨道才满不透明，否则按 34% 淡出当底槽。
+    private var borderSet: Bool {
+        style.borderPx > 0.05 || style.borderHex != nil
+    }
+
+    private func rgb(_ hex: Int, _ opacity: Double) -> Color {
+        Color(red: Double((hex >> 16) & 0xFF) / 255,
+              green: Double((hex >> 8) & 0xFF) / 255,
+              blue: Double(hex & 0xFF) / 255)
+            .opacity(opacity)
     }
 }
 
@@ -508,7 +595,9 @@ struct FaceMetrics {
 
     static let ink = FaceMetrics(
         distanceBaseline: 199, glyphCenterY: 154,
-        laneY: 88, laneSpacing: 48, laneCells: true,
+        // 12-30：车道块加宽（间距 48 → 60），五车道整块从 242 撑到 306，
+        // 箭头之间不再挤成一团；亮起的格子底板同步 58 → 70，留白关系不变。
+        laneY: 88, laneSpacing: 60, laneCells: true,
         laneGlyphScale: 1, laneGlyphStroke: 6,
         signalY: 183, discY: 276, camera: CGPoint(x: 337, y: 247),
         zoneY: 404, vehicleY: 316,
@@ -988,7 +1077,7 @@ struct RoundFaceCanvas: View {
                 laneStrip(ride)
             }
             distanceRow(ride)
-            progressArc(ride)
+            progressBar(ride)
             if ride.signal != .none {
                 signalDisc(ride)
             }
@@ -1286,7 +1375,7 @@ struct RoundFaceCanvas: View {
                 let lit = laneLit(ride, index: index)
                 if M.laneCells, lit {
                     let street = theme.usesStreetLayout
-                    let cellWidth: CGFloat = min(58, M.laneSpacing * 1.28)
+                    let cellWidth: CGFloat = min(70, M.laneSpacing * 1.28)
                     let cell = CGRect(x: cx - cellWidth / 2,
                                       y: M.laneY - (street ? 22 : 20),
                                       width: cellWidth,
@@ -1511,102 +1600,19 @@ struct RoundFaceCanvas: View {
         }
     }
 
-    // MARK: 进度弧（与固件 arc_shape / canvas_progress_arc 逐项对应）
+    // MARK: 进度条（与固件 canvas_progress_bar 逐项对应）
 
-    /// 12-24：这里原先画的是「r212 · 112° · 16px 带辉光的胶囊弧」，和固件完全不是
-    /// 一回事（固件是 r216.5、跨度 84°、弧身 5px、无辉光、带端点圆点）。现在按固件
-    /// `arc_shape()` 的同一套几何重画，并吃手机端主题设置（方位 / 粗细 / 边距 / 圆点）。
-    ///
-    /// 固件角度约定：屏幕坐标 y 向下、顺时针为正；弧段占 [arc_start - 84, arc_start]，
-    /// 实心段表示*剩余*路程，端头 head 从右端往左退。
+    /// 12-30：方屏 480 边长够长、底部又是平的，原来那条 84° 的弧读不出「还剩多少」，
+    /// 按用户要求改成一条直的进度条。几何、方位、配色和端点圆点全部走共用的
+    /// `FaceProgressBar`，墨黑这边只负责给出主题默认色（象牙白条身 + 纯白轨道）。
     @ViewBuilder
-    private func progressArc(_ ride: RoundFace.Ride) -> some View {
-        let progress = CGFloat(min(1_000, max(0, ride.progressPermille))) / 1_000
-        let a = face.arc
-        Canvas { context, _ in
-            let span: CGFloat = 84
-            let half = a.linePx / 2
-            let line = a.borderPx / 2
-            let ramp: CGFloat = 1.4
-            let bandOuter: CGFloat = a.borderPx > 0.05
-                ? (half + line) + line + 0.5 * ramp
-                : half + ramp
-            // 方位：0 默认 / 1 上 / 2 下 / 3 左 / 4 右 —— 中心分别落在 270/90/180/0°。
-            let center: CGFloat
-            switch a.position {
-            case 1: center = 270
-            case 2: center = 90
-            case 3: center = 180
-            case 4: center = 0
-            default: center = 270
-            }
-            let arcStart = center + span / 2
-            // 距屏幕边缘的距离：0 = 默认（方屏弧中心线半径 223，即距边 17）。
-            let margin = a.marginPx > 0 ? a.marginPx : (240 - 223 - bandOuter)
-            let mid = 240 - margin - bandOuter
-            let pathFrom = arcStart - span + half / mid * 57.2958
-            let pathTo = arcStart - half / mid * 57.2958
-            let head = pathFrom + (pathTo - pathFrom) * (1 - progress)
-
-            func arcPath(_ from: CGFloat, _ to: CGFloat) -> Path {
-                var path = Path()
-                var first = true
-                var degrees = from
-                while degrees < to {
-                    appendArcPoint(&path, degrees: degrees, radius: mid, first: &first)
-                    degrees += 1
-                }
-                appendArcPoint(&path, degrees: to, radius: mid, first: &first)
-                return path
-            }
-
-            let solid = Color(red: Double((a.solidHex >> 16) & 0xFF) / 255,
-                              green: Double((a.solidHex >> 8) & 0xFF) / 255,
-                              blue: Double(a.solidHex & 0xFF) / 255)
-            // 常驻弧框（手机端显式设了边框才画）。
-            if a.borderPx > 0.05 {
-                let ring = Color(red: Double((a.borderHex >> 16) & 0xFF) / 255,
-                                 green: Double((a.borderHex >> 8) & 0xFF) / 255,
-                                 blue: Double(a.borderHex & 0xFF) / 255)
-                context.stroke(arcPath(pathFrom, pathTo),
-                               with: .color(ring),
-                               style: StrokeStyle(lineWidth: a.linePx + a.borderPx * 2,
-                                                  lineCap: .round))
-            }
-            // 实心段 = 剩余路程。
-            if head > pathFrom + 0.01 {
-                context.stroke(arcPath(pathFrom, head),
-                               with: .color(solid),
-                               style: StrokeStyle(lineWidth: a.linePx, lineCap: .round))
-                // v5：端点圆点，跟着 head 走。
-                if a.dotPx > 0.5 {
-                    let rad = head * .pi / 180
-                    let dotHex = a.dotHex != 0 ? a.dotHex : a.solidHex
-                    let dotColor = Color(red: Double((dotHex >> 16) & 0xFF) / 255,
-                                         green: Double((dotHex >> 8) & 0xFF) / 255,
-                                         blue: Double(dotHex & 0xFF) / 255)
-                    let r = a.dotPx / 2
-                    let rect = CGRect(x: 240 + mid * cos(rad) - r,
-                                      y: 240 + mid * sin(rad) - r,
-                                      width: r * 2, height: r * 2)
-                    context.fill(Path(ellipseIn: rect), with: .color(dotColor))
-                }
-            }
-        }
-        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
-    }
-
-    private func appendArcPoint(_ path: inout Path, degrees: CGFloat,
-                                radius: CGFloat, first: inout Bool) {
-        let radians = degrees * .pi / 180
-        let point = CGPoint(x: 240 + radius * cos(radians),
-                            y: 240 + radius * sin(radians))
-        if first {
-            path.move(to: point)
-            first = false
-        } else {
-            path.addLine(to: point)
-        }
+    private func progressBar(_ ride: RoundFace.Ride) -> some View {
+        FaceProgressBar(
+            style: face.arc,
+            progress: CGFloat(min(1_000, max(0, ride.progressPermille))) / 1_000,
+            fallbackSolid: 0xF1E7D6,
+            fallbackTrack: 0xFFFFFF
+        )
     }
 
     // MARK: Signal disc (墨黑 76,183 · 街景 66,240)
@@ -1714,10 +1720,10 @@ struct RoundFaceCanvas: View {
         .position(x: 418, y: M.discY)
     }
 
-    // MARK: Zone speed card (墨黑 240,404 · 街景 240,412) · 240×64 rx18
+    // MARK: Zone speed card (墨黑 240,404 · 街景 240,412) · 300×64 rx18
 
     /// "均速 NN" + divider + "限速 NN" with 22 px labels and 28 px semibold
-    /// digits on one baseline (cy+2, digits +3); progress bar 192×5 at cy+18.
+    /// digits on one baseline (digits +3); progress bar 252×5 at cy+18.
     /// The limit number always keeps the primary ink; the average and bar go
     /// red when over the zone limit.
     private func zoneCard(_ ride: RoundFace.Ride) -> some View {
@@ -1733,6 +1739,11 @@ struct RoundFaceCanvas: View {
         let avgWidth = Self.textWidth(avgText, font: digitFont)
         let labelRight = Self.textWidth("限速 ", font: labelFont)
         let limitWidth = Self.textWidth(limitText, font: digitFont)
+        // 12-30：顶部车道块加宽之后，这块限速信息同步加长（240 → 300）。文字组整体
+        // 右移半个增量（30）保持原来的左右留白，进度条从 192 拉到 252、中心跟着挪。
+        let cardWidth: CGFloat = 300
+        let shift: CGFloat = (cardWidth - 240) / 2
+        let barWidth: CGFloat = 192 + (cardWidth - 240)
         return ZStack {
             RoundedRectangle(cornerRadius: 18).fill(P.zoneFill)
             RoundedRectangle(cornerRadius: 18).strokeBorder(P.zoneEdge, lineWidth: 1)
@@ -1758,16 +1769,17 @@ struct RoundFaceCanvas: View {
                     .foregroundStyle(P.text)
                     .position(x: 138 + labelRight + limitWidth / 2, y: 27.2)
             }
+            .offset(x: shift)
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 2.5).fill(P.barTrack)
                 RoundedRectangle(cornerRadius: 2.5)
                     .fill(averageOver ? P.red : P.green)
-                    .frame(width: max(5, 192 * progress))
+                    .frame(width: max(5, barWidth * progress))
             }
-            .frame(width: 192, height: 5)
-            .position(x: 120, y: 52.5)
+            .frame(width: barWidth, height: 5)
+            .position(x: 120 + shift, y: 52.5)
         }
-        .frame(width: 240, height: 64)
+        .frame(width: cardWidth, height: 64)
         .position(x: 240, y: M.zoneY)
     }
 }

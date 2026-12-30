@@ -487,13 +487,13 @@ struct ThemeStyleValues: Equatable {
     var timeFormat = 0  // 0 = 24 小时制；1 = 12 小时制
     var timeSize = 0    // 字号缩放百分比 50..200
     var timeColor = 0   // 0xRRGGBB
-    // v4 扩展：进度弧方位 + MotoNav 字号/元素显隐。
+    // v4 扩展：进度条方位 + MotoNav 字号/元素显隐。
     var progressArcPos = 0   // 0 默认 / 1 上 / 2 下 / 3 左 / 4 右
     var speedSize = 0        // 车速字号缩放 50..200（0 = 默认）
     var roadNameSize = 0     // 路名字号缩放 50..200（0 = 默认）
     var hideMask = 0         // bit0 车速 bit1 路名 bit2 转向箭头 bit3 剩余里程与红绿灯
                              // bit4 车道条 bit5 边缘环 bit6 测速牌
-    // v5 扩展：进度弧端点圆点、弧距边距离、MotoNav 地图配色。
+    // v5 扩展：进度条端点圆点、距屏幕边缘、MotoNav 地图配色。
     var arcDotPx = 0         // 端点圆点直径 1..24，0 = 固件默认（墨黑 10 / MotoNav 12）
     var arcMarginPx = 0      // 弧距屏幕边缘 0..40，0 = 固件默认
     var arcDotColor = 0      // 0xRRGGBB，0 = 跟随弧身色
@@ -835,7 +835,7 @@ enum ThemeSettingGroup: String, CaseIterable, Identifiable {
         case .background: return "背景"
         case .colors: return "地图与文字配色"
         case .marker: return "当前位置标记"
-        case .arc: return "进度弧"
+        case .arc: return "进度条"
         case .maneuver: return "转向箭头与剩余里程"
         case .speed: return "车速与字号"
         case .visibility: return "元素显隐"
@@ -848,7 +848,7 @@ enum ThemeSettingGroup: String, CaseIterable, Identifiable {
         case .background: return "photo"
         case .colors: return "paintpalette"
         case .marker: return "location.north.circle"
-        case .arc: return "circle.dotted"
+        case .arc: return "capsule.portrait"
         case .maneuver: return "arrow.turn.up.right"
         case .speed: return "speedometer"
         case .visibility: return "eye"
@@ -865,7 +865,7 @@ enum ThemeSettingGroup: String, CaseIterable, Identifiable {
         case .marker:
             return "自车位置箭头：填充色、边框色与边框粗细。边框粗细 0＝默认。"
         case .arc:
-            return "进度弧从出发时的满弧开始，随剩余路程缩短。位置与线宽 0＝跟随固件默认。"
+            return "方屏进度是一条贴边的直线条：条身表示已完成里程，位置默认贴右缘。上下左右、距屏幕边缘、粗细与配色都可调，0 / 留白＝跟随固件默认。"
         case .maneuver:
             return "转向图标与剩余里程数字的大小（百分比缩放，100%＝默认）以及剩余里程的文字描边。"
         case .speed:
@@ -1092,10 +1092,10 @@ struct ThemeStyleRowsView: View {
         }
     }
 
-    /// 基础配色：进度弧 / 路名 / 路径 / 路网 / 转向箭头 / 剩余米数。
+    /// 基础配色：进度条 / 路名 / 路径 / 路网 / 转向箭头 / 剩余米数。
     private func paletteRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
         VStack(spacing: 8) {
-            colorRow("进度弧颜色", theme: theme, hex: style.progressArc) { hex in
+            colorRow("进度条颜色", theme: theme, hex: style.progressArc) { hex in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.progressArc = hex }
             }
             colorRow("路名颜色", theme: theme, hex: style.roadName) { hex in
@@ -1136,24 +1136,35 @@ struct ThemeStyleRowsView: View {
         }
     }
 
-    /// 进度弧：颜色、弧身粗细、描边线宽与颜色、方位（0 = 跟随固件默认）。
+    /// 进度条：位置、距屏幕边缘、条身粗细、边框粗细与三档配色。
+    /// 12-30：方屏进度改成贴边直线条，MotoNav 也吃同一套参数（原来位置选择器只对
+    /// 墨黑开放），所以这里不再按 theme 分支。0 / 留白 = 跟随固件默认。
     private func arcRows(_ theme: Int, _ style: ThemeStyleValues) -> some View {
         VStack(spacing: 8) {
-            if theme != 20 {
-                Picker("进度弧位置", selection: Binding(
-                    get: { style.progressArcPos },
-                    set: { value in
-                        model.updateThemeStyle(theme: theme, draft: true) { $0.progressArcPos = value }
-                    }
-                )) {
-                    Text("默认").tag(0)
-                    Text("上").tag(1)
-                    Text("下").tag(2)
-                    Text("左").tag(3)
-                    Text("右").tag(4)
+            Picker("进度条位置", selection: Binding(
+                get: { style.progressArcPos },
+                set: { value in
+                    model.updateThemeStyle(theme: theme, draft: true) { $0.progressArcPos = value }
                 }
-                .pickerStyle(.segmented)
-                .font(.caption)
+            )) {
+                Text("默认右").tag(0)
+                Text("上").tag(1)
+                Text("下").tag(2)
+                Text("左").tag(3)
+                Text("右").tag(4)
+            }
+            .pickerStyle(.segmented)
+            .font(.caption)
+            pxRow("距屏幕边缘", theme: theme, value: style.arcMarginPx, range: 0 ... 40) { value in
+                model.updateThemeStyle(theme: theme, draft: true) { $0.arcMarginPx = value }
+            }
+            pxRow("进度条粗细", theme: theme,
+                  value: style.progressArcPx, defaultText: "默认",
+                  range: 0 ... 20) { value in
+                model.updateThemeStyle(theme: theme, draft: true) { $0.progressArcPx = value }
+            }
+            colorRow("进度条颜色", theme: theme, hex: style.progressArc) { hex in
+                model.updateThemeStyle(theme: theme, draft: true) { $0.progressArc = hex }
             }
             pxRow("端点圆点大小", theme: theme, value: style.arcDotPx, range: 0 ... 24) { value in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.arcDotPx = value }
@@ -1161,23 +1172,12 @@ struct ThemeStyleRowsView: View {
             colorRow("端点圆点颜色", theme: theme, hex: style.arcDotColor) { hex in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.arcDotColor = hex }
             }
-            pxRow("距屏幕边缘", theme: theme, value: style.arcMarginPx, range: 0 ... 40) { value in
-                model.updateThemeStyle(theme: theme, draft: true) { $0.arcMarginPx = value }
-            }
-            colorRow("进度弧颜色", theme: theme, hex: style.progressArc) { hex in
-                model.updateThemeStyle(theme: theme, draft: true) { $0.progressArc = hex }
-            }
-            pxRow("进度弧粗细", theme: theme,
-                  value: style.progressArcPx, defaultText: "默认",
-                  range: 0 ... 20) { value in
-                model.updateThemeStyle(theme: theme, draft: true) { $0.progressArcPx = value }
-            }
-            pxRow("进度弧边框粗细", theme: theme,
+            pxRow("进度条边框粗细", theme: theme,
                   value: style.progressBorderPx, defaultText: "默认",
                   range: 0 ... 10) { value in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.progressBorderPx = value }
             }
-            colorRow("进度弧边框颜色", theme: theme, hex: style.progressBorder) { hex in
+            colorRow("进度条边框颜色", theme: theme, hex: style.progressBorder) { hex in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.progressBorder = hex }
             }
         }
@@ -1245,7 +1245,7 @@ struct ThemeStyleRowsView: View {
             hideToggle("显示转向箭头", bit: 2, theme: theme, style: style)
             hideToggle("显示剩余里程与红绿灯", bit: 3, theme: theme, style: style)
             hideToggle("显示车道条", bit: 4, theme: theme, style: style)
-            hideToggle("显示进度弧／边缘进度环", bit: 5, theme: theme, style: style)
+            hideToggle("显示进度条", bit: 5, theme: theme, style: style)
             hideToggle("显示测速牌", bit: 6, theme: theme, style: style)
             if theme == 20 {
                 hideToggle("显示电量", bit: 7, theme: theme, style: style)
@@ -1311,7 +1311,7 @@ struct ThemeStyleRowsView: View {
         }
     }
 
-    /// 像素量步进器（进度弧圆点直径、弧距边缘距离等）。
+    /// 像素量步进器（圆点直径、条身粗细、距屏幕边缘等）。
     private func pxRow(_ title: String, theme: Int, value: Int, range: ClosedRange<Int>,
                        set: @escaping (Int) -> Void) -> some View {
         Stepper(value: Binding(
