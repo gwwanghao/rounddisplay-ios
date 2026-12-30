@@ -46,6 +46,11 @@ struct MotoNavFaceCanvas: View {
         static let camRingR: CGFloat = 31
         static let camRedR: CGFloat = 29
         static let camWhiteR: CGFloat = 23
+        // 当前位置游标的落点 = 地图投影锚点，不是路线折线的第一个点。
+        // RoundFace.projectedRoute 把 route_view_origin（= 骑手位置）投到
+        // RoundFace.vehicle(theme)；本主题 usesStreetLayout 为 false，所以是 (240, 316)，
+        // 墨黑那侧的 positionDart 画的也是 (240, FaceMetrics.ink.vehicleY) = (240, 316)。
+        static let riderY: CGFloat = 316
         // 12-30 四轮：车道块整块上移（与墨黑同一诉求），并按墨黑的 60px 间距比例
         // 放宽单格上限，五车道不再挤在 210 里。
         // 12-30 五轮：这版一度也跟墨黑同步再上移 12（90 → 78 / 100 → 88），核查后
@@ -256,14 +261,16 @@ struct MotoNavFaceCanvas: View {
     /// 落点在车头锚点（480 方屏分支 kClassicRiderX/Y 233,308）。本视图此前只画了地图四层
     /// （底色 / 建筑 / 路网 / 路线），没有这枚车标，所以演示页看不到当前位置。
     /// 这里不需要再转角度：projectedRoute 已经把整条路线按 heading 旋转过，路线里的
-    /// 「上」就是车头方向。落点取 route 的第一个投影点（它就是投影原点 = 车头），
-    /// 没有路线时按固件同语义整枚隐藏，不落到默认坐标上凭空多出一个箭头。
+    /// 「上」就是车头方向。落点取投影锚点 (240, 316) 而不是 route 的第一个点 ——
+    /// nav_core.cpp 的 kBehindRiderM = 55 让折线从骑手后方 55 m 起画（按 0.587 px/m
+    /// 折到屏上就是偏低约 32 px），锚点才是骑手自己。没有路线时整枚隐藏，
+    /// 不凭空多出一个箭头，与固件 has_route_view 的语义一致。
     /// 尺寸照固件 layout 0 档：half px(10)、tip = half + 4、tail 5，外框各 +2。
     private var positionMarker: some View {
         guard ride.route.count >= 2 else { return AnyView(EmptyView()) }
         return AnyView(
             Canvas { context, _ in
-                let p = ride.route[0]
+                let p = CGPoint(x: K.cx, y: K.riderY)
                 func tri(_ half: CGFloat, _ tip: CGFloat, _ tail: CGFloat, _ hex: Int) {
                     var path = Path()
                     path.move(to: CGPoint(x: p.x, y: p.y - tip))
