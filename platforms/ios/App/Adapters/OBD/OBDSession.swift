@@ -73,6 +73,10 @@ final class OBDSession: NSObject, ObservableObject {
     /// 0100 返回的 PID 支持位图（bit n 表示 PID n 支持）。
     private var supportedMask: UInt32 = 0
     private var hasSupportedMask = false
+    /// 初始化期间是否见过盒子应答（ELM327 横幅或 "OK"），用来在拿不到位图时兜底。
+    private var sawELMBanner = false
+    private var sawCommandAccepted = false
+    private var deviceLabel = "OBD"
     private enum PendingKind { case initialize, pid, dtc, readiness, clearDTC }
 
     private static let initSequence = [
@@ -129,9 +133,6 @@ final class OBDSession: NSObject, ObservableObject {
         wantsReadiness = true
     }
 
-    /// 当前是否已连上并能读到数据。
-    var hasLiveData: Bool { status.isReady && !samples.isEmpty }
-
     // MARK: - 命令调度
 
     private func enqueue(_ commands: [String], kind: PendingKind) {
@@ -144,12 +145,15 @@ final class OBDSession: NSObject, ObservableObject {
         guard !commandQueue.isEmpty else {
             awaiting = false
             responseDeadline = nil
+            finishInitialization()
             return
         }
         let command = commandQueue.removeFirst()
         lastCommand = command
         awaiting = true
-        responseDeadline = Date().addingTimeInterval(1.5)
+        // ATZ 要复位芯片并做总线初始化，0100 首查要唤醒 CAN，1.5 秒对慢盒子偏短。
+        let budget: TimeInterval = (command == "ATZ" || command == "0100") ? 4.0 : 2.0
+        responseDeadline = Date().addingTimeInterval(budget)
         send(command)
     }
 
@@ -164,6 +168,20 @@ final class OBDSession: NSObject, ObservableObject {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.tick() }
         }
+    }
+
+    private func markReady() {
+        status = .ready(deviceLabel)
+        startPolling()
+    }
+
+    /// 初始化队列跑完却没拿到 0100 位图时也要开始轮询：不少克隆盒不回答 0100，
+    /// 但 010C 之类是正常可读的，不能因此把整车判成不支持。
+    private func finishInitialization() {
+        guard !status.isReady else { return }
+        guard case .initializing = status else { return }
+        guard sawELMBanner || sawCommandAccepted else { return }
+        markReady()
     }
 
     private func tick() {
@@ -192,25 +210,47 @@ final class OBDSession: NSObject, ObservableObject {
     // MARK: - 响应解析
 
     private func handle(text raw: String) {
-        let normalized = raw.replacingOccurrences(of: "\r", with: "\n")
-            .replacingOccurrences(of: " ", with: "")
+        let normalized = raw.replacingOccurrences(of: " ", with: "")
             .replacingOccurrences(of: "\t", with: "")
+            .replacingOccurrences(of: ">", with: "")
         guard !normalized.isEmpty else { return }
-        // 去掉命令回显。
-        if normalized == lastCommand { return }
-        if normalized.contains("NO DATA") {
+        // 回显可能是独立一行，也可能和响应挤在同一行；提示符 ">" 上面已去掉。
+        var payload = normalized
+        if !lastCommand.isEmpty, payload.hasPrefix(lastCommand) {
+            payload = String(payload.dropFirst(lastCommand.count))
+        }
+        guard !payload.isEmpty else { return }
+        // 空格被去掉了，所以这些判断必须用连写形式，否则永远命中不了。
+        if payload.contains("NODATA") {
             finishPending(supported: false)
             return
         }
-        if normalized.contains("UNABLE TO CONNECT") || normalized.contains("BUS INIT") {
-            fail("OBD 盒通信失败：\(normalized)")
+        if payload.contains("UNABLETOCONNECT") || payload.contains("UNABLETOSEND") {
+            fail("OBD 盒通信失败：\(payload)")
             return
         }
-        if normalized.hasPrefix("AT") {
-            handleATResponse(normalized)
+        if payload.contains("BUSINIT") {
+            // 总线还在初始化，属于正常过程，继续等真正的响应。
             return
         }
-        let bytes = normalized.compactMap { UInt8(String($0), radix: 16) }
+        // 开了扩展数据格式的盒子会给每帧加 "0:02:" 这类前缀，冒号本身不是十六进制，
+        // 但前缀里的 0/2 会被当成数据字节，必须先截掉。
+        if let last = payload.lastIndex(of: ":") {
+            payload = String(payload[payload.index(after: last)...])
+            guard !payload.isEmpty else { return }
+        }
+        if payload.contains("BUSY") {
+            // 盒子说忙就等超时后由队列自己重试，别把这条当成一次有效应答。
+            return
+        }
+        // 回显剥掉后，应答行往往只剩 "OK" 或 "ELM327v1.5"，都不以 AT 开头，
+        // 所以这两类要单独放行，不能只认 AT 前缀。
+        if payload.contains("ELM327") || payload == "OK" || payload.hasPrefix("OK")
+            || payload.hasPrefix("AT") {
+            handleATResponse(payload)
+            return
+        }
+        let bytes = payload.compactMap { UInt8(String($0), radix: 16) }
         guard bytes.count >= 2 else { return }
         switch pendingKind {
         case .pid: handlePID(bytes)
@@ -221,7 +261,13 @@ final class OBDSession: NSObject, ObservableObject {
             pendingCommandDone()
             wantsDTC = true
         case .initialize:
-            pendingCommandDone()
+            // 0100 排在初始化序列里，但它是一条 Mode 01 查询。不按位图处理的话
+            // 支持表永远为空，也就永远不会开始轮询。
+            if lastCommand == "0100", bytes[0] == 0x41 {
+                handlePID(bytes)
+            } else {
+                pendingCommandDone()
+            }
         }
     }
 
@@ -235,6 +281,7 @@ final class OBDSession: NSObject, ObservableObject {
         if text.contains("ELM327") {
             adapterVersion = text
             protocolName = "ELM327"
+            sawELMBanner = true
             pendingCommandDone()
             return
         }
@@ -249,6 +296,7 @@ final class OBDSession: NSObject, ObservableObject {
             return
         }
         if text.contains("OK") {
+            sawCommandAccepted = true
             pendingCommandDone()
             return
         }
@@ -260,9 +308,11 @@ final class OBDSession: NSObject, ObservableObject {
             finishPending(supported: false)
             return
         }
-        let pid = String(format: "%02X", bytes[1])
+        // 目录、samples 字典和 UI 查表用的都是四位 id（"010C"），这里必须补齐前缀，
+        // 否则读到的值存成 "0C"，页面按 "010C" 取不到，只能显示未支持。
+        let pid = "01" + String(format: "%02X", bytes[1])
         let data = Array(bytes.dropFirst(2))
-        if pid == "00" {
+        if bytes[1] == 0x00 {
             // 支持位图：41 00 + 4 字节掩码（每个字节覆盖 8 个 PID）。
             var mask: UInt32 = 0
             for (index, byte) in data.prefix(4).enumerated() {
@@ -271,8 +321,7 @@ final class OBDSession: NSObject, ObservableObject {
             supportedMask = mask
             hasSupportedMask = true
             finishPending(supported: true)
-            status = .ready(peripheral?.name ?? "OBD")
-            startPolling()
+            markReady()
             return
         }
         guard let info = OBDPIDCatalog.info(for: pid) else {
@@ -501,7 +550,8 @@ extension OBDSession: CBCentralManagerDelegate {
         _ central: CBCentralManager, didConnect peripheral: CBPeripheral
     ) {
         Task { @MainActor in
-            self.status = .initializing(peripheral.name ?? "OBD")
+            self.deviceLabel = peripheral.name ?? "OBD"
+            self.status = .initializing(self.deviceLabel)
             peripheral.delegate = self
             peripheral.discoverServices(nil)
         }
@@ -572,6 +622,10 @@ extension OBDSession: CBPeripheralDelegate {
             // 先跑一遍初始化序列，逐条等回应。
             self.commandQueue = Self.initSequence
             self.pendingKind = .initialize
+            self.sawELMBanner = false
+            self.sawCommandAccepted = false
+            self.hasSupportedMask = false
+            self.supportedMask = 0
             self.awaiting = false
             self.sendNext()
         }
@@ -585,7 +639,8 @@ extension OBDSession: CBPeripheralDelegate {
         let text = String(data: value, encoding: .utf8) ?? ""
         Task { @MainActor in
             self.rxBuffer += text
-            while let index = self.rxBuffer.firstIndex(of: "\n") {
+            // 很多 ELM327 克隆盒只用 \r 结尾，按 \n 切会一行都取不出来。
+            while let index = self.rxBuffer.firstIndex(where: { $0 == "\n" || $0 == "\r" }) {
                 let line = String(self.rxBuffer[self.rxBuffer.startIndex..<index])
                 self.rxBuffer.removeSubrange(self.rxBuffer.startIndex...index)
                 self.handle(text: line)

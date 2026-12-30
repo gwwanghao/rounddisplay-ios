@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Glimpse mark as a resolution-independent shape.
 struct MotoMarkShape: Shape {
-    enum Part { case all, ring, route, arrow }
+    enum Part { case all, ring, route }
     var part: Part = .all
 
     func path(in rect: CGRect) -> Path {
@@ -12,9 +12,6 @@ struct MotoMarkShape: Shape {
         }
         if part == .all || part == .route {
             path.addPath(Path(MotoMarkGeometry.path(MotoMarkGeometry.routeOutline(), in: rect)))
-        }
-        if part == .all || part == .arrow {
-            path.addPath(Path(MotoMarkGeometry.path(MotoMarkGeometry.arrow(), in: rect)))
         }
         return path
     }
@@ -31,7 +28,7 @@ struct MotoMark: View {
     }
 }
 
-/// Mark + "roundDisplay" wordmark.
+/// Mark + "小方屏" wordmark.
 struct MotoLockup: View {
     var height: CGFloat = 22
     var color: Color = Moto.ink
@@ -40,7 +37,7 @@ struct MotoLockup: View {
         HStack(spacing: height * 0.38) {
             MotoMark(color: color)
                 .frame(width: height, height: height)
-            Text("roundDisplay")
+            Text("小方屏")
                 .font(.system(size: height * 0.78, weight: .bold))
                 .tracking(-height * 0.015)
                 .foregroundStyle(color)
@@ -48,7 +45,7 @@ struct MotoLockup: View {
                 .minimumScaleFactor(0.7)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("roundDisplay")
+        .accessibilityLabel("小方屏")
         .accessibilityAddTraits(.isHeader)
     }
 }

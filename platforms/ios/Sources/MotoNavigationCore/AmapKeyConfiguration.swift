@@ -9,7 +9,7 @@ public enum AmapKeyError: LocalizedError {
 }
 
 public enum AmapKeyConfiguration {
-    public static let defaultsKey = "MotoGPS.AmapKey.v1"
+    public static let defaultsKey = "SquareMini.AmapKey.v1"
 
     public static func normalizedKey(_ input: String) -> String? {
         let key = input.trimmingCharacters(in: .whitespacesAndNewlines)

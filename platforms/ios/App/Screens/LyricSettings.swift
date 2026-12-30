@@ -75,7 +75,7 @@ struct MotoLyricStyle: Codable, Equatable {
 /// 歌词样式落盘：整份存一个 JSON，和页面顺序那份一个路子。
 enum LyricStyleStore {
     static let defaults = UserDefaults.standard
-    private static let key = "rounddisplay.LyricStyle.v1"
+    private static let key = "squaredisplay.LyricStyle.v1"
 
     static var style: MotoLyricStyle {
         get {
@@ -102,8 +102,6 @@ struct LyricStyleSettingsView: View {
         List {
             Section {
                 preview
-            } footer: {
-                Text("预览按方屏的比例画的：上边是当前句，下边是下一句。方屏上歌词跟着播放进度滚动，颜色、字号、倾斜和间距都以这里的设置为准。")
             }
 
             Section {
@@ -117,7 +115,7 @@ struct LyricStyleSettingsView: View {
             } header: {
                 Text("字号与排布")
             } footer: {
-                Text("方屏的字形是预先烘进固件的位图字体，只能在这三档里切换；下一句会自动比当前句小一档。")
+                Text("字形烘进固件，只有这三档；下一句自动小一档。")
             }
 
             Section {
@@ -163,8 +161,6 @@ struct LyricStyleSettingsView: View {
                     .foregroundStyle(Moto.inkSecondary)
             } header: {
                 Text("下一句")
-            } footer: {
-                Text("透明度低于 10% 在方屏上就只剩一层影子了，所以最低给到 10%。")
             }
 
             Section {
@@ -180,8 +176,6 @@ struct LyricStyleSettingsView: View {
                     .foregroundStyle(Moto.inkSecondary)
             } header: {
                 Text("悬浮倾斜")
-            } footer: {
-                Text("整块歌词绕圆心转一点角度，做出悬浮感。超过 12° 外侧的字会压到进度环上，所以上限是 12°。")
             }
 
             Section {
@@ -191,8 +185,6 @@ struct LyricStyleSettingsView: View {
             } footer: {
                 if !model.deviceReady {
                     Text("未连接方屏：连上后会把这份设置自动补发一次。")
-                } else {
-                    Text("修改后立即同步到方屏；旧固件收到会直接丢掉这条，不会有任何影响。")
                 }
             }
         }

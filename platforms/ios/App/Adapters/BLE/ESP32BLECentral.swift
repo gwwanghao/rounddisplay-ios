@@ -7,7 +7,7 @@ import Network
 import UIKit
 
 /// 主线程卡死检测：连续 2.5 秒没有执行任何主线程投递，就把最后一次打点
-/// 位置和主线程调用栈地址写进 motogps_diag.log。
+/// 位置和主线程调用栈地址写进 squaremini_diag.log。
 /// 历史教训：栈采样本身曾把「卡死」变成 SIGSEGV 闪退——采样路径里任何
 /// Swift 运行时调用（数组/字符串分配）在主线程冻结时都可能出事。所以这里
 /// 全部用预分配缓冲 + 手工写十六进制，且采样失败只会终止看门狗线程，绝不
@@ -435,25 +435,10 @@ struct BLEDeviceSnapshot: Equatable {
     var supportsActionCamera = false
     var supportsNotificationPage = false
     var supportsGtaTheme = false
-    var supportsCarousel = false
     var supportsThemeBackground = false
     var supportsNavFrameMirror = false
     var supportsDeviceSettings = false
     var supportsSettingsPage = false
-}
-
-enum BLECarouselError: LocalizedError {
-    case unsupported
-    case cancelled
-    case failed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .unsupported: return "方屏固件不支持照片轮播，请先更新固件。"
-        case .cancelled: return "已取消上传。"
-        case .failed(let message): return message
-        }
-    }
 }
 
 enum BLEThemeBackgroundError: LocalizedError {
@@ -888,12 +873,11 @@ final class ESP32BLECentral: NSObject {
         MainWatchdog.mark("ble \(text)")
     }
 
-    private static let restorationID = "org.example.motogps.central"
-    private static let knownPeripheralKey = "MotoGPS.KnownPeripheralIdentifier"
+    private static let knownPeripheralKey = "SquareMini.KnownPeripheralIdentifier"
     /// Whether the rider wants the display attached. `shouldMaintainConnection`
     /// is memory-only, so without this the flag dies with every relaunch and
     /// only an explicit connect() from the UI can revive it.
-    private static let connectionDesiredKey = "MotoGPS.ConnectionDesired"
+    private static let connectionDesiredKey = "SquareMini.ConnectionDesired"
     /// The terminal only learns that the rider rotated the phone from these
     /// snapshots, so the merge window is the follow latency: 5 Hz needed four
     /// or five samples to absorb a turn even though the terminal interpolates
@@ -934,8 +918,6 @@ final class ESP32BLECentral: NSObject {
     /// 表情页轮播勾选（bit0..8）与待补发标记。
     private var displayFaceMask: UInt16 = 0x1FF
     private var faceSettingsPending = true
-    private var bootUploadTask: Task<Void, Never>?
-    private var carouselUploadTask: Task<Void, Never>?
     private var themeBackgroundUploadTask: Task<Void, Never>?
     private var customAssetUploadTask: Task<Void, Never>?
 
@@ -984,133 +966,6 @@ final class ESP32BLECentral: NSObject {
         displayFaceMask = masked == 0 ? 0x1FF : masked
         faceSettingsPending = true
         flushFaceSettings()
-    }
-
-    /// Uploads a raw 466x466 RGB565 image. Chunks are queued only while the
-    /// outbound buffer has room, so navigation traffic keeps flowing and the
-    /// 128-frame queue reset can never discard half of the image.
-    func uploadBootImage(
-        _ data: Data,
-        progress: @escaping (Double) -> Void,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
-        bootUploadTask?.cancel()
-        guard protocolReady, snapshot.supportsBootImage, let codec else {
-            completion(.failure(BLEBootImageError.unsupported))
-            return
-        }
-        guard data.count == BLEBootImageError.expectedBytes else {
-            completion(.failure(BLEBootImageError.invalidSize))
-            return
-        }
-        let total = UInt32(data.count)
-        bootUploadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var offset = 0
-            let chunkSize = 2_048
-            while offset < data.count {
-                if Task.isCancelled {
-                    completion(.failure(BLEBootImageError.cancelled))
-                    return
-                }
-                if self.outboundFrames.count > 48 {
-                    try? await Task.sleep(for: .milliseconds(40))
-                    continue
-                }
-                let end = min(offset + chunkSize, data.count)
-                do {
-                    let frames = try codec.encodeBootImage(
-                        withOffset: UInt32(offset),
-                        totalBytes: total,
-                        data: data.subdata(in: offset ..< end)
-                    )
-                    _ = try self.send(frames)
-                    offset = end
-                    progress(Double(offset) / Double(data.count))
-                } catch {
-                    completion(.failure(error))
-                    return
-                }
-            }
-            self.bootUploadTask = nil
-            completion(.success(()))
-        }
-    }
-
-    /// Uploads one carousel slot (photo frames or pre-rendered video frames).
-    /// `data` is frame_count * 200 * 200 * 2 bytes of little-endian RGB565.
-    /// Same backpressure scheme as uploadBootImage so navigation keeps flowing.
-    func uploadCarouselAsset(
-        slot: Int,
-        kind: MotoBLECarouselKind,
-        transition: MotoBLECarouselTransition,
-        frameCount: Int,
-        frameMs: UInt16,
-        data: Data,
-        progress: @escaping (Double) -> Void,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
-        carouselUploadTask?.cancel()
-        guard protocolReady, snapshot.supportsCarousel, let codec else {
-            completion(.failure(BLECarouselError.unsupported))
-            return
-        }
-        guard slot >= 0, slot < 5,
-              frameCount >= 1, frameCount <= 26,
-              data.count == frameCount * 200 * 200 * 2 else {
-            completion(.failure(BLECarouselError.failed("轮播素材数据不完整，请重新生成。")))
-            return
-        }
-        let total = UInt32(data.count)
-        carouselUploadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            var offset = 0
-            let chunkSize = 2_048
-            while offset < data.count {
-                if Task.isCancelled {
-                    completion(.failure(BLECarouselError.cancelled))
-                    return
-                }
-                if self.outboundFrames.count > 48 {
-                    try? await Task.sleep(for: .milliseconds(40))
-                    continue
-                }
-                let end = min(offset + chunkSize, data.count)
-                let input = MotoBLECarouselAssetInput()
-                input.token = Self.carouselToken
-                input.slot = UInt8(slot)
-                input.kind = kind
-                input.transition = transition
-                input.frameCount = UInt16(frameCount)
-                input.frameMs = frameMs
-                input.offset = UInt32(offset)
-                input.totalBytes = total
-                input.data = data.subdata(in: offset ..< end)
-                do {
-                    let frames = try codec.encodeCarouselAsset(input)
-                    _ = try self.send(frames)
-                    offset = end
-                    progress(Double(offset) / Double(data.count))
-                } catch {
-                    completion(.failure(error))
-                    return
-                }
-            }
-            self.carouselUploadTask = nil
-            completion(.success(()))
-        }
-    }
-
-    /// Carousel config revision; bumping it invalidates firmware-side partial
-    /// uploads from a previous session.
-    nonisolated static var carouselToken: UInt32 {
-        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.CarouselToken")
-        return UInt32(max(counter, 1))
-    }
-
-    nonisolated static func bumpCarouselToken() {
-        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.CarouselToken")
-        UserDefaults.standard.set(max(counter, 1) + 1, forKey: "rounddisplay.CarouselToken")
     }
 
     /// 方屏主题背景：默认/纯色只有一包，照片按 466x466 小端 RGB565 分块上传。
@@ -1207,17 +1062,17 @@ final class ESP32BLECentral: NSObject {
 
     /// 背景上传批次标识；每次上传自增，让固件丢弃上一次未收齐的分块。
     nonisolated static func bumpThemeBackgroundToken() -> UInt32 {
-        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.ThemeBackgroundToken")
+        let counter = UserDefaults.standard.integer(forKey: "squaredisplay.ThemeBackgroundToken")
         let next = max(counter, 0) + 1
-        UserDefaults.standard.set(next, forKey: "rounddisplay.ThemeBackgroundToken")
+        UserDefaults.standard.set(next, forKey: "squaredisplay.ThemeBackgroundToken")
         return UInt32(next)
     }
 
     /// 自定义资产（图标组 / 表情视频）批次标识，与轮播/背景各自独立。
     nonisolated static func bumpCustomAssetToken() -> UInt32 {
-        let counter = UserDefaults.standard.integer(forKey: "rounddisplay.CustomAssetToken")
+        let counter = UserDefaults.standard.integer(forKey: "squaredisplay.CustomAssetToken")
         let next = max(counter, 0) + 1
-        UserDefaults.standard.set(next, forKey: "rounddisplay.CustomAssetToken")
+        UserDefaults.standard.set(next, forKey: "squaredisplay.CustomAssetToken")
         return UInt32(next)
     }
 
@@ -1310,7 +1165,7 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
-    /// Reboots the round display. The panel goes dark for a moment, then the
+    /// Reboots the square display. The panel goes dark for a moment, then the
     /// peripheral reconnects and the normal handshake resumes.
     func rebootDisplay() {
         guard protocolReady, snapshot.supportsDeviceReboot,
@@ -1319,7 +1174,7 @@ final class ESP32BLECentral: NSObject {
         flushDisplaySettings()
     }
 
-    /// Epoch seconds for the round display's idle clock; zero when the
+    /// Epoch seconds for the square display's idle clock; zero when the
     /// firmware cannot carry it (the payload then stays legacy-sized).
     private var clockUnixEpoch: UInt32 {
         snapshot.supportsDisplayClock ? UInt32(Date().timeIntervalSince1970) : 0
@@ -1637,7 +1492,7 @@ final class ESP32BLECentral: NSObject {
             guard let self else { return }
             if up {
                 self.wifiMirrorEnabled = true
-                UserDefaults.standard.set(true, forKey: "rounddisplay.WiFiMirror")
+                UserDefaults.standard.set(true, forKey: "squaredisplay.WiFiMirror")
                 self.wifiSetupFailures = 0
                 // 方屏已经在 Wi-Fi 固件上，之前排队的 BLE 连接超时必须取消，
                 // 否则 12 秒后会把刚建立的 Wi-Fi 协议会话当成故障清掉。
@@ -1654,8 +1509,9 @@ final class ESP32BLECentral: NSObject {
         }
         MainWatchdog.mark("central.init sender ready wifi=\(wifiMirrorEnabled)")
         // 每次启动强制蓝牙：清掉上次的通道标记，也不自动启动 Wi-Fi 直传。
-        // 用户手动点「切到 Wi-Fi 通道」时再由 setWiFiMirrorEnabled 启动。
-        UserDefaults.standard.removeObject(forKey: "rounddisplay.WiFiMirror")
+        // App 里「切到 Wi-Fi 通道」的入口（TransportChannelSection + transport 深链）已随死代码删除，
+        // setWiFiMirrorEnabled 仍然保留，以后要恢复入口直接调它。
+        UserDefaults.standard.removeObject(forKey: "squaredisplay.WiFiMirror")
         // CoreBluetooth hands the restoration dictionary to the delegate when
         // the manager is created. A background relaunch never reaches a
         // user-initiated connect(), so the manager has to exist at launch;
@@ -1796,7 +1652,7 @@ final class ESP32BLECentral: NSObject {
     func setWiFiMirrorEnabled(_ enabled: Bool) {
         guard wifiMirrorEnabled != enabled else { return }
         wifiMirrorEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "rounddisplay.WiFiMirror")
+        UserDefaults.standard.set(enabled, forKey: "squaredisplay.WiFiMirror")
         if enabled {
             wifiNavSender.start()
         } else {
@@ -1807,29 +1663,6 @@ final class ESP32BLECentral: NSObject {
         navReferenceFrame = nil
         navReferenceFrameID = 0
         navLastKeyframeAtMs = 0
-    }
-
-    /// 请求方屏切换画面通道：true = Wi-Fi（同时下发手机热点凭据），
-    /// false = 蓝牙。方屏收到后改写启动分区并重启，所以这里不等回复：
-    /// 蓝牙掉线、随后 Wi-Fi 链路连上就是切换成功的信号。
-    func requestTransportMode(wifi: Bool, ssid: String, password: String) -> Bool {
-        guard protocolReady, let codec else { return false }
-        do {
-            let frames = try codec.encodeTransportModeChannel(
-                wifi ? 1 : 0, ssid: ssid, password: password
-            )
-            _ = try send(frames)
-            return true
-        } catch {
-            trace("transport mode request failed: \(error.localizedDescription)")
-            return false
-        }
-    }
-
-    /// 方屏已经跑在 Wi-Fi 固件上时，让它重启回蓝牙固件。
-    /// 返回 false 表示当前没有 Wi-Fi 链路可下发指令。
-    func requestBluetoothTransport() -> Bool {
-        wifiNavSender.switchBackToBLE()
     }
 
     /// 画面 Wi-Fi 链路（方屏作为客户端连上了手机热点）是否就绪。
@@ -2254,7 +2087,7 @@ final class ESP32BLECentral: NSObject {
         flushPendingObd()
     }
 
-    /// Average-speed (区间测速) zone overlay for the round display's classic
+    /// Average-speed (区间测速) zone overlay for the square display's classic
     /// zone card. Sent as its own low-frequency message; the newest value is
     /// re-transmitted with every navigation snapshot, so a failed write is
     /// simply dropped and retried by the next snapshot.
@@ -2689,14 +2522,6 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
-    /// 协议 kind=4：让方屏立即删掉当前横幅，并清空通知页保留的最近几条消息。
-    /// 固件只支持整体清空，没有按条删除。
-    func sendNotificationClear() {
-        let now = UInt32(Date().timeIntervalSince1970)
-        sendPhoneNotification(kind: MotoBLENotificationKind.clear, token: now,
-                              eventUnixS: now, app: "", title: "", body: "")
-    }
-
     /// Demo-only synthetic junction guidance. The built-in ride has no AMap
     /// lane feed, so it mirrors the firmware demo: three lanes with the lane
     /// matching the next turn recommended, plus a red/green lamp inside 160 m.
@@ -2815,7 +2640,7 @@ final class ESP32BLECentral: NSObject {
         connectionTimeoutTask = nil
         self.peripheral = peripheral
         peripheral.delegate = self
-        snapshot.connection = .connecting(name: peripheral.name ?? "roundDisplay")
+        snapshot.connection = .connecting(name: peripheral.name ?? "小方屏")
         if peripheral.state == .connected {
             peripheral.discoverServices([Self.serviceUUID])
         } else {
@@ -3034,7 +2859,7 @@ final class ESP32BLECentral: NSObject {
                 if !fromWiFi, wifiMirrorEnabled {
                     trace("BLE ready; correcting transport preference to Bluetooth")
                     wifiMirrorEnabled = false
-                    UserDefaults.standard.set(false, forKey: "rounddisplay.WiFiMirror")
+                    UserDefaults.standard.set(false, forKey: "squaredisplay.WiFiMirror")
                     wifiNavSender.stop()
                     onTransportModeCorrection?()
                 }
@@ -3049,7 +2874,7 @@ final class ESP32BLECentral: NSObject {
                 sentExtrasSignature = nil
                 announceCapabilityExtensions(codec)
                 // Send at most a few fragments of artwork ahead of navigation.
-                artworkRowsPerChunk = max(1, min(8, (Int(maximumFrameSize) - 12) * 3 / (RoundDisplayArtwork.side * 2)))
+                artworkRowsPerChunk = max(1, min(8, (Int(maximumFrameSize) - 12) * 3 / (SquareDisplayArtwork.side * 2)))
                 // A physical connection is not healthy until service discovery,
                 // subscription and the full application handshake all succeed.
                 // Keeping the attempt count until here gives repeated GATT or
@@ -3077,8 +2902,6 @@ final class ESP32BLECentral: NSObject {
                     peerCapabilities & MotoBLEProtocolCodec.notificationPageCapability != 0
                 snapshot.supportsGtaTheme =
                     peerCapabilities & MotoBLEProtocolCodec.navigationThemeGtaCapability != 0
-                snapshot.supportsCarousel =
-                    peerCapabilities & MotoBLEProtocolCodec.carouselCapability != 0
                 snapshot.supportsThemeBackground =
                     peerCapabilities & MotoBLEProtocolCodec.themeBackgroundCapability != 0
                 snapshot.supportsNavFrameMirror =
@@ -3088,7 +2911,7 @@ final class ESP32BLECentral: NSObject {
                 snapshot.supportsSettingsPage =
                     peerCapabilities & MotoBLEProtocolCodec.settingsPageCapability != 0
                 snapshot.connection = .connected(
-                    name: peripheral?.name ?? "roundDisplay"
+                    name: peripheral?.name ?? "小方屏"
                 )
                 snapshot.negotiatedProtocol = "V1"
                 lastValidDeviceFrameAtMs = Self.monotonicMs()
@@ -3242,7 +3065,6 @@ final class ESP32BLECentral: NSObject {
         snapshot.supportsActionCamera = false
         snapshot.supportsNotificationPage = false
         snapshot.supportsGtaTheme = false
-        snapshot.supportsCarousel = false
         snapshot.supportsThemeBackground = false
         snapshot.supportsNavFrameMirror = false
         snapshot.supportsDeviceSettings = false
@@ -3572,7 +3394,7 @@ final class ESP32BLECentral: NSObject {
     private func scheduleArtworkIfNeeded() {
         guard protocolReady, peerCapabilities & MotoBLEProtocolCodec.mediaArtworkCapability != 0,
               let state = pendingMediaState, state.connected, state.trackToken != 0,
-              artworkRow < RoundDisplayArtwork.side, artworkTask == nil else { return }
+              artworkRow < SquareDisplayArtwork.side, artworkTask == nil else { return }
         artworkTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, let self else { return }
@@ -3583,10 +3405,10 @@ final class ESP32BLECentral: NSObject {
 
     private func sendNextArtworkRows() {
         guard protocolReady, let codec, let state = pendingMediaState, state.connected,
-              state.trackToken != 0, artworkRow < RoundDisplayArtwork.side else { return }
+              state.trackToken != 0, artworkRow < SquareDisplayArtwork.side else { return }
         defer { scheduleArtworkIfNeeded() }
         guard outboundFrames.count < 5 else { return }
-        let side = RoundDisplayArtwork.side
+        let side = SquareDisplayArtwork.side
         let stride = side * 2
         let next = min(side, artworkRow + artworkRowsPerChunk)
         let pixels: Data
@@ -4144,7 +3966,7 @@ extension ESP32BLECentral: CBCentralManagerDelegate {
         cancelTransportTeardown()
         self.peripheral = peripheral
         peripheral.delegate = self
-        snapshot.connection = .connecting(name: peripheral.name ?? "roundDisplay")
+        snapshot.connection = .connecting(name: peripheral.name ?? "小方屏")
         // Do not start GATT discovery while the restored central is still in
         // `.unknown`; centralManagerDidUpdateState will call
         // connectKnownPeripheralOrScan(), which resumes this peripheral.
@@ -4190,7 +4012,7 @@ extension ESP32BLECentral: CBCentralManagerDelegate {
         // Physical BLE connection is only the first stage. Keep the UI in
         // Connecting until GATT discovery, subscription and the v1 handshake
         // have all completed in acceptDeviceReady().
-        snapshot.connection = .connecting(name: peripheral.name ?? "roundDisplay")
+        snapshot.connection = .connecting(name: peripheral.name ?? "小方屏")
         beginGattSetup(for: peripheral)
     }
 
@@ -4243,7 +4065,7 @@ extension ESP32BLECentral: CBPeripheralDelegate {
             return
         }
         guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
-            recoverFromTransportError("设备缺少 roundDisplay 导航服务")
+            recoverFromTransportError("设备缺少小方屏导航服务")
             return
         }
         trace("navigation service discovered")
@@ -4786,7 +4608,7 @@ final class WiFiNavSender {
                     self.probe?.cancel()
                     self.probe = nil
                     self.probeGaveUp = true
-                    self.publish("本地网络被系统拦截（\(error.localizedDescription)），请在系统设置里允许 roundDisplay")
+                    self.publish("本地网络被系统拦截（\(error.localizedDescription)），请在系统设置里允许小方屏")
                 default:
                     break
                 }
@@ -4852,7 +4674,7 @@ final class WiFiNavSender {
     private func applyDiscoveredLocked(host: String, port: NWEndpoint.Port) {
         let endpoint = NWEndpoint.Host(host)
         guard endpoint != targetHost || port != targetPort else { return }
-        UserDefaults.standard.set(host, forKey: "rounddisplay.LastDeviceHost")
+        UserDefaults.standard.set(host, forKey: "squaredisplay.LastDeviceHost")
         targetHost = endpoint
         targetPort = port
         publish("发现方屏 \(host):\(port.rawValue)，正在连接…")
@@ -4861,7 +4683,7 @@ final class WiFiNavSender {
 
     private func rebuildCandidatesLocked() {
         var hosts: [NWEndpoint.Host] = []
-        if let last = UserDefaults.standard.string(forKey: "rounddisplay.LastDeviceHost"),
+        if let last = UserDefaults.standard.string(forKey: "squaredisplay.LastDeviceHost"),
            !last.isEmpty {
             hosts.append(NWEndpoint.Host(last))
         }

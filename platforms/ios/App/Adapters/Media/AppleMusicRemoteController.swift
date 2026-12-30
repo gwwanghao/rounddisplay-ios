@@ -4,7 +4,7 @@ import Foundation
 import MediaPlayer
 import UIKit
 
-/// The media projection sent to the round display.  It intentionally models
+/// The media projection sent to the square display.  It intentionally models
 /// only state that Apple's public system-music API can read reliably.
 struct PhoneMediaState: Equatable, Sendable {
     var connected = false
@@ -421,7 +421,7 @@ private final class MusicLyricsService {
 
     private static func request(_ url: URL, referer: String?) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: 10)
-        request.setValue("MotoGPS/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("SquareMini/1.0", forHTTPHeaderField: "User-Agent")
         if let referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse,
@@ -782,8 +782,8 @@ final class AppleMusicRemoteController: NSObject {
 
     private func refreshThirdPartySnapshot() {
         var paths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-            .map { $0.appendingPathComponent("MotoMediaState.plist") }
-        paths.append(URL(fileURLWithPath: "/var/mobile/Documents/MotoMediaState.plist"))
+            .map { $0.appendingPathComponent("SquareMiniMediaState.plist") }
+        paths.append(URL(fileURLWithPath: "/var/mobile/Documents/SquareMiniMediaState.plist"))
         var newest: (state: PhoneMediaState, updatedUptime: TimeInterval,
                      rawTitle: String, rawConnected: String, rawKeys: Int,
                      rawPosition: Double, diagSB: String, diagCAP: String,
@@ -981,9 +981,9 @@ final class AppleMusicRemoteController: NSObject {
         }
         guard let item, cachedArtwork == nil, now - artworkAttempt >= 5 else { return cachedArtwork }
         artworkAttempt = now
-        let size = CGSize(width: RoundDisplayArtwork.side, height: RoundDisplayArtwork.side)
+        let size = CGSize(width: SquareDisplayArtwork.side, height: SquareDisplayArtwork.side)
         guard let image = item.artwork?.image(at: size) else { return nil }
-        cachedArtwork = RoundDisplayArtwork.pixels(from: image)
+        cachedArtwork = SquareDisplayArtwork.pixels(from: image)
         return cachedArtwork
     }
 

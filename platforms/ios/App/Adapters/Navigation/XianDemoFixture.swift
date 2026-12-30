@@ -11,13 +11,10 @@ struct XianDemoManeuverFixture: Sendable {
 /// Real OSM geometry from the bundled Shaanxi (Xi'an) road network:
 /// eastbound on 凤城八路 through 张家堡环岛, then north on 贞观路.
 enum XianDemoFixture {
-    static let fixtureID = "osm-shaanxi-xian-fengcheng-badao-v1"
     static let routeID = "demo-xian-fengcheng-badao-v1"
     static let reroutedRouteID = "demo-xian-fengcheng-badao-v1-rerouted"
     static let destinationPOIID = ""
     static let fallbackDurationS = 240
-    static let roadAttribution = "道路 © OpenStreetMap contributors"
-
     static let routeGCJ02: [GCJ02Point] = [
         GCJ02Point(longitudeDeg: 108.9388900, latitudeDeg: 34.3410080),
         GCJ02Point(longitudeDeg: 108.9402780, latitudeDeg: 34.3410260),

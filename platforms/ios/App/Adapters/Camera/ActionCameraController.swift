@@ -123,8 +123,8 @@ final class ActionCameraController: ObservableObject {
     private var updatedAt: ContinuousClock.Instant?
     private var token: UInt32 = 0
 
-    private static let brandKey = "MotoGPS.Camera.brand"
-    private static let djiKey = "MotoGPS.Camera.DJI.identifier"
+    private static let brandKey = "SquareMini.Camera.brand"
+    private static let djiKey = "SquareMini.Camera.DJI.identifier"
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

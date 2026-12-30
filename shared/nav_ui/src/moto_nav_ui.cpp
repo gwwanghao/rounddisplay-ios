@@ -27,6 +27,7 @@ LV_FONT_DECLARE(moto_font_nav_16);
 LV_FONT_DECLARE(moto_font_cjk_16);
 LV_FONT_DECLARE(moto_font_cjk_20);
 LV_FONT_DECLARE(moto_font_cjk_24);
+LV_FONT_DECLARE(moto_font_boot_48);
 
 // 路名/距离/单位/车速等专用烘焙字库（深色主题共用）。
 LV_FONT_DECLARE(moto_font_road_24);
@@ -143,7 +144,7 @@ bool nav_tile_3d = false;
 float perspective_scale_at(float sy);
 int horizon_screen_y();
 
-// 手机端为每个圆屏主题单独设置的背景：默认 / 纯色 / 照片。
+// 手机端为每个方屏主题单独设置的背景：默认 / 纯色 / 照片。
 // 照片缓冲为面板字节序的 466x466 RGB565（PSRAM，归 UI 所有）。
 struct ThemeBackgroundOverride {
     std::uint8_t mode = 0;
@@ -1186,7 +1187,7 @@ void page_touch_event(lv_event_t *event) {
         const int dx = point.x - ui.page_swipe_start.x;
         const int dy = point.y - ui.page_swipe_start.y;
         // 横幅显示时，垂直滑动优先删除横幅（横幅在 overlay 层收不到触摸，
-        // 这是圆屏上唯一能滑掉它的入口）。水平滑动仍用于翻页。
+        // 这是方屏上唯一能滑掉它的入口）。水平滑动仍用于翻页。
         if(code != LV_EVENT_PRESS_LOST && notice_banner_active() &&
            std::abs(dy) >= px(46) && std::abs(dy) * 10 >= std::abs(dx) * 14) {
             ui.page_swipe_active = false;
@@ -1225,7 +1226,7 @@ void install_page_touch(lv_obj_t *object) {
 void draw_map_line(lv_layer_t *layer, const lv_draw_line_dsc_t &line) {
     // Draw each segment as one anti-aliased stroke. Splitting long diagonals
     // into clipped bands used to leave visible seams and stepped edges, which
-    // read as jaggies on the round display.
+    // read as jaggies on the square display.
     lv_draw_line(layer, &line);
 }
 
@@ -2733,7 +2734,7 @@ void map_render_geometry(bool opaque_land) {
     // 3D：建筑改到路线之前画（12-17 用户反馈「画面路径和建筑物的关系不好」）。
     // 原来是建筑最后压上来，离线复现 map_render_geometry() 的绘制顺序实测有
     // ~9% 的路线像素被楼体盖成断线，而那些楼几乎都在路线之后（更远）——遮挡
-    // 方向本身就不对。圆屏上路线是唯一必须连续可读的元素，所以让它压过楼体，
+    // 方向本身就不对。方屏上路线是唯一必须连续可读的元素，所以让它压过楼体，
     // 空间关系改由接触阴影、背光侧墙压暗和随距离收窄的路宽来表达。
     if(nav_tile_3d && nav_buildings_visible &&
        ui.nav_building_footprint_count != 0) {
@@ -5198,7 +5199,7 @@ bool speed_build_bake() {
     // 不再参与；只有手机推的自定义照片底仍然铺照片。
     // 烘焙期间借用 canvas_target，必须先存后还：speed_fill_band 是在分带循环
     // 里调它的，不还的话同一帧随后的 speed_draw 会把光迹画进底图而不是画带，
-    // 那条弧就被烘进静态底、每帧 memcpy 出来，圆屏上留下一段永远不动的残迹。
+    // 那条弧就被烘进静态底、每帧 memcpy 出来，方屏上留下一段永远不动的残迹。
     const CanvasTarget previous_target = canvas_target;
     canvas_target.pixels = speed_face.bake;
     canvas_target.origin_y = 0;
@@ -5277,7 +5278,7 @@ void speed_draw(bool show_dial) {
         }
         const float wave = 0.5F + 0.5F * std::cos(rad);
         // 按用户反馈把刻度整体提亮、加粗（原 major 87 / minor 46|41、0.8/0.5px
-        // 在圆屏上几乎看不清）。高光带也抬到 65%→100%，只保留最暗那侧的起伏。
+        // 在方屏上几乎看不清）。高光带也抬到 65%→100%，只保留最暗那侧的起伏。
         const unsigned base = major ? 165U : 100U;
         const float half = hour_cell ? 1.4F : major ? 1.05F : 0.72F;
         const unsigned alpha = hour_cell
@@ -5790,7 +5791,7 @@ void mirror_begin_locked() {
     std::printf("nav mirror: started\n");
 }
 
-// 镜像放大专用：手机受 BLE 带宽限制只发 256x256，圆屏是 466x466，
+// 镜像放大专用：手机受 BLE 带宽限制只发 256x256，方屏是 466x466，
 // 之前用最近邻放大（非整数倍 1.82x）会直接留下块边和锯齿。
 // 这里做可分离双线性：先按源行横向插值到目标宽度（3 行环形缓存，
 // 每个源行只算一次），再沿垂直方向插值成图。
@@ -7381,7 +7382,7 @@ void update_navigation(const moto_ui_state_t *state) {
 }
 
 // ---- idle wall clock -------------------------------------------------------
-// 数字字体没有 ':' 字形，冒号用两颗圆点代替。整组 "HH:MM" 以圆屏中心
+// 数字字体没有 ':' 字形，冒号用两颗圆点代替。整组 "HH:MM" 以方屏中心
 // (233,233) 为基准水平、垂直居中：数字基线 303，字形高度约 141。
 static void speed_clock_refresh_text() {
     if(speed_face.clock_hour == nullptr) return;
@@ -7466,8 +7467,8 @@ static std::uint32_t rgb565_to_hex(std::uint16_t color) {
 
 void update_speedometer(const moto_ui_state_t *state) {    // 主题在导航页刷新时生效；停在车速页时也要跟随主题切换。
     apply_navigation_theme(state->nav_style, state->night_mode);
-    // 12-18 用户要求「车速必须来自导航数据」：原先与圆屏 IMU 自算速度取大者，
-    // 晃动圆屏数字就会涨（|a|-1G 积分，与车辆真实速度无关）。现在只用手机下发的
+    // 12-18 用户要求「车速必须来自导航数据」：原先与方屏 IMU 自算速度取大者，
+    // 晃动方屏数字就会涨（|a|-1G 积分，与车辆真实速度无关）。现在只用手机下发的
     // 速度——真实投屏链路里那是高德 naviInfo 的车速，内置演示里那是演示快照的值。
     const float speed_kph = static_cast<float>(state->speed_kph);
     // 低于手机设定的门槛（默认 15 km/h）只显示居中的当前时间。
@@ -7541,7 +7542,7 @@ lv_color_t music_accent_color() {  // 强调色
 lv_color_t music_dim_color() {  // 上下行/暂停当前行/NO SOURCE
     return lv_color_hex(0xB9C3CC);
 }
-// 设计稿上下行是 dim 再乘 0.80 透明度、未连接提示行是 dim 0.60 透明度，圆屏
+// 设计稿上下行是 dim 再乘 0.80 透明度、未连接提示行是 dim 0.60 透明度，方屏
 // 底色固定（纯黑），这里直接把透明度折成实色，省掉 LVGL 的文本透明处理。
 lv_color_t music_side_color() {
     return lv_color_hex(0x93A0AA);
@@ -8102,7 +8103,7 @@ void create_navigation_page() {
     lv_obj_add_flag(ui.nav_lifecycle, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
     ui.nav_lifecycle_brand =
-        make_label(ui.nav_lifecycle, &lv_font_montserrat_20, kSoft, "roundDisplay");
+        make_label(ui.nav_lifecycle, &moto_font_cjk_20, kSoft, "小方屏");
     lv_obj_align(ui.nav_lifecycle_brand, LV_ALIGN_TOP_MID, 0, px(42));
 
     ui.nav_lifecycle_symbol = lv_obj_create(ui.nav_lifecycle);
@@ -8330,7 +8331,7 @@ void create_music_page() {
     lv_obj_add_flag(ui.music_hint, LV_OBJ_FLAG_HIDDEN);
 
     // 设计稿整页无按钮，播控只能盲点：热区沿用旧播控行的三块位置
-    // （上一首 / 播放暂停 / 下一首），底部左右两块落在圆屏可视区内。
+    // （上一首 / 播放暂停 / 下一首），底部左右两块落在方屏可视区内。
     static const int kZones[3][4] = {
         {123, 382, 54, 54}, {202, 378, 62, 62}, {289, 382, 54, 54}};
     for(int i = 0; i < 3; ++i) {
@@ -8404,7 +8405,7 @@ constexpr std::uint32_t kNoticeCallEndedHoldMs = 5000;
 constexpr std::uint32_t kNoticeTickMs = 250;
 constexpr std::size_t kNoticeQueueDepth = 4;
 // 弹窗中心相对屏幕中心的上移量（面板实际像素）：图标还要再悬在卡片上方
-// 56px，40px 既让出下半屏的操作区，又不会把图标顶出圆屏安全区。
+// 56px，40px 既让出下半屏的操作区，又不会把图标顶出方屏安全区。
 constexpr int kNoticeOffsetY = -40;
 constexpr std::uint32_t kNoticeHoldMinMs = 1000;
 constexpr std::uint32_t kNoticeHoldMaxMs = 30000;
@@ -8613,7 +8614,7 @@ NoticeCard *notice_card_for(bool overlay_surface) {
     if(parent == nullptr) return nullptr;
 
     // 单标签卡片：背景和文字同属一个对象，避免合成层中子标签被裁剪。
-    // 使用屏幕实际像素而非 px() 设计缩放，300px 不会超出圆屏安全宽度。
+    // 使用屏幕实际像素而非 px() 设计缩放，300px 不会超出方屏安全宽度。
     lv_obj_t *root = lv_label_create(parent);
     lv_obj_remove_style_all(root);
     // 宽度固定 300，高度随内容收缩：文字天然填满卡片，无多余空白。
@@ -10238,7 +10239,7 @@ extern "C" void moto_nav_ui_show_boot_screen(void) {
     lv_obj_set_style_opa(content, LV_OPA_TRANSP, 0);
 
     if(boot_logo_style == MOTO_BOOT_LOGO_CITROEN_TEXT) {
-        /* Same 48 px wordmark size as the roundDisplay brand. */
+        /* Same 48 px wordmark size as the 小方屏 brand. */
         lv_obj_t *brand = make_label(content, &lv_font_montserrat_48,
                                      boot_white, "CITROEN");
         lv_obj_center(brand);
@@ -10265,7 +10266,7 @@ extern "C" void moto_nav_ui_show_boot_screen(void) {
         lv_image_set_src(car, &moto_car_outline_logo);
         lv_obj_center(car);
     } else {
-        lv_obj_t *brand = make_label(content, &lv_font_montserrat_48, boot_white, "roundDisplay");
+        lv_obj_t *brand = make_label(content, &moto_font_boot_48, boot_white, "小方屏");
         lv_obj_center(brand);
     }
 
@@ -10308,8 +10309,8 @@ extern "C" void moto_nav_ui_show_power_off_screen(void) {
     lv_obj_set_style_bg_color(overlay, LV_COLOR_MAKE(0x00, 0x00, 0x00), 0);
     lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
 
-    lv_obj_t *brand = make_label(overlay, &lv_font_montserrat_48,
-                                 LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), "roundDisplay");
+    lv_obj_t *brand = make_label(overlay, &moto_font_boot_48,
+                                 LV_COLOR_MAKE(0xFF, 0xFF, 0xFF), "小方屏");
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, px(-18));
 
     lv_obj_t *status = make_label(overlay, &lv_font_montserrat_16,

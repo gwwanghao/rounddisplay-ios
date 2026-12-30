@@ -4,8 +4,8 @@ import XCTest
 
 final class GatewayConfigurationTests: XCTestCase {
     func testNormalizesHostAndTrailingSlashWithoutDroppingPrefix() throws {
-        XCTAssertEqual(try GatewayConfiguration.normalizedURL("  https://NAV.example.com/moto-gps/api \n").absoluteString,
-                       "https://nav.example.com/moto-gps/api/")
+        XCTAssertEqual(try GatewayConfiguration.normalizedURL("  https://NAV.example.com/square-mini/api \n").absoluteString,
+                       "https://nav.example.com/square-mini/api/")
         XCTAssertEqual(try GatewayConfiguration.normalizedURL("https://gateway.example.com").absoluteString,
                        "https://gateway.example.com/")
         XCTAssertEqual(try GatewayConfiguration.normalizedURL("https://gateway.example.com:8443/custom/").absoluteString,
@@ -36,7 +36,7 @@ final class GatewayConfigurationTests: XCTestCase {
         let suite = "GatewayTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertNil(GatewayConfiguration.resolvedURL(defaults: defaults, bundledAddress: "https://example.invalid/moto-gps/api/"))
+        XCTAssertNil(GatewayConfiguration.resolvedURL(defaults: defaults, bundledAddress: "https://example.invalid/square-mini/api/"))
         defaults.set("not a URL", forKey: GatewayConfiguration.defaultsKey)
         XCTAssertEqual(GatewayConfiguration.resolvedURL(defaults: defaults, bundledAddress: "https://nav.example.com/api")?.absoluteString,
                        "https://nav.example.com/api/")

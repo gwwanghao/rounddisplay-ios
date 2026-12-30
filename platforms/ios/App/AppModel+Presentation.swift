@@ -42,8 +42,8 @@ extension AppModel {
         switch device.connection {
         case let .connected(name), let .connecting(name):
             // Older firmware still advertises the original product name.
-            return name.caseInsensitiveCompare("MOTO GPS") == .orderedSame ? "roundDisplay" : name
-        default: return "roundDisplay"
+            return name.caseInsensitiveCompare("MOTO GPS") == .orderedSame ? "小方屏" : name
+        default: return "小方屏"
         }
     }
 
@@ -63,11 +63,11 @@ extension AppModel {
             if !deviceReady { return "正在准备同步导航。" }
             return isNavigationActive ? "驾驶中，方屏会随导航更新。" : "开始导航后，转向和距离会显示在方屏上。"
         case .failed:
-            return "请确认方屏已开机并靠近 iPhone。roundDisplay 会自动重试。"
+            return "请确认方屏已开机并靠近 iPhone。小方屏会自动重试。"
         case .bluetoothUnavailable:
-            if needsBluetoothPermission { return "请在系统设置中允许 roundDisplay 使用蓝牙。" }
+            if needsBluetoothPermission { return "请在系统设置中允许小方屏使用蓝牙。" }
             if CBManager.authorization == .restricted { return "iPhone 已限制蓝牙权限。请检查设备的使用限制。" }
-            return "请在 iPhone 上开启蓝牙，roundDisplay 会继续搜索方屏。"
+            return "请在 iPhone 上开启蓝牙，小方屏会继续搜索方屏。"
         case .scanning:
             return "请打开方屏电源并靠近 iPhone。找到方屏后会自动连接。"
         case .connecting:

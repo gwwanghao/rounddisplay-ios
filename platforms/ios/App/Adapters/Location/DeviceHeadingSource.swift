@@ -1,7 +1,7 @@
 import CoreLocation
 
 /// Phone orientation, independent of GNSS course. The phone navigation view
-/// rotates with the device while the round display keeps following the
+/// rotates with the device while the square display keeps following the
 /// direction of travel.
 @MainActor
 final class DeviceHeadingSource: NSObject, CLLocationManagerDelegate {

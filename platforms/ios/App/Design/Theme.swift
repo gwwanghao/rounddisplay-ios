@@ -83,8 +83,6 @@ extension Font {
         .system(style, design: .default, weight: weight).width(.expanded)
     }
 
-    /// Small tracked capitals used for Latin kickers such as "Glimpse".
-    static let motoKicker = Font.system(.caption2, design: .default, weight: .bold).width(.expanded)
 }
 
 // MARK: - Surfaces

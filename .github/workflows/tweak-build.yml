@@ -43,7 +43,7 @@ jobs:
       - name: Upload deb
         uses: actions/upload-artifact@v4
         with:
-          name: moto-notify-bridge-deb
+          name: squaremini-notify-bridge-deb
           path: |
             tweak/.theos/__artifacts__/*.deb
             tweak/packages/*.deb

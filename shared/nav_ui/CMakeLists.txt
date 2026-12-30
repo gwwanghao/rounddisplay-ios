@@ -16,9 +16,13 @@ endif()
 
 add_library(moto_nav_ui STATIC
     assets/moto_font_nav_16.c
+    assets/moto_font_cjk_16.c
+    assets/moto_font_cjk_20.c
+    assets/moto_font_boot_48.c
     assets/moto_font_road_24.c
     assets/moto_font_distance_102.c
     assets/moto_font_unit_30.c
+    assets/moto_font_cjk_24.c
     src/apple_logo.c
     src/moto_nav_ui.cpp
 )

@@ -49,7 +49,7 @@ struct ActionCameraSettingsView: View {
                             Button("重新连接", action: camera.retryConnection)
                         }
                     } footer: {
-                        Text("请在 iPhone 的 Wi-Fi 设置中加入相机热点，再返回 roundDisplay。")
+                        Text("请在 iPhone 的 Wi-Fi 设置中加入相机热点，再返回小方屏。")
                     }
                 }
                 Section {
@@ -173,22 +173,6 @@ struct ActionCameraSettingsView: View {
             if !camera.snapshot.telemetryConnected {
                 Text("保持相机开机，在列表中选择相机。首次连接需在相机上确认配对。")
             }
-        }
-    }
-}
-
-struct CameraRecordingIndicator: View {
-    @ObservedObject var camera: ActionCameraController
-
-    var body: some View {
-        if camera.snapshot.confirmedRecording {
-            HStack(spacing: 6) {
-                Circle().fill(Moto.critical).frame(width: 7, height: 7)
-                Text("正在录制").font(.caption.weight(.semibold))
-            }
-            .foregroundStyle(Moto.ink)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("运动相机正在录制")
         }
     }
 }

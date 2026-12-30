@@ -8,7 +8,7 @@ enum MotoScreen: Hashable {
 }
 
 enum MotoSheet: String, Identifiable {
-    case device, maps, gateway, display
+    case device, gateway, display
     var id: String { rawValue }
 }
 
@@ -53,7 +53,7 @@ struct ContentView: View {
             DispatchQueue.main.async { navigationMinimized = false }
         }
         .onOpenURL { url in
-            guard url.scheme == "motogps" else { return }
+            guard url.scheme == "squaremini" else { return }
             sheet = nil
             switch url.host {
             case "device":
@@ -61,9 +61,9 @@ struct ContentView: View {
             case "display":
                 // 主屏小组件「首页展示项」：直接打开方屏页面配置。
                 sheet = .display
-            case "transport":
-                // 主屏小组件点「蓝牙 / Wi-Fi」：由 App 执行真正的通道切换。
-                model.toggleTransportFromWidget()
+            case "theme":
+                // 主屏小组件点「主题」：循环切换方屏主题后回到原界面。
+                model.cycleDisplayTheme()
             case "demo":
                 navigationMinimized = false
                 if !model.isNavigationActive { model.startDemoNavigation() }
@@ -93,13 +93,6 @@ struct ContentView: View {
                 }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-            case .maps:
-                MapDownloadsView(
-                    store: model.surroundingMap,
-                    gatewayBaseURL: model.mapGatewayBaseURL,
-                    route: model.mapDownloadRoute,
-                    destinationName: model.selectedPlace?.name
-                )
             case .gateway:
                 GatewaySettingsView(model: model)
             }
@@ -149,7 +142,7 @@ struct ContentView: View {
 
     // Derive the stack from the session instead of synchronizing two mutable
     // paths with onChange. Popping the ride screen now minimizes it instead of
-    // ending the session: the round display keeps receiving nav updates while
+    // ending the session: the square display keeps receiving nav updates while
     // the rider uses the rest of the app.
     private var navigationPath: Binding<[MotoScreen]> {
         Binding(
@@ -180,7 +173,7 @@ private struct LaunchLoadingView: View {
             VStack(spacing: 16) {
                 MotoAppGlyph()
                     .frame(width: 84, height: 84)
-                Text("roundDisplay")
+                Text("小方屏")
                     .font(.system(.title3, weight: .heavy).width(.expanded))
                     .foregroundStyle(Moto.ink)
                 ProgressView()
@@ -189,7 +182,7 @@ private struct LaunchLoadingView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在打开 roundDisplay")
+        .accessibilityLabel("正在打开小方屏")
     }
 }
 

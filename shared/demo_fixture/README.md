@@ -68,7 +68,7 @@ node scripts/update_jinan_map_scene_sample.mjs
 
 完整济南离线图可行，但不应把未经裁剪的 OSM/高德瓦片直接塞进 ESP32。建议由
 iPhone 保存按区域下载的矢量分块，导航时只把当前位置周围约 500–800 m 的简化
-道路/建筑轮廓发给圆屏；ESP32 只维护一个滚动窗口。建筑必须来自合法数据源的真实
+道路/建筑轮廓发给方屏；ESP32 只维护一个滚动窗口。建筑必须来自合法数据源的真实
 footprint，不能用随机矩形冒充。容量估算、分块格式、Flash 边界和许可处理见
 [`JINAN_OFFLINE_MAP_MVP.md`](JINAN_OFFLINE_MAP_MVP.md)。
 

@@ -196,7 +196,7 @@ public struct TrafficSegment: Codable, Equatable, Sendable {
 public struct RouteCamera: Codable, Equatable, Sendable {
     public let kind: UInt8
     /// km/h; `nil` means unknown, which the wire encodes as `limit_kph = 0`
-    /// (ble_protocol.hpp:713-714) so the round display omits the speed sign.
+    /// (ble_protocol.hpp:713-714) so the square display omits the speed sign.
     public let limitKPH: UInt16?
     /// Metres from the start of the complete route, the same datum as
     /// `NavigationSnapshot.route_progress_m` (ble-navigation-v1.md:554).

@@ -101,7 +101,7 @@ final class RouteTrafficLightProvider: @unchecked Sendable {
         request.timeoutInterval = 10
         request.setValue("application/x-www-form-urlencoded; charset=utf-8",
                          forHTTPHeaderField: "Content-Type")
-        request.setValue("moto-gps/1.0 (route traffic lights)",
+        request.setValue("square-mini/1.0 (route traffic lights)",
                          forHTTPHeaderField: "User-Agent")
         request.httpBody = body
         do {

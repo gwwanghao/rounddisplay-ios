@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://moto-gps.local/schema/route-options.v1.schema.json",
+  "$id": "https://square-mini.local/schema/route-options.v1.schema.json",
   "title": "RouteOptionsEnvelopeV1",
   "description": "Up to three provider-neutral routes shown on the phone before one route is selected for navigation.",
   "type": "object",

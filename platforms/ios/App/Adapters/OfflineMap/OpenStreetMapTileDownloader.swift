@@ -15,7 +15,7 @@ struct BuildingTileID: Codable, Hashable, Sendable {
 /// into the app's offline `MapTileDocument` format.
 enum OpenStreetMapTileDownloader {
     private static let tileJSONURL = URL(string: "https://tiles.openfreemap.org/planet")!
-    private static let userAgent = "roundDisplay/0.4.1 (offline map)"
+    private static let userAgent = "squareDisplay/0.4.1 (offline map)"
     /// Non-road classes such as footways and rail are skipped so the round
     /// display stays focused on roads a vehicle can use.
     private static let allowedClasses: Set<String> = [

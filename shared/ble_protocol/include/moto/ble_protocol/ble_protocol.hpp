@@ -168,39 +168,39 @@ enum class MessageType : std::uint8_t {
   ThemeBackground = 0x1E,
   NavFrameChunk = 0x1F,
   DeviceCommand = 0x20,
-  // 圆屏→手机的触摸手势上报（8 字节固定载荷）。
+  // 方屏→手机的触摸手势上报（8 字节固定载荷）。
   TouchGesture = 0x21,
-  // 手机→圆屏的画面通道切换请求，携带手机个人热点凭据。
+  // 手机→方屏的画面通道切换请求，携带手机个人热点凭据。
   TransportMode = 0x22,
-  // 手机→圆屏：表情页轮播勾选（u16 掩码，bit0..8 对应 9 种表情）。
+  // 手机→方屏：表情页轮播勾选（u16 掩码，bit0..8 对应 9 种表情）。
   FaceSettings = 0x23,
   MediaLyrics = 0x24,
-  // 手机→圆屏：主题设置调色盘（每个主题一套颜色覆盖）。
+  // 手机→方屏：主题设置调色盘（每个主题一套颜色覆盖）。
   ThemeStyle = 0x25,
-  // 手机→圆屏：天气页快照（天气码 + 四个温度 + 城市名 + 数据年龄）。
+  // 手机→方屏：天气页快照（天气码 + 四个温度 + 城市名 + 数据年龄）。
   WeatherInfo = 0x26,
-  // 手机→圆屏：音乐页悬浮歌词样式（字号档位、两行配色/透明度、倾角上限、行距）。
+  // 手机→方屏：音乐页悬浮歌词样式（字号档位、两行配色/透明度、倾角上限、行距）。
   LyricStyle = 0x27,
-  // 手机→圆屏：通用自定义资产（图标组的 5 张入口图标 / 表情页的 3 段视频帧），
+  // 手机→方屏：通用自定义资产（图标组的 5 张入口图标 / 表情页的 3 段视频帧），
   // 分块上传。category + slot 决定落到哪个资产位，token 变化表示一次新上传。
   CustomAsset = 0x28,
   // T3 扩展（Phase C，见 ble-navigation-v1.md §6.12..6.16）：
-  // 手机↔圆屏的扩展能力协商。ConnectionStatus 的 u32 capabilities 已在
+  // 手机↔方屏的扩展能力协商。ConnectionStatus 的 u32 capabilities 已在
   // bit0..31 全部占用，新能力改经本消息的 u32 extensions 协商。
   CapabilityExt = 0x29,
-  // 手机→圆屏：路线测速点/电子眼列表（drawMapCams、测速牌距离行、monav 电子眼卡）。
+  // 手机→方屏：路线测速点/电子眼列表（drawMapCams、测速牌距离行、monav 电子眼卡）。
   RouteCameras = 0x2A,
-  // 手机→圆屏：路线红绿灯位置列表 + 前方灯数（drawMapLights、行程行灯数）。
+  // 手机→方屏：路线红绿灯位置列表 + 前方灯数（drawMapLights、行程行灯数）。
   RouteLights = 0x2B,
-  // 手机→圆屏：ghost 原路线折线（原版 #Q routeGhost / parseGhost）。
+  // 手机→方屏：ghost 原路线折线（原版 #Q routeGhost / parseGhost）。
   GhostRoute = 0x2C,
-  // 手机→圆屏：导航页扩展状态（curveOn/progOn/tripOn/cleanOn、ETA 到达时刻、
+  // 手机→方屏：导航页扩展状态（curveOn/progOn/tripOn/cleanOn、ETA 到达时刻、
   // FASTER ROUTE -Nmin 提示）。
   NavExtras = 0x2D,
   // T4：OSM 离线包本地渲染的 raster 底图瓦片（北向 4x4 马赛克，JPEG 分片）。
   RasterTileChunk = 0x2E,
-  // 手机→圆屏：车辆信息（OBD）快照。手机侧连 ELM327 蓝牙 OBD 盒读取 PID，
-  // 圆屏在「车辆信息」页显示转速/车速/水温/电压/油量与故障码数量。
+  // 手机→方屏：车辆信息（OBD）快照。手机侧连 ELM327 蓝牙 OBD 盒读取 PID，
+  // 方屏在「车辆信息」页显示转速/车速/水温/电压/油量与故障码数量。
   ObdInfo = 0x2F,
 };
 
@@ -402,7 +402,7 @@ constexpr std::uint32_t kCapActionCamera = CapabilityActionCamera;
 // T3 扩展能力位：ConnectionStatus 的 u32 capabilities 已在 bit0..31 全部占用
 // （bit31 = CapabilitySettingsPage），同一条线上已无法继续分配新位。双方改用
 // CapabilityExt (0x29) 协商 u32 capabilities_ext，编号从 bit0 重新起算；
-// 本批全部为手机→圆屏消息，圆屏只在收到手机的 CapabilityExt 后回送自己的
+// 本批全部为手机→方屏消息，方屏只在收到手机的 CapabilityExt 后回送自己的
 // 扩展能力——旧手机从不发送本消息，因此永远不会收到设备的应答（设备→手机的
 // 未知消息号会让旧 App 走传输恢复，绝不能无条件广播）。
 // 对端没有声明的位一律视为 0；未知位必须忽略，与 ConnectionStatus.capabilities
@@ -432,7 +432,7 @@ constexpr std::uint32_t kKnownCapabilityExt =
     CapabilityExtNavExtras | CapabilityExtAheadLaneGroups |
     CapabilityExtRasterTiles;
 
-// 扩展能力协商消息（0x29，双向）。握手完成后手机先发，圆屏仅回送自己的
+// 扩展能力协商消息（0x29，双向）。握手完成后手机先发，方屏仅回送自己的
 // extensions；没有任何一侧会向未知对端主动广播本消息。
 struct CapabilityExt {
   EndpointRole role = EndpointRole::Phone;
@@ -1138,7 +1138,7 @@ struct DeviceCommand {
   bool operator==(const DeviceCommand& rhs) const noexcept;
 };
 
-// 圆屏→手机的触摸手势上报。固定 8 字节载荷（小端）：
+// 方屏→手机的触摸手势上报。固定 8 字节载荷（小端）：
 //   kind:u8  phase:u8  x:u16  y:u16  scale:u8  reserved:u8
 // 坐标取面板坐标原点 (0..466)，手机注入时按相对比例映射到自身屏幕。
 enum class TouchGestureKind : std::uint8_t {
@@ -1168,14 +1168,14 @@ struct TouchGesture {
   }
 };
 
-// 画面通道：蓝牙固件槽 / Wi-Fi 固件槽。圆屏同一时刻只能跑一套协议栈。
+// 画面通道：蓝牙固件槽 / Wi-Fi 固件槽。方屏同一时刻只能跑一套协议栈。
 enum class TransportChannel : std::uint8_t {
   Ble = 0,
   Wifi = 1,
 };
 
-// 手机→圆屏：请求切换画面通道。切到 Wi-Fi 时顺带下发手机个人热点凭据，
-// 圆屏存进 NVS 后改写 otadata 并重启，从另一个固件槽启动。
+// 手机→方屏：请求切换画面通道。切到 Wi-Fi 时顺带下发手机个人热点凭据，
+// 方屏存进 NVS 后改写 otadata 并重启，从另一个固件槽启动。
 struct TransportModeCommand {
   TransportChannel channel = TransportChannel::Ble;
   std::string ssid;
@@ -1184,7 +1184,7 @@ struct TransportModeCommand {
   bool operator==(const TransportModeCommand& rhs) const noexcept;
 };
 
-// 手机→圆屏：表情页参与轮播的 9 种表情。mask 的 bit0..8 依次对应
+// 手机→方屏：表情页参与轮播的 9 种表情。mask 的 bit0..8 依次对应
 // 墨镜 / 牛仔帽 / 吉他 / 吃面 / 烟斗 / 糖葫芦 / 蛋糕 / 猫须 / 爱心，
 // 1 = 参与轮播，0 = 跳过。mask 为 0 时固件按「全部 9 种」处理。
 struct FaceSettings {
@@ -1195,7 +1195,7 @@ struct FaceSettings {
   }
 };
 
-// 手机→圆屏：一页天气。天气码沿用固件侧 weather_cond_t：
+// 手机→方屏：一页天气。天气码沿用固件侧 weather_cond_t：
 // 0 未知 / 1 晴 / 2 多云 / 3 阴 / 4 雨 / 5 雪 / 6 雷。
 // 温度是摄氏度（有符号，直接按 u8 传，-128..127 原样往返）；>=120 表示手机
 // 侧没有这个值，固件据此留空。city 是 UTF-8，和 weather_data_t 的 24 字节
@@ -1212,7 +1212,7 @@ struct WeatherInfo {
   std::int8_t low_c = kWeatherNoValue;
   // 手机端「首页设置 → 天气」的勾选：0 时固件把天气页从页序里摘掉。
   std::uint8_t page_enabled = 1;
-  // 距手机侧抓取成功的秒数。圆屏没有可靠挂钟基准去减手机时间戳，所以由
+  // 距手机侧抓取成功的秒数。方屏没有可靠挂钟基准去减手机时间戳，所以由
   // 手机算好下发，固件收到后本地按分钟累加顶上断连的情况。
   std::uint32_t age_s = 0;
   std::string city;
@@ -1225,26 +1225,26 @@ struct WeatherInfo {
   }
 };
 
-// 手机→圆屏：车辆信息（OBD）快照。
+// 手机→方屏：车辆信息（OBD）快照。
 //
-// 圆屏本身没有 OBD 口，所有数据由手机连 ELM327 蓝牙盒读取后下发。
+// 方屏本身没有 OBD 口，所有数据由手机连 ELM327 蓝牙盒读取后下发。
 // 各字段的缩放倍率各不相同，必须与固件 vehicle_page.cpp 的显示口径一致：
 //   · rpm / speed_kph / coolant_c / intake_c / map_kpa / ambient_c / odometer_km
 //     —— 原值；
 //   · throttle_pct / load_pct / fuel_pct —— ×10（0.1%）；
 //   · fuel_rate_lph —— ×10（0.1 L/h）；
 //   · battery_mv —— ×1000（mV）。
-// 缺失统一用 kObdNoValue 哨兵，圆屏据此留空而不是显示 0。
+// 缺失统一用 kObdNoValue 哨兵，方屏据此留空而不是显示 0。
 constexpr std::int16_t kObdNoValue = 0x7FFF;
 // 总里程用 u32（可到 429 万 km），单独一个 32 位哨兵。
 constexpr std::uint32_t kObdNoValueU32 = 0xFFFFFFFFU;
 // flags 比特位。
-constexpr std::uint8_t kObdFlagPageEnabled = 1U << 0U;  // 圆屏显示车辆信息页
+constexpr std::uint8_t kObdFlagPageEnabled = 1U << 0U;  // 方屏显示车辆信息页
 
 struct ObdInfo {
   // 12-25（需求 5）：flags 扩成 2 字节。
-  // bit0：圆屏是否显示车辆信息（现在恒为 1，车辆信息是设置页的二级详情）。
-  // bit8..15：圆屏「车辆信息」详情页要显示哪些字段（位掩码，语义与固件
+  // bit0：方屏是否显示车辆信息（现在恒为 1，车辆信息是设置页的二级详情）。
+  // bit8..15：方屏「车辆信息」详情页要显示哪些字段（位掩码，语义与固件
   //   vehicle_page.h 的 VEHICLE_FIELD_* 一致；bit15 = 进气温度）。
   //   扩位而不是加字段：负载长度不变，旧固件收到高字节会忽略，不破坏兼容。
   std::uint16_t flags = 0;
@@ -1279,7 +1279,7 @@ struct ObdInfo {
   }
 };
 
-// 手机→圆屏：音乐页悬浮歌词样式。圆屏只有已烘进镜像的三档 CJK 位图字体
+// 手机→方屏：音乐页悬浮歌词样式。方屏只有已烘进镜像的三档 CJK 位图字体
 // （24 / 28 / 48），位图放大重采样会发糊，所以 size 是档位序号而不是像素值；
 // 下一句永远自动比当前句低一档，不用单独给大小。
 constexpr std::uint8_t kLyricSizeMax = 2;
@@ -1357,7 +1357,7 @@ struct PhoneNotificationIconChunk {
   }
 };
 
-// Photo/video carousel asset for the round display's carousel page. Photos
+// Photo/video carousel asset for the square display's carousel page. Photos
 // are single-frame assets; the phone pre-renders videos into fixed-interval
 // RGB565 frames so the device only streams pixels. Every frame is exactly
 // kCarouselSide*kCarouselSide*2 bytes, concatenated back to back.
@@ -1403,12 +1403,12 @@ struct CarouselAssetChunk {
 };
 
 // 通用自定义资产：把「图标组」与「表情页视频」统一到一条消息里分块上传。
-// 图标是 200x200 单帧小端 RGB565；表情视频是定长帧序列，圆屏播放时统一放大铺满
+// 图标是 200x200 单帧小端 RGB565；表情视频是定长帧序列，方屏播放时统一放大铺满
 // 466 的圆。表情槽的总字节预算是死的（1,638,400 B = 一段视频能占的 PSRAM/storage
 // 上限），所以「边长 × 帧数」只能二选一：
 //   200x200 → 10 帧 ≈ 2.4fps（首版，明显像幻灯片）
 //   160x160 → 32 帧 = 6.4fps（12-22 上午那版）
-//   128x128 → 50 帧 = 10fps（本轮）——圆屏是 466 圆盘的放大重绘，单帧清晰度换帧率
+//   128x128 → 50 帧 = 10fps（本轮）——方屏是 466 圆盘的放大重绘，单帧清晰度换帧率
 //     划算：放大倍数 2.91 提到 3.64，换来帧间隔从 156ms 压到 100ms，卡顿感主要
 //     来自间隔而不是边长。渲染侧改用 lv_image 双线性整层放大，不做额外锐化。
 constexpr std::uint32_t kCustomAssetSide = 200;
@@ -1493,7 +1493,7 @@ struct CustomAssetChunk {
   }
 };
 
-// Per-theme round-display background override chosen in the phone app.
+// Per-theme square-display background override chosen in the phone app.
 // theme: 0 = 经典墨黑, 1 = 已删除的 3D 夜（槽位保留，无人使用）, 2 = 历史保留.
 // Default restores the built-in palette, Color carries an RGB565 fill, Photo
 // streams a 466x466 RGB565 image (row-major, little endian) in chunks.
@@ -1525,7 +1525,7 @@ struct ThemeBackgroundChunk {
 
 // 手机端「主题设置」：theme 0 墨黑 / 1（对应已删除的 3D 夜，槽位保留）；
 // 颜色 0xRRGGBB，0 = 跟随主题
-// 默认值。reset = 1 时圆屏先清空该主题的全部覆盖再应用本帧。
+// 默认值。reset = 1 时方屏先清空该主题的全部覆盖再应用本帧。
 constexpr std::uint8_t kThemeSpeedBorderFlag = 1U << 0U;
 constexpr std::uint8_t kThemeStyleResetFlag = 1U << 1U;
 // v7：branch_road_pct 为显式设置值（0..100）而非「跟随默认 100%」。

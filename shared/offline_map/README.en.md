@@ -4,7 +4,7 @@
 
 # Jinan offline mini-map package v1
 
-`jinan-v1.sqlite` is the whole-Jinan offline scene database used by the MOTO GPS iPhone app. It
+`jinan-v1.sqlite` is the whole-Jinan offline scene database used by the SquareMini iPhone app. It
 is not a pre-drawn demo line and it does not cache AMap or OSM online tiles; it is queryable
 vector data generated from real OpenStreetMap geometry:
 
@@ -56,7 +56,7 @@ This scheme lets any navigation position inside Jinan draw on the same high-dens
 database; but "having data" does not mean the screen draws all of it at once. The iPhone first
 filters several hundred candidate features by distance and road class, and BLE v1 sends at most
 24 roads, 192 road points, 16 buildings and 128 building points per window, matching the 466×466
-round display. If the real hardware still looks too sparse, the next step is to adjust the window
+square display. If the real hardware still looks too sparse, the next step is to adjust the window
 selection and the BLE capacity, not to fabricate background lines.
 
 OSM building coverage is not uniform: central urban areas are usually denser, while suburbs or

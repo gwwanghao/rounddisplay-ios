@@ -85,7 +85,7 @@ attribution.
 A complete Jinan offline map is feasible, but unclipped OSM/AMap tiles must not be pushed
 straight into the ESP32. The recommendation is for the iPhone to hold vector tiles downloaded
 per area and to send only simplified roads/building outlines within about 500–800 m of the
-current position to the round display during navigation; the ESP32 maintains only one rolling
+current position to the square display during navigation; the ESP32 maintains only one rolling
 window. Buildings must be real footprints from a lawful data source and must not be passed off
 as random rectangles. For the capacity estimate, the tile format, the Flash bounds and licence
 handling see [`JINAN_OFFLINE_MAP_MVP.en.md`](JINAN_OFFLINE_MAP_MVP.en.md).

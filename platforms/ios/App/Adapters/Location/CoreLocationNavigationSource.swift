@@ -9,7 +9,7 @@ final class CoreLocationNavigationSource: NSObject, NavigationLocationSource {
     private var onFailure: (@MainActor (String) -> Void)?
     private var wantsUpdates = false
     /// Magnetometer heading used while the rider is stopped, when GPS course
-    /// is invalid. This keeps the phone mirror and round display responsive
+    /// is invalid. This keeps the phone mirror and square display responsive
     /// to turning the handlebars instead of freezing at the last course.
     private var latestHeadingDeg: Double?
 

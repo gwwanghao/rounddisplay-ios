@@ -1,155 +1,206 @@
 import SwiftUI
 import UIKit
 import WidgetKit
+// 交互小组件（Button(intent:) + AppIntent）要 iOS 17 SDK；Xcode 14.2 里没有这些
+// API，整段用 #if compiler(>=5.9) 隔开，旧编译器编出来的还是原来的 Link 行为。
+#if compiler(>=5.9)
+import AppIntents
+#endif
 
-private let appGroupIdentifier = "group.org.example.motogps"
-private let recentPlacesKey = "MotoGPS.RecentPlaces.v1"
+private let appGroupIdentifier = "group.org.example.squaremini"
+/// 主题线值与交接通知：App 侧对应 AppModel.widgetThemeKey / widgetThemeDarwinEvent。
+private let themeKey = "squaredisplay.DisplayTheme"
+private let widgetThemeHandoffEvent = "org.example.squaremini.theme"
+private let motoNavTheme = 20
 
-/// Only the fields the widget needs; the app stores more per place.
-struct SharedPlace: Decodable, Identifiable {
-    let id: String
-    let name: String
-}
+/// 白底小组件的墨色：底板是白的，图标和文字得反过来。
+private let widgetInk = Color(white: 0.08)
 
 struct RecentEntry: TimelineEntry {
     let date: Date
-    let places: [SharedPlace]
 }
 
 struct RecentProvider: TimelineProvider {
     func placeholder(in context: Context) -> RecentEntry {
-        RecentEntry(date: Date(), places: [])
+        RecentEntry(date: Date())
     }
 
     func getSnapshot(in context: Context, completion: @escaping (RecentEntry) -> Void) {
-        completion(RecentEntry(date: Date(), places: loadPlaces()))
+        completion(RecentEntry(date: Date()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<RecentEntry>) -> Void) {
-        // The app reloads timelines whenever recent places change.
-        completion(Timeline(entries: [RecentEntry(date: Date(), places: loadPlaces())], policy: .never))
-    }
-
-    private func loadPlaces() -> [SharedPlace] {
-        guard let defaults = UserDefaults(suiteName: appGroupIdentifier),
-              let data = defaults.data(forKey: recentPlacesKey),
-              let places = try? JSONDecoder().decode([SharedPlace].self, from: data)
-        else { return [] }
-        return Array(places.prefix(3))
+        // 主题名要从 App Group 现读，切换后由 AppIntent 主动 reload 一次。
+        completion(Timeline(entries: [RecentEntry(date: Date())], policy: .never))
     }
 }
 
-/// Dark dashboard in the spirit of car-control widgets: identity on top,
-/// large action tiles in the middle, recent destination underneath.
-struct MiniRoundDisplayWidgetView: View {
+/// White dashboard in the spirit of car-control widgets: one row of tiles.
+/// White dashboard: one row of action tiles, no recent-place line.
+struct MiniSquareDisplayWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: RecentEntry
 
     var body: some View {
-        ZStack {
-            Color.white
-            Group {
-                if family == .systemMedium {
-                    medium
-                } else {
-                    small
-                }
-            }
-            .scaleEffect(0.85)
+        #if compiler(>=5.9)
+        if #available(iOS 17.0, *) {
+            // containerBackground 让白底板铺满整块小组件，不留系统那圈边。
+            tiles.containerBackground(for: .widget) { WidgetBlurBackdrop() }
+        } else {
+            tiles.background(WidgetBlurBackdrop())
         }
-        .foregroundStyle(.black)
+        #else
+        // Xcode 14.2：iOS 16 SDK 没有 containerBackground，只能自己铺满。
+        tiles.background(WidgetBlurBackdrop())
+        #endif
+    }
+
+    private var tiles: some View {
+        Group {
+            if family == .systemMedium {
+                medium
+            } else {
+                small
+            }
+        }
+        .scaleEffect(0.85)
+        .environment(\.colorScheme, .light)
+        .foregroundStyle(widgetInk)
     }
 
     private var medium: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 64)
-                controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 64)
-                // 画面通道：小组件本身没有交互按钮（iOS 16），点了唤起 App 执行。
-                controlTile(
-                    icon: channelIsWiFi ? "wifi" : "antenna.radiowaves.left.and.right",
-                    title: channelIsWiFi ? "Wi-Fi" : "蓝牙",
-                    url: transportURL,
-                    height: 64
-                )
-            }
-            recentLine
+        HStack(spacing: 6) {
+            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 64)
+            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 64)
+            themeTile(height: 64)
         }
         .padding(.horizontal, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// 当前画面通道：App 每次切换会写进 App Group，这里只读。
-    private var channelIsWiFi: Bool {
-        UserDefaults(suiteName: appGroupIdentifier)?
-            .bool(forKey: "rounddisplay.channelWiFi") ?? false
-    }
-
     private var small: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 8) {
-                controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 56)
-                controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 56)
-            }
-            recentLine
+        HStack(spacing: 6) {
+            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 56)
+            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 56)
+            themeTile(height: 56)
         }
         .padding(.horizontal, 1)
-    }
-
-    private var recentLine: some View {
-        HStack(spacing: 6) {
-            Image(systemName: entry.places.isEmpty ? "circle.dashed" : "mappin.circle.fill")
-                .font(.system(size: 12))
-            Text(entry.places.first?.name ?? "搜索过的地点会出现在这里")
-                .font(.system(size: 12))
-                .lineLimit(1)
-        }
-        .foregroundStyle(Color.black.opacity(0.45))
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func controlTile(icon: String, title: String, url: URL, height: CGFloat) -> some View {
         Link(destination: url) {
-            VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: height > 55 ? 22 : 19, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(Color.black)
-            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.black.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.black.opacity(0.05), lineWidth: 1)
-            )
+            tileLabel(icon: icon, title: title, height: height)
         }
     }
 
-    private var searchURL: URL { URL(string: "motogps://search")! }
-    private var transportURL: URL { URL(string: "motogps://transport/toggle")! }
-    private var displayURL: URL { URL(string: "motogps://display")! }
+    /// 主题键：iOS 17 走 AppIntent，在小组件里就地切换、不唤起 App；旧编译器仍用
+    /// Link，点了必然打开 App（iOS 16 小组件唯一的交互就是 Link）。
+    private func themeTile(height: CGFloat) -> some View {
+        #if compiler(>=5.9)
+        if #available(iOS 17.0, *) {
+            Button(intent: CycleDisplayThemeIntent()) {
+                tileLabel(icon: "paintpalette.fill", title: themeName, height: height)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Link(destination: themeURL) {
+                tileLabel(icon: "paintpalette.fill", title: themeName, height: height)
+            }
+        }
+        #else
+        Link(destination: themeURL) {
+            tileLabel(icon: "paintpalette.fill", title: themeName, height: height)
+        }
+        #endif
+    }
+
+    private func tileLabel(icon: String, title: String, height: CGFloat) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: height > 55 ? 20 : 18, weight: .semibold))
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(widgetInk)
+        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.black.opacity(0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.10), lineWidth: 1)
+        )
+    }
+
+    /// 当前主题：App 每次切换都会写进 App Group，这里只读来做键名。
+    private var themeName: String {
+        let stored = UserDefaults(suiteName: appGroupIdentifier)?
+            .object(forKey: themeKey) as? Int
+        return (stored ?? 0) == motoNavTheme ? "MotoNav" : "墨黑"
+    }
+
+    private var searchURL: URL { URL(string: "squaremini://search")! }
+    private var displayURL: URL { URL(string: "squaremini://display")! }
+    private var themeURL: URL { URL(string: "squaremini://theme/cycle")! }
 }
+
+/// 小组件底：实白底板，不跟随壁纸也不做毛玻璃。
+private struct WidgetBlurBackdrop: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.white)
+            .ignoresSafeArea()
+    }
+}
+
+#if compiler(>=5.9)
+/// 交互小组件跑在扩展进程里，没有 BLE，所以主题写进 App Group 再 notify 一次：
+/// App 活着立刻下发方屏，被挂起则下次启动补上（监听在 AppModel 侧）。
+@available(iOS 17.0, *)
+struct CycleDisplayThemeIntent: AppIntent {
+    static var title: LocalizedStringResource = "切换方屏主题"
+    static var openAppWhenRun: Bool { false }
+
+    func perform() async throws -> some IntentResult {
+        let defaults = UserDefaults(suiteName: appGroupIdentifier)
+        let stored = defaults?.object(forKey: themeKey) as? Int
+        let current = stored ?? 0
+        let next = current == motoNavTheme ? 0 : motoNavTheme
+        defaults?.set(next, forKey: themeKey)
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(widgetThemeHandoffEvent as CFString),
+            nil,
+            nil,
+            true
+        )
+        WidgetCenter.shared.reloadAllTimelines()
+        return .result()
+    }
+}
+#endif
 
 @main
-struct MiniRoundDisplayWidgetBundle: WidgetBundle {
+struct MiniSquareDisplayWidgetBundle: WidgetBundle {
     var body: some Widget {
-        MiniRoundDisplayWidget()
+        MiniSquareDisplayWidget()
     }
 }
 
-struct MiniRoundDisplayWidget: Widget {
+struct MiniSquareDisplayWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "MiniRoundDisplayWidget", provider: RecentProvider()) { entry in
-            MiniRoundDisplayWidgetView(entry: entry)
-                .padding(4)
+        StaticConfiguration(kind: "MiniSquareDisplayWidget", provider: RecentProvider()) { entry in
+            // 这里不能再 .padding：底板由外层背景铺满，加内缩会让毛玻璃边缘
+            // 露出一圈系统底色，看起来就是"有边框"。
+            MiniSquareDisplayWidgetView(entry: entry)
         }
-        .configurationDisplayName("roundDisplay")
-        .description("车辆状态与导航快捷入口。")
+        // 关掉系统默认内容边距，白底板才真的铺满整块，四周不会露出一圈系统底色。
+        .contentMarginsDisabled()
+        .configurationDisplayName("小方屏")
+        .description("主题、展示项与导航快捷入口。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

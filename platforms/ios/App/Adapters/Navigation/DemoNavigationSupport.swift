@@ -1,6 +1,19 @@
 import Foundation
 import MotoNavigationCore
 
+/// 演示路线是可重试的模拟流程，但「几何体装不上」属于硬错误：以前这里静默
+/// return，位置源就一直等在起点，看起来像演示卡在原地不动，界面上也没有任何提示。
+enum DemoNavigationError: LocalizedError {
+    case unusableGeometry
+
+    var errorDescription: String? {
+        switch self {
+        case .unusableGeometry:
+            return "演示路线几何不可用：算路结果太短，离线兜底也接不上，请停止后重新开始演示"
+        }
+    }
+}
+
 private struct DemoDrivePath: Sendable {
     let points: [WGS84Point]
     let cumulativeDistancesM: [Double]
@@ -61,16 +74,23 @@ final class DemoNavigationSession {
     fileprivate private(set) var drivePath: DemoDrivePath?
     fileprivate private(set) var routeRevision = 0
 
-    func install(route: RoutePlan) {
-        let points: [WGS84Point]
-        if route.provider == "openstreetmap-demo-fallback" {
-            points = XianDemoFixture.routeWGS84
-        } else {
-            points = route.polyline.map(ChinaCoordinateTransform.gcj02ToWGS84)
-        }
-        guard let path = DemoDrivePath(points: points) else { return }
+    /// 装填模拟路径，返回 false 表示这份几何体没法骑（点太少或长度不足）。
+    /// 同一份几何体重复送达（路况刷新会带回一模一样的 polyline）不递增 revision，
+    /// 否则位置源会把骑手拽回起点，进度看起来在倒退。
+    func install(route: RoutePlan) -> Bool {
+        let points = route.polyline.map(ChinaCoordinateTransform.gcj02ToWGS84)
+        guard let path = DemoDrivePath(points: points) else { return false }
+        if let existing = drivePath, Self.sameGeometry(existing.points, points) { return true }
         drivePath = path
         routeRevision &+= 1
+        return true
+    }
+
+    private static func sameGeometry(_ lhs: [WGS84Point], _ rhs: [WGS84Point]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) where abs(a.latitudeDeg - b.latitudeDeg) > 1e-6
+            || abs(a.longitudeDeg - b.longitudeDeg) > 1e-6 { return false }
+        return true
     }
 }
 
@@ -82,11 +102,14 @@ final class DemoNavigationLocationSource: NavigationLocationSource {
     var speedKPH: Double
     private var speedMps: Double { max(0, speedKPH) / 3.6 }
     private let session: DemoNavigationSession
+    /// 演示起点：骑手的真实定位；一次定位都没有时退回标注好的西安起点。
+    private let origin: WGS84Point?
     private var task: Task<Void, Never>?
 
-    init(session: DemoNavigationSession, speedKPH: Double = 60) {
+    init(session: DemoNavigationSession, speedKPH: Double = 60, origin: WGS84Point? = nil) {
         self.session = session
         self.speedKPH = max(0, speedKPH)
+        self.origin = origin
     }
 
     func start(
@@ -100,7 +123,7 @@ final class DemoNavigationLocationSource: NavigationLocationSource {
         // returned geometry, preventing a hand-drawn path from diverging from
         // what the display is rendering.
         Self.emit(
-            point: XianDemoFixture.requestedOriginWGS84,
+            point: origin ?? XianDemoFixture.requestedOriginWGS84,
             heading: 0,
             speedMps: 0,
             onFix: onFix
@@ -219,30 +242,40 @@ final class DemoNavigationRouteProvider: NavigationRouteProviding, @unchecked Se
     }
 
     func route(for request: RouteRequest) async throws -> RouteEnvelope {
-        let shouldMoveAlongResult = request.previousRouteID == nil || request.isReroute
+        // 路况刷新会带着同一个 routeID 再进来一次，这种请求不能重装几何体；
+        // 首次算路和偏航重算才需要装填。
+        let shouldInstall = request.previousRouteID == nil || request.isReroute
+        let liveRoute: RoutePlan?
         do {
             let envelope = try await liveProvider.route(for: request)
-            let route = Self.withStableDemoIdentity(
+            liveRoute = Self.withStableDemoIdentity(
                 envelope.route,
                 rerouted: request.isReroute,
                 provider: "amap-gateway-demo-live"
             )
-            if shouldMoveAlongResult {
-                await session.install(route: route)
-            }
-            return RouteEnvelope(requestID: request.requestID, route: route)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let route = Self.fallbackRoute(
-                rerouted: request.isReroute,
-                generatedAtMs: UInt64(Date().timeIntervalSince1970 * 1_000)
-            )
-            if shouldMoveAlongResult {
-                await session.install(route: route)
-            }
-            return RouteEnvelope(requestID: request.requestID, route: route)
+            liveRoute = nil
         }
+        // 高德失败，或返回的几何体短到没法骑，才用离线兜底，让演示在没网的
+        // 车机上照样能跑。
+        var routes: [RoutePlan] = []
+        if let liveRoute { routes.append(liveRoute) }
+        routes.append(Self.fallbackRoute(
+            rerouted: request.isReroute,
+            generatedAtMs: UInt64(Date().timeIntervalSince1970 * 1_000),
+            anchoredAt: request.origin
+        ))
+        guard shouldInstall else {
+            return RouteEnvelope(requestID: request.requestID, route: routes[0])
+        }
+        for route in routes {
+            if await session.install(route: route) {
+                return RouteEnvelope(requestID: request.requestID, route: route)
+            }
+        }
+        throw DemoNavigationError.unusableGeometry
     }
 
     private static func withStableDemoIdentity(
@@ -267,12 +300,25 @@ final class DemoNavigationRouteProvider: NavigationRouteProviding, @unchecked Se
     #if DEBUG
     /// The checked-in OSM route, for offline UI screenshots only.
     static func designFixtureRoute() -> RoutePlan {
-        fallbackRoute(rerouted: false, generatedAtMs: 0)
+        fallbackRoute(rerouted: false, generatedAtMs: 0,
+                      anchoredAt: XianDemoFixture.requestedOriginWGS84)
     }
     #endif
 
-    private static func fallbackRoute(rerouted: Bool, generatedAtMs: UInt64) -> RoutePlan {
-        let cumulative = cumulativeDistances(points: XianDemoFixture.routeGCJ02)
+    private static func fallbackRoute(rerouted: Bool, generatedAtMs: UInt64,
+                                      anchoredAt origin: WGS84Point) -> RoutePlan {
+        // 兜底形状是标注好的西安真实路网。整条折线先按骑手位置平移，再还原成
+        // GCJ-02：骑手在西安时位移接近 0，不在西安时也不会装出一条千里之外的
+        // 路径，方屏的地图缓存和模拟位置因此始终对得上。
+        let shiftLongitude = origin.longitudeDeg - XianDemoFixture.requestedOriginWGS84.longitudeDeg
+        let shiftLatitude = origin.latitudeDeg - XianDemoFixture.requestedOriginWGS84.latitudeDeg
+        let polyline = XianDemoFixture.routeWGS84.map {
+            ChinaCoordinateTransform.wgs84ToGCJ02(WGS84Point(
+                longitudeDeg: $0.longitudeDeg + shiftLongitude,
+                latitudeDeg: $0.latitudeDeg + shiftLatitude
+            ))
+        }
+        let cumulative = cumulativeDistances(points: polyline)
         let totalDistanceM = cumulative.last ?? 0
         let maneuvers = XianDemoFixture.maneuvers.map { fixture in
             RouteManeuver(
@@ -290,7 +336,7 @@ final class DemoNavigationRouteProvider: NavigationRouteProviding, @unchecked Se
             totalDistanceM: totalDistanceM,
             totalDurationS: XianDemoFixture.fallbackDurationS,
             speedLimitKPH: 50,
-            polyline: XianDemoFixture.routeGCJ02,
+            polyline: polyline,
             maneuvers: maneuvers,
             traffic: []
         )

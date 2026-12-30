@@ -1,0 +1,7 @@
+源码基线：origin/app/mosaico-480-1228 @ 4dc5fbf
+3696fc2 iOS: 首页 3D 展台与栅格改到 ESP-Mosaico 480x480 方屏
+7757e0a iOS: 外壳纯黑、按键橙色、屏面白色 ESP-Mosaico 字样
+4dc5fbf ci: 构建机标签改回 macos-15-intel
+
+未做：固件侧 ESP32-S31 / CO5300 迁移，以及传输层 466->480 的原子改动
+预览：双击同目录下的 html，可拖动旋转、切换六个视角、开关外壳/PCB/屏面

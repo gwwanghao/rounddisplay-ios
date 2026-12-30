@@ -13,6 +13,9 @@ struct HomeScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showRebootConfirmation = false
 
+    /// hero 顶部展示哪一台建模：false = 3D 方屏，true = 3D 凡尔赛 C5 X 车模。
+    @AppStorage("squaredisplay.HomeStageCar") private var showsCarStage = false
+
     private var isSearching: Bool { searchFocused || !model.destinationQuery.isEmpty }
 
     var body: some View {
@@ -119,9 +122,25 @@ struct HomeScreen: View {
 
     private var hero: some View {
         VStack(spacing: 4) {
-            LiveDeviceStage(model: model, use3D: true)
+            heroStage
                 .frame(height: heroHeight)
+                .overlay(alignment: .topTrailing) {
+                    HomeStageSwitch(showsCar: $showsCarStage)
+                        .padding(.top, 2)
+                        .padding(.trailing, Moto.gutter)
+                }
             deviceStatusPill
+        }
+    }
+
+    /// 首页顶部这台建模二选一：方屏 3D / 凡尔赛 C5 X 车模 3D。切换只影响 hero，
+    /// 方屏的连接、投屏和画面逻辑一律照旧。
+    @ViewBuilder
+    private var heroStage: some View {
+        if showsCarStage {
+            CarStage()
+        } else {
+            LiveDeviceStage(model: model, use3D: true)
         }
     }
 
@@ -235,12 +254,9 @@ struct HomeScreen: View {
     // MARK: - Home content
 
     private var homeContent: some View {
-        VStack(spacing: 28) {
-            HomeSettingsCards(model: model, present: present)
-            recentSection
-        }
-        .padding(.horizontal, Moto.gutter)
-        .padding(.top, 20)
+        HomeSettingsCards(model: model, present: present)
+            .padding(.horizontal, Moto.gutter)
+            .padding(.top, 20)
     }
 
     @ViewBuilder
@@ -354,6 +370,39 @@ struct HomeScreen: View {
 }
 
 // MARK: - Parts
+
+/// hero 右上角浮着的一对小开关：方屏 3D ↔ 凡尔赛 C5 X 车模 3D。
+/// 用浮层而不是新增一行，是为了让 hero 的高度和搜索态的收起逻辑都保持原样。
+private struct HomeStageSwitch: View {
+    @Binding var showsCar: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            chip("方屏", car: false)
+            chip("车模", car: true)
+        }
+        .padding(3)
+        .motoGlass(in: Capsule(), interactive: true)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("首页建模切换")
+    }
+
+    private func chip(_ title: String, car: Bool) -> some View {
+        Button {
+            showsCar = car
+        } label: {
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(showsCar == car ? Moto.ink : Moto.inkSecondary)
+                .padding(.horizontal, 11)
+                .frame(height: 32)
+                .background(showsCar == car ? Moto.surface : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(MotoPressableStyle())
+        .accessibilityAddTraits(showsCar == car ? .isSelected : [])
+    }
+}
 
 /// A card of tappable places with hairline separators.
 struct PlaceList: View {

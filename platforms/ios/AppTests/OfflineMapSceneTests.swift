@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 import XCTest
-@testable import MOTO_GPS
+@testable import SquareMini
 
 @MainActor
 final class OfflineMapSceneTests: XCTestCase {
@@ -194,7 +194,7 @@ final class OfflineMapSceneTests: XCTestCase {
     func testSQLiteRTreeRepositoryReadsTheSameRealOSMFixtureShape() throws {
         let document = xianDocument()
         let databaseURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("motogps-offline-\(UUID().uuidString).sqlite")
+            .appendingPathComponent("squaremini-offline-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: databaseURL) }
         try writeDatabase(at: databaseURL, document: document)
 

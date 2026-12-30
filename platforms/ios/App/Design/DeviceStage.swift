@@ -5,7 +5,7 @@ import UIKit
 /// A real-time 3D render of the ESP-Mosaico head unit. The body is built from
 /// parametric extrusions rather than a surface of revolution: a square 2.16"
 /// module inside a black 3D-printed case, with the board showing through it. The
-/// panel carries the `MosaicoTitleFace` wordmark. Drag sideways to turn it.
+/// panel mirrors the face the hardware is showing. Drag sideways to turn it.
 struct DeviceStage: View {
     var face: RoundFace
     var interactive = true
@@ -38,10 +38,12 @@ struct DeviceStage: View {
         .accessibilityValue(accessibilityDescription)
     }
 
-    /// The panel is a fixed wordmark now, so the model describes its own artwork
-    /// instead of the dial the hardware happens to be showing.
+    /// 面板与设备同画面，无障碍描述跟着当前画面走。
     private var accessibilityDescription: String {
-        "白色 ESP-Mosaico 字样"
+        switch face.content {
+        case .lifecycle(let lifecycle): return lifecycle.title
+        case .ride: return "导航画面"
+        }
     }
 }
 
@@ -95,7 +97,8 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private let floatNode = SCNNode()   // idle motion
     private let device = SCNNode()
     private let screenMaterial = SCNMaterial()
-    private var screenPainted = false
+    private var paintedFace: RoundFace?
+    private var lastPaint = Date.distantPast
     private var isDark: Bool?
     private var idleMotion: Bool?
     private var dragStart = SCNVector3Zero
@@ -234,7 +237,9 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         material.transparency = 0.30
         material.transparencyMode = .dualLayer
         material.isDoubleSided = true
+        #if compiler(>=5.9)
         material.writesToDepth = false
+        #endif
         return material
     }
 
@@ -286,7 +291,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         //
         // The CO5300 assembly sits proud of the case front: a black mask
         // frame, cover glass over it, and the emitting panel inset in both.
-        // Emission lights only the pixels of the wordmark.
+        // Emission carries the live face, so only its lit pixels show.
         addSlab(roundedRect(side: moduleSide, corner: moduleCorner),
                 depth: moduleFront - moduleBack, bevel: 0.35,
                 z: (moduleFront + moduleBack) / 2, mask)
@@ -319,14 +324,14 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
                 depth: boardFront - boardBack, bevel: 0.12,
                 z: (boardFront + boardBack) / 2, pcb)
         addSlab(roundedRect(width: 25.0, height: 20.4, corner: 1.2),
-                depth: 1.10, bevel: 0.14, z: boardBack - 0.55,
-                offset: SIMD2(-7.6, 1.6), shield)
+                depth: 1.10, bevel: 0.14, z: boardBack - 0.55, shield,
+                offset: SIMD2(-7.6, 1.6))
         addSlab(roundedRect(width: 12.6, height: 12.6, corner: 1.0),
-                depth: 0.90, bevel: 0.12, z: boardBack - 0.45,
-                offset: SIMD2(12.8, 11.2), darkShield)
+                depth: 0.90, bevel: 0.12, z: boardBack - 0.45, darkShield,
+                offset: SIMD2(12.8, 11.2))
         addSlab(roundedRect(width: 15.4, height: 9.2, corner: 1.0),
-                depth: 0.70, bevel: 0.10, z: boardBack - 0.35,
-                offset: SIMD2(11.4, -6.4), shield)
+                depth: 0.70, bevel: 0.10, z: boardBack - 0.35, shield,
+                offset: SIMD2(11.4, -6.4))
         addSilkscreen("ESP-Mosaico", width: 21.0, z: boardBack - 1.13, at: SIMD2(-4.0, 14.5))
         addSilkscreen("Curiosity V1.2", width: 13.0, z: boardBack - 1.13, at: SIMD2(-2.0, -14.0))
         MainWatchdog.mark("stage scene board done")
@@ -354,13 +359,13 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         addSlab(roundedRect(width: 7.8, height: 2.2, corner: 1.0),
                 depth: 0.70, bevel: 0.10, z: 0.45, portVoid, parent: bottom)
         addSlab(roundedRect(side: 3.4, corner: 1.2), depth: 0.90, bevel: 0.16, z: 0.25,
-                offset: SIMD2(-9.8, 0.4), keyPlate, parent: bottom)
+                keyPlate, offset: SIMD2(-9.8, 0.4), parent: bottom)
         addSlab(roundedRect(side: 3.4, corner: 1.2), depth: 0.90, bevel: 0.16, z: 0.25,
-                offset: SIMD2(9.8, 0.4), keyPlate, parent: bottom)
+                keyPlate, offset: SIMD2(9.8, 0.4), parent: bottom)
 
         let top = facePivot(.top)
         addSlab(roundedRect(side: 4.0, corner: 1.4), depth: 1.00, bevel: 0.18, z: 0.28,
-                offset: SIMD2(11.5, 0.4), keyPlate, parent: top)
+                keyPlate, offset: SIMD2(11.5, 0.4), parent: top)
 
         // Flanks: the magnetic expansion faces. Each carries a recessed pad, a
         // row of four pogo pins, and a second USB-C toward the front.
@@ -368,17 +373,17 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
             let flank = facePivot(axis)
             addSlab(roundedRect(width: 3.0, height: 21.0, corner: 1.4),
                     depth: 0.50, bevel: 0.10, z: 0.06,
-                    offset: SIMD2(0, -1.0), portVoid, parent: flank)
+                    portVoid, offset: SIMD2(0, -1.0), parent: flank)
             for i in 0..<4 {
                 addSlab(circle(diameter: 1.7), depth: 0.55, bevel: 0.13, z: 0.14,
-                        offset: SIMD2(0, -10.5 + Float(i) * 7.0), gold, parent: flank)
+                        gold, offset: SIMD2(0, -10.5 + Float(i) * 7.0), parent: flank)
             }
             addSlab(roundedRect(width: 3.4, height: 9.4, corner: 1.7),
                     depth: 1.50, bevel: 0.22, z: 0.18,
-                    offset: SIMD2(0, 12.5), steel, parent: flank)
+                    steel, offset: SIMD2(0, 12.5), parent: flank)
             addSlab(roundedRect(width: 2.2, height: 7.8, corner: 1.0),
                     depth: 0.70, bevel: 0.10, z: 0.42,
-                    offset: SIMD2(0, 12.5), portVoid, parent: flank)
+                    portVoid, offset: SIMD2(0, 12.5), parent: flank)
         }
         MainWatchdog.mark("stage scene edges done")
         await Task.yield()
@@ -525,16 +530,16 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         switch edge {
         case .bottom:
             node.position = SCNVector3(0, -half, 0)
-            node.eulerAngles = SCNVector3(.pi / 2, 0, 0)
+            node.eulerAngles = SCNVector3(Float.pi / 2, 0, 0)
         case .top:
             node.position = SCNVector3(0, half, 0)
-            node.eulerAngles = SCNVector3(-.pi / 2, 0, 0)
+            node.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
         case .left:
             node.position = SCNVector3(-half, 0, 0)
-            node.eulerAngles = SCNVector3(0, -.pi / 2, 0)
+            node.eulerAngles = SCNVector3(0, -Float.pi / 2, 0)
         case .right:
             node.position = SCNVector3(half, 0, 0)
-            node.eulerAngles = SCNVector3(0, .pi / 2, 0)
+            node.eulerAngles = SCNVector3(0, Float.pi / 2, 0)
         }
         device.addChildNode(node)
         return node
@@ -547,17 +552,19 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         guard let font = UIFont(name: "HelveticaNeue", size: 10) else { return }
         let text = SCNText(string: string, extrusionDepth: 0.05)
         text.font = font
+        #if compiler(>=5.9)
         text.isFlattened = true
+        #endif
         text.materials = [silk]
-        var lo = SCNVector3Zero
-        var hi = SCNVector3Zero
-        text.boundingBox(&lo, max: &hi)
+        let box = text.boundingBox
+        let lo = box.min
+        let hi = box.max
         let measured = hi.x - lo.x
         guard measured > 0.01 else { return }
         let scale = target / measured
         let holder = SCNNode()
         holder.position = SCNVector3(origin.x, origin.y, z)
-        holder.eulerAngles = SCNVector3(0, .pi, 0)
+        holder.eulerAngles = SCNVector3(0, Float.pi, 0)
         let node = SCNNode(geometry: text)
         node.scale = SCNVector3(scale, scale, scale)
         node.position = SCNVector3(-target / 2, -(hi.y - lo.y) * scale / 2, 0)
@@ -588,23 +595,47 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         floatNode.runAction(settle)
     }
 
-    /// The panel carries the product wordmark rather than the selectable dial:
-    /// the list below already previews those at full size, so the model can spend
-    /// its one screen introducing the hardware.
+    /// 面板贴图 = 设备正在显示的那一屏。画面没变或刚画过就跳过，别把
+    /// ImageRenderer 变成每秒的固定开销。
     func showScreen() {
-        guard !screenPainted else { return }
+        guard let face = pendingFace else { return }
+        let now = Date()
+        guard face != paintedFace, now.timeIntervalSince(lastPaint) > 1.2 else { return }
         MainWatchdog.mark("stage show begin")
-        let renderer = ImageRenderer(content: MosaicoTitleFace())
+        let renderer = ImageRenderer(content: nativeFace(face))
         renderer.scale = 1
+        renderer.size = CGSize(width: RoundFace.canvas, height: RoundFace.canvas)
         renderer.isOpaque = true
         guard let image = renderer.uiImage else { return }
         MainWatchdog.mark("stage show rendered")
-        screenPainted = true
+        paintedFace = face
+        lastPaint = now
         SCNTransaction.begin()
         SCNTransaction.animationDuration = idleMotion == false ? 0 : 0.35
         screenMaterial.emission.contents = image
         SCNTransaction.commit()
+        // isPlaying = false 时 SceneKit 只在画面被标脏的那一帧重画，改材质贴图
+        // 不一定标脏，这里催一帧，否则画面停在黑屏。
+        sceneView?.setNeedsDisplay()
         MainWatchdog.mark("stage show committed")
+    }
+
+    /// 和 2D 回退 `RoundFaceView` 同一套分发，但直接给 480 原生画布：
+    /// `RoundFaceView` 是 GeometryReader，ImageRenderer 在离屏宿主里量不到
+    /// 尺寸，缩放量算成 0 会画出一张空图。480 下 `displayCorner(480)` 等于
+    /// `corner`，所以裁角结果和 2D 完全一致。
+    @ViewBuilder
+    private func nativeFace(_ face: RoundFace) -> some View {
+        Group {
+            if face.theme == .motoNav, case let .ride(ride) = face.content {
+                MotoNavFaceCanvas(ride: ride)
+            } else {
+                RoundFaceCanvas(face: face)
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: RoundFace.corner, style: .continuous))
+        .environment(\.colorScheme, .dark)
     }
 
     // MARK: Interaction
@@ -698,19 +729,3 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
 
 }
 
-/// The panel content of the 3D stage: the product wordmark in white on AMOLED
-/// black, laid out on the same 480 grid the firmware canvas uses.
-private struct MosaicoTitleFace: View {
-    var body: some View {
-        ZStack {
-            Color.black
-            Text("ESP-Mosaico")
-                .font(.system(size: 54, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .padding(.horizontal, 30)
-        }
-        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
-    }
-}

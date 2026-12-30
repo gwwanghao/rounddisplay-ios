@@ -498,7 +498,7 @@ final class DJIActionCamera: NSObject {
         if lastTelemetry?.phase != telemetry.phase ||
             lastTelemetry?.preRecording != telemetry.preRecording || lastTelemetry?.mode != telemetry.mode {
             let flags = [28, 29, 30].map { packet.data.indices.contains($0) ? String(packet.data[$0]) : "–" }.joined(separator: "/")
-            print("[rounddisplay.Camera] model=\(modelName ?? "DJI") bytes=\(packet.data.count) mode=\(packet.data[0]) status=\(packet.data[1]) power/next/temp=\(flags) phase=\(telemetry.phase) pre=\(telemetry.preRecording)")
+            print("[squaredisplay.Camera] model=\(modelName ?? "DJI") bytes=\(packet.data.count) mode=\(packet.data[0]) status=\(packet.data[1]) power/next/temp=\(flags) phase=\(telemetry.phase) pre=\(telemetry.preRecording)")
         }
         #endif
         if lastTelemetryAt == nil {

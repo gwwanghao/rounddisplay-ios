@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://maler.top/moto-gps/schema/map-scene.v1.schema.json",
-  "title": "MOTO GPS offline map scene v1",
+  "$id": "https://maler.top/square-mini/schema/map-scene.v1.schema.json",
+  "title": "SquareMini offline map scene v1",
   "type": "object",
   "additionalProperties": false,
   "required": [

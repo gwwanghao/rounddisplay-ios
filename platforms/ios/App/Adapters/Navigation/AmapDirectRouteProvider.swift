@@ -376,7 +376,7 @@ final class AmapDirectRouteProvider: NavigationRouteProviding, @unchecked Sendab
         }
         result.sort { $0.routeOffsetM < $1.routeOffsetM }
         // kMaxRouteCameras = 16 (ble_protocol.hpp:63). Keep the ones closest to
-        // the origin: the round display only ever draws the next handful, and a
+        // the origin: the square display only ever draws the next handful, and a
         // later camera can never be reached without passing these first.
         return Array(result.prefix(16))
     }

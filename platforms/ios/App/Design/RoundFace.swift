@@ -13,7 +13,7 @@ struct RoundFace: Equatable {
         case phoneOffline, connecting, connected, ready, planning
         var title: String {
             switch self {
-            case .phoneOffline: return "Waiting for phone"
+            case .phoneOffline: return "等待连接"
             case .connecting: return "Connecting"
             case .connected: return "Connected"
             case .ready: return "Ready to ride"
@@ -23,7 +23,7 @@ struct RoundFace: Equatable {
 
         var subtitle: String {
             switch self {
-            case .phoneOffline: return "请打开手机应用"
+            case .phoneOffline: return "方屏未与手机连接"
             case .connecting: return "正在建立连接"
             case .connected: return "连接成功"
             case .ready: return "请在手机选择目的地"
@@ -80,8 +80,8 @@ struct RoundFace: Equatable {
         /// underlay can show the actual street network.
         var mapRoads: [RoundFaceMapRoad] = []
         var mapBuildings: [RoundFaceMapBuilding] = []
-        /// Demo mirror only: 0…3 selects the four finalized design screens
-        /// (S1 巡航直行 / S2 右转提示 / S3 红灯读秒 / S4 超速告警). -1 = live data.
+        /// 主题缩略预览专用：0…3 选设计稿 S1…S4 的固定路径与底图，-1 = 全实时数据。
+        /// 演示导航不再写这个字段（见 applyDemoGuidance），预览才会跟着模拟位置走。
         var demoState: Int = -1
     }
 
@@ -160,7 +160,7 @@ extension RoundFace {
                     overview: overview
                 )
                 if model.isDemoActive {
-                    applyDemoGuidance(to: &ride, snapshot: snapshot, theme: theme)
+                    applyDemoGuidance(to: &ride, snapshot: snapshot)
                     applyDemoZone(to: &ride, model: model)
                 }
                 let scene = model.surroundingMap.currentScene
@@ -271,132 +271,56 @@ extension RoundFace {
                                  longitudeE6: Int32((longitude * 1_000_000).rounded()))
     }
 
-    /// Demo mirror: cycles the four finalized design screens of the classic
-    /// sheet (S1 巡航直行 → S2 右转提示 → S3 红灯读秒 → S4 超速告警), 8 s each,
-    /// so the in-app face matches `previews/s1.png … s4.png` one to one. The
-    /// simulated ride / BLE demo data flow below this layer is untouched.
-    private static func applyDemoGuidance(
-        to ride: inout Ride,
-        snapshot: MotoNavCoreSnapshot,
-        theme: FaceTheme
-    ) {
-        guard ride.status == .navigating || ride.status == .rerouting else { return }
-        let now = snapshot.nowMs
-        let state = Int(now / 8_000) % 4
-        ride.demoState = state
-        ride.lanes = [1, 3, 3, 3, 5]
-        ride.laneLit = [false, true, true, true, false]
-        ride.zoneActive = true
-        if theme.usesStreetLayout {
-            // 街景设计稿四态：左转接近 → 直行巡航 → 红灯读秒 → 超速告警。
-            switch state {
-            case 0:
-                ride.lanes = [1, 3, 3, 3, 5]
-                ride.laneLit = [true, false, false, false, false]
-                ride.maneuverSymbol = "arrow.turn.up.left"
-                ride.distanceValue = "19"
-                ride.distanceUnit = "m"
-                ride.speedKPH = 0
-                ride.speedLimitKPH = 60
-                ride.signal = .green
-                ride.signalCountdown = 0
-                ride.progressPermille = 180
-            case 1:
-                ride.lanes = [1, 3, 3, 3, 5]
-                ride.laneLit = [false, true, true, true, false]
-                ride.maneuverSymbol = "arrow.up"
-                ride.distanceValue = "300"
-                ride.distanceUnit = "m"
-                ride.speedKPH = 45
-                ride.speedLimitKPH = 60
-                ride.signal = .green
-                ride.signalCountdown = 0
-                ride.progressPermille = 620
-            case 2:
-                ride.lanes = [1, 3, 5]
-                ride.laneLit = [false, false, true]
-                ride.maneuverSymbol = "arrow.turn.up.right"
-                ride.distanceValue = "80"
-                ride.distanceUnit = "m"
-                ride.speedKPH = 0
-                ride.speedLimitKPH = 60
-                ride.signal = .red
-                ride.signalCountdown = 23
-                ride.progressPermille = 760
-            default:
-                ride.lanes = [3, 3, 5, 5]
-                ride.laneLit = [false, true, false, false]
-                ride.maneuverSymbol = "arrow.turn.up.right"
-                ride.distanceValue = "120"
-                ride.distanceUnit = "m"
-                ride.speedKPH = 68
-                ride.speedLimitKPH = 60
-                ride.signal = .none
-                ride.signalCountdown = 0
-                ride.progressPermille = 880
-            }
+    /// Demo mirror: 演示路线没有高德车道数据，固件端由 `sendDemoAheadGuidance` 合成
+    /// 车道条和红绿灯。手机端预览必须镜像同一套规则，否则「手机看到的」和「方屏显示的」
+    /// 对不上。箭头 / 距离 / 车速 / 进度全部沿用共享 NavCore 的真实快照，不再用设计稿
+    /// 脚本覆盖，预览才会真的跟着模拟位置前进。
+    private static func applyDemoGuidance(to ride: inout Ride, snapshot: MotoNavCoreSnapshot) {
+        let canGuide = ride.status == .navigating
+            && snapshot.hasNextManeuver
+            && snapshot.distanceToManeuverM > 0
+        guard canGuide else {
+            ride.lanes = []
+            ride.laneLit = []
+            ride.recommendedLane = -1
+            ride.signal = .none
+            ride.signalCountdown = 0
             return
         }
-        switch state {
-        case 0: // S1 巡航直行 · 800 m · 45/60 · arc 234°
-            ride.maneuverSymbol = "arrow.up"
-            ride.distanceValue = "800"
-            ride.distanceUnit = "m"
-            ride.speedKPH = 45
-            ride.speedLimitKPH = 60
+        // LaneTurn 原值：1 左转、3 直行、5 右转，和推给方屏的五车道完全一致。
+        ride.lanes = [1, 2, 3, 4, 5]
+        let recommended = demoRecommendedLane(maneuverTypeName: snapshot.maneuverTypeName)
+        ride.recommendedLane = recommended
+        ride.laneLit = (0 ..< ride.lanes.count).map { $0 == recommended }
+        guard snapshot.distanceToManeuverM <= 160 else {
             ride.signal = .none
             ride.signalCountdown = 0
-            ride.zoneAverageKPH = 58
-            ride.zoneLimitKPH = 60
-            ride.zoneProgressPermille = 620
-            ride.progressPermille = 975
-        case 1: // S2 右转提示 · 300 m · 45/60 · arc 236°
-            ride.maneuverSymbol = "arrow.turn.up.right"
-            ride.distanceValue = "300"
-            ride.distanceUnit = "m"
-            ride.speedKPH = 45
-            ride.speedLimitKPH = 60
-            ride.signal = .none
-            ride.signalCountdown = 0
-            ride.zoneAverageKPH = 58
-            ride.zoneLimitKPH = 60
-            ride.zoneProgressPermille = 620
-            ride.progressPermille = 983
-        case 2: // S3 红灯读秒 · 526 m · 30/40 · disc counts 23 s down · arc 229°
-            ride.maneuverSymbol = "arrow.up"
-            ride.distanceValue = "526"
-            ride.distanceUnit = "m"
-            ride.speedKPH = 30
-            ride.speedLimitKPH = 40
-            ride.signal = .red
-            ride.signalCountdown = max(1, 23 - Int((now % 8_000) / 1_000))
-            ride.zoneAverageKPH = 58
-            ride.zoneLimitKPH = 60
-            ride.zoneProgressPermille = 620
-            ride.progressPermille = 954
-        default: // S4 超速告警 · 300 m · 68/60 red face · zone 62/60 all red · arc 240°
-            ride.maneuverSymbol = "arrow.turn.up.right"
-            ride.distanceValue = "300"
-            ride.distanceUnit = "m"
-            ride.speedKPH = 68
-            ride.speedLimitKPH = 60
-            ride.signal = .none
-            ride.signalCountdown = 0
-            ride.zoneAverageKPH = 62
-            ride.zoneLimitKPH = 60
-            ride.zoneProgressPermille = 800
-            ride.progressPermille = 1_000
+            return
         }
+        // 14 s 一轮：前 8 s 红灯读秒、后 6 s 绿灯，与 BLE 侧的相位公式相同。
+        let phase = Int(snapshot.nowMs % 14_000)
+        let isRed = phase < 8_000
+        let elapsed = isRed ? phase : phase - 8_000
+        ride.signal = isRed ? .red : .green
+        ride.signalCountdown = isRed ? max(1, (8_000 - elapsed + 999) / 1_000) : 0
     }
 
-    /// Overrides the demo's built-in average-speed zone with the values the
-    /// rider set on the demo navigation screen. Averaging still comes from the
-    /// demo states, so lowering the limit visibly turns the card red.
+    /// BLE 侧 `demoLanes(for:)` 的推荐车道掩码 0x01 / 0x04 / 0x10 映射到车道下标。
+    private static func demoRecommendedLane(maneuverTypeName: String) -> Int {
+        if maneuverTypeName.contains("left") || maneuverTypeName.contains("uturn") { return 0 }
+        if maneuverTypeName.contains("right") || maneuverTypeName == "exit"
+            || maneuverTypeName == "roundabout" { return 4 }
+        return 2
+    }
+
+    /// 用骑手在演示导航页设的区间参数覆盖内置区间。均速取推给方屏的同一份时间
+    /// 加权平均（`demoZoneAverageKPH`），所以下调限速值照样会立刻把卡片变红。
     @MainActor
     private static func applyDemoZone(to ride: inout Ride, model: AppModel) {
         ride.zoneActive = model.demoZoneEnabled
         guard model.demoZoneEnabled else { return }
         ride.zoneLimitKPH = Int(model.demoZoneLimitKPH.rounded())
+        ride.zoneAverageKPH = Int(model.demoZoneAverageKPH.rounded())
         let total = max(1, model.demoZoneDistanceM)
         let remaining = min(max(0, model.demoZoneRemainingM), total)
         ride.zoneProgressPermille = Int(((total - remaining) / total * 1_000).rounded())
@@ -705,7 +629,7 @@ struct RoundFaceCanvas: View {
             case let .ride(ride):
                 if !realMap {
                     // 方屏:地图铺满 480 × 480,只由面板自身的圆角裁掉四角,
-                    // 不再像 1.75" 圆屏那样缩进成 r217 的圆盘。
+                    // 不再像 1.75" 方屏那样缩进成 r217 的圆盘。
                     mapUnderlay(ride)
                         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
                         .clipShape(RoundedRectangle(cornerRadius: RoundFace.corner,
@@ -716,13 +640,13 @@ struct RoundFaceCanvas: View {
             // 墨黑 bezel: 1 px 浅灰发丝线,贴屏缘内缩 26。
             if let bezel = P.bezel {
                 RoundedRectangle(cornerRadius: RoundFace.corner - 26, style: .continuous)
-                    .stroke(bezel, lineWidth: 2)
                     .inset(by: 26)
+                    .stroke(bezel, lineWidth: 2)
             }
             // Outer 1 px rim, inset 1.5 so the stroke lands inside the glass.
             RoundedRectangle(cornerRadius: RoundFace.corner - 1.5, style: .continuous)
-                .stroke(P.ring, lineWidth: 1)
                 .inset(by: 1.5)
+                .stroke(P.ring, lineWidth: 1)
         }
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
         .clipShape(RoundedRectangle(cornerRadius: RoundFace.corner, style: .continuous))
@@ -1002,7 +926,7 @@ struct RoundFaceCanvas: View {
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
     }
 
-    /// 60% white street captions, mirroring the round display's map labels:
+    /// 60% white street captions, mirroring the square display's map labels:
     /// up to three deduplicated names near the rider, major roads first.
     private func roadNameLabels(_ ride: RoundFace.Ride) -> [(name: String, point: CGPoint)] {
         let ordered = ride.mapRoads.sorted {
@@ -1203,8 +1127,8 @@ struct RoundFaceCanvas: View {
 
     // MARK: Route, travelled tail and position dart
 
-    /// Demo states reuse the finalized design paths (gen.js S1…S4, per theme);
-    /// live rides stroke the projected polyline instead.
+    /// 主题缩略图（demoState ≥ 0）画 gen.js 里那几条固定折线；真机导航和演示导航
+    /// 一律描共享核心投影出来的真实折线。
     private func routePath(_ ride: RoundFace.Ride) -> Path {
         var path = Path()
         if ride.demoState >= 0 {
@@ -1257,15 +1181,6 @@ struct RoundFaceCanvas: View {
         path.addQuadCurve(to: CGPoint(x: 267, y: cornerY),
                           control: CGPoint(x: 240, y: cornerY))
         path.addLine(to: CGPoint(x: endX, y: cornerY))
-    }
-
-    private func addLeftElbow(to endX: CGFloat, in path: inout Path) {
-        let ay = M.vehicleY
-        path.move(to: CGPoint(x: 240, y: ay))
-        path.addLine(to: CGPoint(x: 240, y: ay - 46))
-        path.addQuadCurve(to: CGPoint(x: 199, y: ay - 80),
-                          control: CGPoint(x: 240, y: ay - 80))
-        path.addLine(to: CGPoint(x: endX, y: ay - 80))
     }
 
     @ViewBuilder
@@ -1858,250 +1773,3 @@ struct RoundFaceCanvas: View {
 }
 
 // MARK: - Speed page (车速 · 墨黑 / 街景)
-
-/// 车速页：旋转刻度环 + 车速量规。彗星、回声弧、光头与光晕已移除；
-/// 街景使用纸面/深墨/橙色点缀，并显示时间、日期与限速牌。
-struct SpeedFaceView: View {
-    var theme: FaceTheme = .ink
-    var speedKPH: Int = 45
-    /// 距绿 value in g, e.g. -0.03; nil keeps the design mock.
-    var gapG: Double? = nil
-
-    var speedLimitKPH: Int = 60
-
-    private var street: Bool { theme.isLight }
-    private var P: FacePalette { theme.palette }
-    private var trackRing: Color { street ? P.text.opacity(0.10) : .white.opacity(0.06) }
-    private var tickInk: Color { street ? P.text.opacity(0.18) : .white.opacity(0.15) }
-    private var lampFace: Color { .white.opacity(0.05) }
-
-    private func hex(_ v: UInt32) -> Color {
-        Color(red: Double((v >> 16) & 0xFF) / 255,
-              green: Double((v >> 8) & 0xFF) / 255,
-              blue: Double(v & 0xFF) / 255)
-    }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            Canvas { context, _ in
-                drawBackground(context)
-                drawTicks(context, t: t)
-                drawRims(context)
-                drawHeader(context)
-                drawSpeed(context)
-            }
-        }
-        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
-        .clipShape(RoundedRectangle(cornerRadius: RoundFace.corner, style: .continuous))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("车速页")
-        .accessibilityValue("\(speedKPH) 公里每小时")
-    }
-
-    // MARK: Layers
-
-    private func drawBackground(_ context: GraphicsContext) {
-        let rect = CGRect(x: 0, y: 0, width: RoundFace.canvas, height: RoundFace.canvas)
-        context.fill(Path(roundedRect: rect, cornerRadius: RoundFace.corner),
-                     with: .color(street ? P.bg0 : .black))
-        guard street else { return }
-        var grid = context
-        grid.translateBy(x: 240, y: 240)
-        grid.rotate(by: .degrees(-4))
-        grid.translateBy(x: -240, y: -240)
-        for row in -1 ... 6 {
-            for col in -1 ... 6 {
-                let block = CGRect(x: CGFloat(col) * 90 + 6, y: CGFloat(row) * 90 + 6,
-                                   width: 78, height: 78)
-                grid.fill(Path(roundedRect: block, cornerRadius: 4),
-                          with: .color((row + col).isMultiple(of: 2) ? P.block : P.blockEdge))
-            }
-        }
-        for index in -1 ... 6 {
-            let offset = CGFloat(index) * 90
-            var v = Path()
-            v.move(to: CGPoint(x: offset, y: -40))
-            v.addLine(to: CGPoint(x: offset, y: 520))
-            grid.stroke(v, with: .color(P.road), style: StrokeStyle(lineWidth: 7))
-            var h = Path()
-            h.move(to: CGPoint(x: -40, y: offset))
-            h.addLine(to: CGPoint(x: 520, y: offset))
-            grid.stroke(h, with: .color(P.road), style: StrokeStyle(lineWidth: 7))
-        }
-    }
-
-    private func drawTicks(_ context: GraphicsContext, t: TimeInterval) {
-        var ticks = context
-        ticks.translateBy(x: 240, y: 240)
-        ticks.rotate(by: .degrees(t.truncatingRemainder(dividingBy: 14) / 14 * 360))
-        ticks.translateBy(x: -240, y: -240)
-        let hour = Calendar.current.component(.hour, from: Date()) % 12
-        for index in 0 ..< 60 {
-            let angle = index * 6
-            let major = angle % 30 == 0
-            let hourCell = major && ((angle + 90) / 30) % 12 == hour
-            let outer: CGFloat = street ? 220 : 206
-            let inner: CGFloat = street ? (hourCell ? 202 : major ? 208 : 212) : (major ? 196 : 199)
-            var path = Path()
-            path.move(to: polar(inner, CGFloat(angle)))
-            path.addLine(to: polar(outer, CGFloat(angle)))
-            let color = hourCell && street ? P.arcSolid : tickInk
-            ticks.stroke(path, with: .color(color.opacity(major ? 1 : 0.55)),
-                         style: StrokeStyle(lineWidth: hourCell && street ? 2.4 : (major ? 1.8 : 1),
-                                            lineCap: .round))
-        }
-    }
-
-    private func drawRims(_ context: GraphicsContext) {
-        // 彗星、回声弧、光头与光晕已移除；只保留静态轨与车速量规。
-        guard street else {
-            context.stroke(circlePath(212), with: .color(trackRing),
-                           style: StrokeStyle(lineWidth: 7))
-            context.stroke(circlePath(188), with: .color(.white.opacity(0.04)),
-                           style: StrokeStyle(lineWidth: 5))
-            return
-        }
-        strokeArc(context, r: 196, from: 110, to: 430,
-                  color: P.text.opacity(0.10), width: 10)
-        let ratio = CGFloat(min(120, max(0, speedKPH))) / 120
-        let endAngle: CGFloat = 110 + 320 * ratio
-        let progressColor = speedKPH > speedLimitKPH ? P.red : P.arcSolid
-        if ratio > 0 {
-            strokeArc(context, r: 196, from: 110, to: endAngle,
-                      color: progressColor, width: 10)
-        }
-        let limitAngle: CGFloat = 110 + 320 * CGFloat(min(120, max(0, speedLimitKPH))) / 120
-        var limit = Path()
-        limit.move(to: polar(189, limitAngle))
-        limit.addLine(to: polar(205, limitAngle))
-        context.stroke(limit, with: .color(P.red),
-                       style: StrokeStyle(lineWidth: 5, lineCap: .round))
-        let cursor = polar(196, endAngle)
-        context.fill(Path(ellipseIn: CGRect(x: cursor.x - 5, y: cursor.y - 5,
-                                            width: 10, height: 10)), with: .color(progressColor))
-        context.stroke(Path(ellipseIn: CGRect(x: cursor.x - 8, y: cursor.y - 8,
-                                              width: 16, height: 16)), with: .color(.white),
-                       style: StrokeStyle(lineWidth: 3))
-    }
-
-    private func drawHeader(_ context: GraphicsContext) {
-        if street {
-            let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short)
-            let date = DateFormatter.localizedString(from: Date(), dateStyle: .long, timeStyle: .none)
-            context.draw(Text(time)
-                            .font(.system(size: 40, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(P.text),
-                         at: CGPoint(x: 240, y: 132), anchor: .center)
-            context.draw(Text(date)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .tracking(2)
-                            .foregroundColor(P.dim),
-                         at: CGPoint(x: 240, y: 154), anchor: .center)
-            return
-        }
-        func disc(_ x: CGFloat, _ y: CGFloat, _ d: CGFloat, _ color: Color) {
-            context.fill(Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2,
-                                                width: d, height: d)),
-                         with: .color(color))
-        }
-        func ring(_ x: CGFloat, _ y: CGFloat, _ d: CGFloat, _ color: Color,
-                  _ width: CGFloat) {
-            context.stroke(Path(ellipseIn: CGRect(x: x - d / 2, y: y - d / 2,
-                                                  width: d, height: d)),
-                           with: .color(color),
-                           style: StrokeStyle(lineWidth: width))
-        }
-        disc(178, 99, 30, lampFace)
-        ring(178, 99, 29, hex(0x2F6078).opacity(0.80), 3)
-        ring(178, 99, 19, hex(0x2F6078).opacity(0.40), 2)
-        disc(178, 99, 10, hex(0x3A6B40))
-        context.draw(Text("加速蓝灯")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(hex(0x2F6078)),
-                     at: CGPoint(x: 200, y: 88), anchor: .leading)
-        let gapText: String
-        if let gapG {
-            gapText = String(format: "距绿 %+.2fG", gapG)
-        } else {
-            gapText = "距绿 -0.03G"
-        }
-        context.draw(Text(gapText)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(hex(0xD99A42)),
-                     at: CGPoint(x: 200, y: 112.8), anchor: .leading)
-    }
-
-    private func drawSpeed(_ context: GraphicsContext) {
-        let speeding = speedLimitKPH > 0 && speedKPH > speedLimitKPH
-        let digitFont = UIFont.systemFont(ofSize: street ? 172 : 196,
-                                          weight: .bold, width: .condensed)
-        context.draw(Text("\(speedKPH)")
-                        .font(Font(digitFont))
-                        .foregroundColor(street ? (speeding ? P.red : P.text) : hex(0xF2F5F8)),
-                     at: CGPoint(x: 240, y: street ? 300 : 255.4), anchor: .center)
-        context.draw(Text("KM/H")
-                        .font(.system(size: 17, weight: .semibold))
-                        .tracking(5)
-                        .foregroundColor(street ? Color(red: 0x1E / 255, green: 0x93 / 255, blue: 0xB4 / 255) : hex(0xF2F5F8)),
-                     at: CGPoint(x: 236, y: street ? 330 : 356), anchor: .center)
-        if street {
-            let limit = CGRect(x: 211, y: 344, width: 44, height: 44)
-            context.fill(Path(ellipseIn: limit), with: .color(P.limitBg))
-            context.stroke(Path(ellipseIn: limit.insetBy(dx: 4, dy: 4)),
-                           with: .color(speeding ? P.red : P.limitRing),
-                           style: StrokeStyle(lineWidth: speeding ? 8 : 6.5))
-            context.draw(Text("\(speedLimitKPH)")
-                            .font(.system(size: 21, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundColor(speeding ? P.red : P.limitText),
-                         at: CGPoint(x: 240, y: 366), anchor: .center)
-            context.draw(Text("均速 52 · 本次 3.2 km")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(P.dim),
-                         at: CGPoint(x: 240, y: 408), anchor: .center)
-        }
-        context.stroke(framePath(1.5),
-                       with: .color(street ? P.text.opacity(0.10) : .white.opacity(0.06)),
-                       style: StrokeStyle(lineWidth: 1))
-    }
-
-    // MARK: Geometry
-
-    /// 方屏贴屏缘描边:沿 480 × 480 的圆角矩形内缩 `inset`。
-    private func framePath(_ inset: CGFloat) -> Path {
-        let side = RoundFace.canvas - inset * 2
-        return Path(roundedRect: CGRect(x: inset, y: inset, width: side, height: side),
-                    cornerRadius: RoundFace.corner - inset)
-    }
-
-    private func polar(_ r: CGFloat, _ deg: CGFloat) -> CGPoint {
-        let a = deg * .pi / 180
-        return CGPoint(x: 240 + r * cos(a), y: 240 + r * sin(a))
-    }
-
-    private func circlePath(_ r: CGFloat) -> Path {
-        Path(ellipseIn: CGRect(x: 240 - r, y: 240 - r,
-                               width: 2 * r, height: 2 * r))
-    }
-
-    private func strokeArc(_ context: GraphicsContext, r: CGFloat,
-                           from a0: CGFloat, to a1: CGFloat,
-                           color: Color, width: CGFloat) {
-        var ctx = context
-        let span = (a1 - a0).truncatingRemainder(dividingBy: 360)
-        let total = span >= 0 ? span : span + 360
-        var path = Path()
-        var a: CGFloat = 0
-        while a < total {
-            let p = polar(r, a0 + a)
-            if a == 0 { path.move(to: p) } else { path.addLine(to: p) }
-            a += 2
-        }
-        path.addLine(to: polar(r, a0 + total))
-        ctx.stroke(path, with: .color(color),
-                   style: StrokeStyle(lineWidth: width,
-                                      lineCap: .round, lineJoin: .round))
-    }
-}

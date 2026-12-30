@@ -66,11 +66,11 @@ static MotoCGWindowListCreateImageFn MotoCGWindowListCreateImage(void) {
 @property(nonatomic, readonly) NSURL *dataContainerURL;
 @end
 
-// 圆屏通知桥：SpringBoard 里截获系统通知横幅与来电状态，序列化成 plist 后
-// 通过 CFMessagePort 发给 MotoGPS App，由 App 走 BLE 送到圆屏。只转发文字，
+// 方屏通知桥：SpringBoard 里截获系统通知横幅与来电状态，序列化成 plist 后
+// 通过 CFMessagePort 发给 SquareMini App，由 App 走 BLE 送到方屏。只转发文字，
 // 不做任何通知内容持久化。
 //
-// 诊断：所有关键步骤追加写入 /var/mobile/Documents/MotoNotifyBridge.log，
+// 诊断：所有关键步骤追加写入 /var/mobile/Documents/SquareMiniNotifyBridge.log，
 // 用 Filza 打开即可确认插件是否加载、钩子是否触发、端口发送是否成功。
 
 static void MotoNotifyLog(NSString *format, ...);
@@ -89,13 +89,13 @@ static void MotoNotifyLogMethods(Class cls, NSString *keyword) {
     free(methods);
 }
 
-#define kMotoNotifyPort CFSTR("org.example.motogps.notifybridge")
-#define kMotoNotifyLogPath "/var/mobile/Documents/MotoNotifyBridge.log"
+#define kMotoNotifyPort CFSTR("org.example.squaremini.notifybridge")
+#define kMotoNotifyLogPath "/var/mobile/Documents/SquareMiniNotifyBridge.log"
 // 事件池：CFMessagePort 跨 bootstrap namespace 常被系统限制，App 侧读不到
 // SpringBoard 注册的端口。每条事件同时以「4 字节小端长度 + 二进制 plist」
 // 追加到池文件，App 轮询读取后清空，作为兜底通道。
-#define kMotoNotifySpoolPath "/var/mobile/Documents/MotoNotifyBridge.spool"
-#define kMotoNotifyDarwinEvent "org.example.motogps.notify.spool"
+#define kMotoNotifySpoolPath "/var/mobile/Documents/SquareMiniNotifyBridge.spool"
+#define kMotoNotifyDarwinEvent "org.example.squaremini.notify.spool"
 #define kMotoNotifySpoolLimit (32 * 1024)
 
 static NSArray<NSString *> *MotoNotifySpoolFilePaths(void) {
@@ -103,11 +103,11 @@ static NSArray<NSString *> *MotoNotifySpoolFilePaths(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (proxyClass != Nil) {
         LSApplicationProxy *proxy =
-            [proxyClass applicationProxyForIdentifier:@"org.example.motogps"];
+            [proxyClass applicationProxyForIdentifier:@"org.example.squaremini"];
         NSString *container = proxy.dataContainerURL.path;
         if (container.length > 0) {
             [paths addObject:[container
-                stringByAppendingPathComponent:@"Documents/MotoNotifyBridge.spool"]];
+                stringByAppendingPathComponent:@"Documents/SquareMiniNotifyBridge.spool"]];
         }
     }
     // 公共路径保留双写：兼容旧版 App，也避免 LaunchServices 返回的容器与
@@ -349,7 +349,7 @@ static uint32_t MotoIconCRC(NSData *data) {
 }
 
 // BBObserver 与 SBNotificationBannerDestination 两路都可能拿到同一条通知，
-// 用 2 秒窗口去重，避免圆屏重复弹两次。
+// 用 2 秒窗口去重，避免方屏重复弹两次。
 static NSString *gMotoLastKey = nil;
 static NSTimeInterval gMotoLastAt = 0;
 
@@ -478,8 +478,8 @@ static void MotoNotifyEmitMessage(NSString *section, NSString *title,
 // ----------------------------------------------------------------------------
 // 目的：高德导航（手机屏导航或 CarPlay 里的高德）运行时，把「转向 + 指令 +
 // 到下一动作距离 + 剩余距离/时间 + 路名 + 限速 + 车速 + 方位」写进
-// CFPreferences 域 org.example.motogps.navbridge，App 轮询读取后转成 BLE
-// 导航报文投给圆屏。
+// CFPreferences 域 org.example.squaremini.navbridge，App 轮询读取后转成 BLE
+// 导航报文投给方屏。
 //
 // 为什么用 CFPreferences 而不是池文件：高德是沙盒 App，写不了
 // /var/mobile/Documents（MotoNotifyLog/池文件那条路在高德里必然失败）。
@@ -494,9 +494,9 @@ static void MotoNotifyEmitMessage(NSString *section, NSString *title,
 // SpringBoard 私有类（见 %ctor 的进程分流）。
 // ============================================================================
 
-#define kMotoNavDomain CFSTR("org.example.motogps.navbridge")
+#define kMotoNavDomain CFSTR("org.example.squaremini.navbridge")
 // 与 App 约定的「现在有导航数据」通知名；失败无妨，App 本来也轮询。
-#define kMotoNavDarwinEvent "org.example.motogps.nav.update"
+#define kMotoNavDarwinEvent "org.example.squaremini.nav.update"
 #define kMotoNavProbeLimit 1000
 
 static uint32_t gMotoNavSeq = 1;
@@ -545,14 +545,14 @@ static void MotoNavProbe(NSString *format, ...) {
     CFPreferencesAppSynchronize(kMotoNavDomain);
 }
 
-// 落盘诊断：写当前进程自己沙盒的 Documents/MotoNavDiag.txt（高德进程写不了
+// 落盘诊断：写当前进程自己沙盒的 Documents/SquareMiniNavDiag.txt（高德进程写不了
 // /var/mobile/Documents，但自己的容器随便写），Filza 路径：
-// /var/mobile/Containers/Data/Application/<高德UUID>/Documents/MotoNavDiag.txt
+// /var/mobile/Containers/Data/Application/<高德UUID>/Documents/SquareMiniNavDiag.txt
 // 用于区分：没注入 / 注入了但 TCP 连不上 / TCP 正常。
 static void MotoNavDiag(NSString *line) {
     @autoreleasepool {
         NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
-        NSString *path = [dir stringByAppendingPathComponent:@"MotoNavDiag.txt"];
+        NSString *path = [dir stringByAppendingPathComponent:@"SquareMiniNavDiag.txt"];
         NSString *stamp = [NSString stringWithFormat:@"%.0f %@\n",
                            [NSDate date].timeIntervalSince1970, line];
         [[NSFileManager defaultManager] createDirectoryAtPath:dir
@@ -999,7 +999,7 @@ static void MotoNavArrivedHook(id self, SEL _cmd, id manager) {
     }
     @try {
         MotoNavEmit(YES, @"amap", @"arrive", @"到达目的地", @"", @"", 0, 0, 0, 0, 0);
-        // 到达后高德往往不再回调 updateNaviInfo，主动兜底复位，否则圆屏会一直
+        // 到达后高德往往不再回调 updateNaviInfo，主动兜底复位，否则方屏会一直
         // 停在导航页。
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
@@ -1104,7 +1104,7 @@ static void MotoNavCPPauseHook(id self, SEL _cmd, NSUInteger reason, id descript
 
 // ---- 安装 ------------------------------------------------------------------
 /// hooked==0 时倾倒真实类名/协议名，用于对齐高德 15.x 的代理协议。
-/// 只跑一次，输出写到高德沙盒 Documents/MotoNavDiag.txt。
+/// 只跑一次，输出写到高德沙盒 Documents/SquareMiniNavDiag.txt。
 static void MotoNavDumpHookCandidates(void) {
     static BOOL dumped = NO;
     if (dumped) return;
@@ -1318,30 +1318,30 @@ static void MotoNavTryInstallCarPlay(void) {
 @end
 
 // ---- 车道级实时画面（live 模式）-------------------------------------------
-// App 在设置里选「实时画面」后，把 mode=live 写进 org.example.motogps.navmode。
+// App 在设置里选「实时画面」后，把 mode=live 写进 org.example.squaremini.navmode。
 // 这里以约 2.5fps 截取高德进程自己的窗口（手机前台，或 CarPlay 的
 // CPTemplateApplicationScene），中心方形裁剪后缩放到 232x232 JPEG，经回环
-// TCP 发给 App，再由 App 分块走 BLE 送到圆屏。只截高德自己的窗口，不使用
+// TCP 发给 App，再由 App 分块走 BLE 送到方屏。只截高德自己的窗口，不使用
 // 系统截屏接口，也不会碰到其他 App 的画面。
 //
 // 帧格式（与 App 侧 NavFrameReceiver 一致）：
 //   "MFR1"(4) + frameID(u32 BE) + width(u16 BE) + height(u16 BE)
 //   + jpegLen(u32 BE) + JPEG。
 
-#define kMotoNavModeDomain CFSTR("org.example.motogps.navmode")
+#define kMotoNavModeDomain CFSTR("org.example.squaremini.navmode")
 #define kMotoNavLivePort 47823
 #define kMotoNavLiveNoSigPipe 0x1022  // SO_NOSIGPIPE
 
-// 圆屏实测（12-11，串口 spd_dbg_mir + spd_dbg_rx）：
+// 方屏实测（12-11，串口 spd_dbg_mir + spd_dbg_rx）：
 //   固件侧已不是瓶颈：收到多少帧就渲染多少帧（fps 完全相等，零丢帧），
 //   单帧 12.5(解码) + 76.5(放大) + 8.9(推送) ≈ 98 ms，即 10 fps 余量。
 //   链路参数：2M PHY（tx=2/rx=2）、ATT MTU=517、连接间隔 30ms。
 //   但实测只跑到 18~20 KB/s（320x320 q0.50 → 约 5.6 KB/帧，3.3 fps），
 //   折算约等于「每个连接事件只写出一个 512B 分块」，与射频能力差近 10 倍，
-//   限速在手机端 CoreBluetooth 的写调度，不在圆屏。
+//   限速在手机端 CoreBluetooth 的写调度，不在方屏。
 //   目标 12 fps @ 320x320 需要约 68 KB/s，靠 App 侧成批写出去吃满连接事件。
 //   采集间隔取 1/12 s 与目标帧率对齐。
-// 采集边长直接取圆屏的 466：固件完全不做放大，1:1 写屏，比任何插值算法
+// 采集边长直接取方屏的 466：固件完全不做放大，1:1 写屏，比任何插值算法
 // 都锐，同时把固件每帧 77ms 的放大开销整个省掉。
 // 投屏只在 Wi-Fi 通道存在：蓝牙链路约 8KB/s，画面帧会把导航数据、设置和
 // 通道切换指令一起挤掉，因此这里没有任何蓝牙小图档位。
@@ -1878,7 +1878,7 @@ static UIImage *MotoNavCropScale(CGImageRef shot,
     const size_t ph = CGImageGetHeight(shot);
     if (pw < 32 || ph < 32) return nil;
     const size_t crop = MIN(pw, ph);
-    // 裁剪窗口整体上移：手机屏幕下半部分是操作栏/卡片，圆屏只需要地图主体。
+    // 裁剪窗口整体上移：手机屏幕下半部分是操作栏/卡片，方屏只需要地图主体。
     // 位移按 466 画布为基准换算到源图像素，窗口内仍有内容，不会出现黑边。
     const CGFloat lift =
         kMotoNavLiveVerticalLift * static_cast<CGFloat>(crop) /
@@ -2033,7 +2033,7 @@ static void MotoNavCaptureStop(void) {
 //
 // 方向修正（重要）：不能再用 [CIContext createCGImage:fromRect:] 做最终
 // 输出——CoreImage 坐标系原点在左下角，该 API 输出的位图会上下颠倒，
-// 圆屏看到的导航画面方向是反的。这里先把 CVPixelBuffer 拷进一个 top-down
+// 方屏看到的导航画面方向是反的。这里先把 CVPixelBuffer 拷进一个 top-down
 // 的 CGBitmapContext 生成方向正确的 CGImage，再复用 MotoNavCropScale 的
 // 纯 CG 中心裁剪 + 逐级减半缩放（与兜底采集路径一致，方向已验证正确）。
 static UIImage *MotoNavCaptureTakeImage(CGFloat side) {
@@ -2133,7 +2133,7 @@ static BOOL gMotoNavFrameEncoding = NO;
 // 超了就降质量保帧率，明显偏小就升质量换清晰度。
 //
 // 【画质修复】此前下限 0.16、目标 15KB：466x466 地图细节丰富，q=0.5 就易
-// 超 15KB，闭环一路把质量钉死在 0.16——圆屏画面因此整体发糊（文字块状伪影、
+// 超 15KB，闭环一路把质量钉死在 0.16——方屏画面因此整体发糊（文字块状伪影、
 // 道路边缘模糊）。源头截图是屏幕原生分辨率、逐级减半缩放也用 high 插值，
 // 糊完全来自 JPEG 质量。现把下限提到 0.50、目标放宽到 32KB，把码率预算
 // 全部让给画质（帧率会从 ~2fps 降到 ~1fps，导航看路足够清晰）。
@@ -2148,12 +2148,12 @@ static const CGFloat kMotoNavLiveQualityCeil = 0.88;
 static BOOL gMotoNavIsBackground = NO;
 
 static void MotoNavUpdateTransportControl(CGFloat verticalOffset) {
-    // 画质固定 0.80：帧越大圆屏解码和 TCP 传输越紧张，观感反而更卡。
+    // 画质固定 0.80：帧越大方屏解码和 TCP 传输越紧张，观感反而更卡。
     gMotoNavLiveQuality = 0.80;
     gMotoNavLiveVerticalOffset = MAX(-160.0, MIN(160.0, verticalOffset));
 }
 
-// 圆屏面板的有效显示区是 466 方图的内接圆，方图四角落在物理不可见的区域，
+// 方屏面板的有效显示区是 466 方图的内接圆，方图四角落在物理不可见的区域，
 // 却照样参与 JPEG 压缩、白吃掉约两成字节预算。这里先把圆外涂黑再编码：面板
 // 上看到的画面完全不变，省下的字节全部回到可见圆内，等于同码率下白赚画质。
 static UIImage *MotoNavCircleMaskImage(UIImage *image) {
@@ -2255,7 +2255,7 @@ static void MotoNavSendPumpStart(void) {
       gMotoNavPendingLock = [NSLock new];
       gMotoNavSendSignal = dispatch_semaphore_create(0);
       dispatch_queue_t queue =
-          dispatch_queue_create("org.example.motogps.framesend", NULL);
+          dispatch_queue_create("org.example.squaremini.framesend", NULL);
       dispatch_async(queue, ^{
         for (;;) {
             @autoreleasepool {
@@ -2293,7 +2293,7 @@ static void MotoNavLiveSendLatest(NSData *jpeg) {
 static void MotoNavSendCapturedFrame(void) {
     if (gMotoNavFrameQueue == nil) {
         gMotoNavFrameQueue =
-            dispatch_queue_create("org.example.motogps.liveframe", NULL);
+            dispatch_queue_create("org.example.squaremini.liveframe", NULL);
         gMotoNavFrameBusyLock = [NSObject new];
     }
     @synchronized (gMotoNavFrameBusyLock) {
@@ -2314,7 +2314,7 @@ static void MotoNavSendCapturedFrame(void) {
                 if (++sDumpTick % 15 == 1) {
                     NSString *path = [[NSHomeDirectory()
                         stringByAppendingPathComponent:@"Documents"]
-                        stringByAppendingPathComponent:@"motogps_live_frame.jpg"];
+                        stringByAppendingPathComponent:@"squaremini_live_frame.jpg"];
                     [jpeg writeToFile:path atomically:NO];
                 }
                 MotoNavLiveSendLatest(jpeg);
@@ -2359,7 +2359,7 @@ static void MotoNavScanMapViews(UIView *root) {
 }
 
 // 导航页常同时存在主地图与顶部车道图/路口放大图。取面积最大的那个，
-// 否则会把顶部小图当主图，导致圆屏只显示顶上一条。
+// 否则会把顶部小图当主图，导致方屏只显示顶上一条。
 static UIView *MotoNavFindMapView(UIView *root) {
     gMotoNavLargestMapView = nil;
     gMotoNavLargestMapArea = 0;
@@ -2467,7 +2467,7 @@ static void MotoNavSendFrameImage(UIImage *image) {
     if (++sDumpTick % 15 == 1) {
         NSString *path = [[NSHomeDirectory()
             stringByAppendingPathComponent:@"Documents"]
-            stringByAppendingPathComponent:@"motogps_live_frame.jpg"];
+            stringByAppendingPathComponent:@"squaremini_live_frame.jpg"];
         [jpeg writeToFile:path atomically:NO];
     }
     MotoNavLiveSendLatest(jpeg);
@@ -2796,7 +2796,7 @@ static UIImage *MotoNavLiveCapture(UIWindow *window) {
 static void MotoNavScheduleMetalFrame(void) {
     if (gMotoNavFrameQueue == nil) {
         gMotoNavFrameQueue =
-            dispatch_queue_create("org.example.motogps.liveframe", NULL);
+            dispatch_queue_create("org.example.squaremini.liveframe", NULL);
         gMotoNavFrameBusyLock = [NSObject new];
     }
     @synchronized (gMotoNavFrameBusyLock) {
@@ -2820,7 +2820,7 @@ static void MotoNavScheduleMetalFrame(void) {
 static void MotoNavLiveTick(void) {
     // 60Hz 节拍四拍出一帧，即 15fps（约 66ms）。投屏只在 Wi-Fi 通道存在，
     // 一帧 40KB 时约 600KB/s，手机热点 2.4G 给 ESP32-S3 的 TCP 实测余量充足；
-    // 圆屏单帧 466×466 解码+推屏约 50~70ms，也吃得下 15fps。之前固定六拍
+    // 方屏单帧 466×466 解码+推屏约 50~70ms，也吃得下 15fps。之前固定六拍
     // （10fps）把采集节拍本身变成了 100ms 的固有延迟，地图移动看起来一顿一顿。
     // 放在最前面，被跳过的拍子不做任何抓帧/编码工作。
     const uint32_t divisor = 4u;
@@ -3102,7 +3102,7 @@ playLightsAndSirens:(BOOL)playLightsAndSirens
 // ---- 系统“正在播放”状态 ---------------------------------------------------
 // 仅由 SpringBoard 分支启动。MediaRemote 的异步回调统一落到专用串行队列，
 // 文件先完整写入同目录临时文件，再 rename 替换，App 不会读到半份 plist。
-#define kMotoMediaStateSharedPath "/var/mobile/Documents/MotoMediaState.plist"
+#define kMotoMediaStateSharedPath "/var/mobile/Documents/SquareMiniMediaState.plist"
 
 typedef void (*MotoMediaRemoteGetNowPlayingInfoFn)(
     dispatch_queue_t queue, void (^completion)(CFDictionaryRef information));
@@ -3131,11 +3131,11 @@ static NSArray<NSString *> *MotoMediaStatePaths(void) {
         Class proxyClass = NSClassFromString(@"LSApplicationProxy");
         if (proxyClass != Nil) {
             LSApplicationProxy *proxy =
-                [proxyClass applicationProxyForIdentifier:@"org.example.motogps"];
+                [proxyClass applicationProxyForIdentifier:@"org.example.squaremini"];
             NSString *container = proxy.dataContainerURL.path;
             if (container.length > 0) {
                 [paths addObject:[container stringByAppendingPathComponent:
-                    @"Documents/MotoMediaState.plist"]];
+                    @"Documents/SquareMiniMediaState.plist"]];
             }
         }
     } @catch (NSException *exception) {
@@ -3410,7 +3410,7 @@ static NSArray<NSString *> *MotoMusicAppCapturePaths(void) {
     for (NSString *dir in NSSearchPathForDirectoriesInDomains(
              NSDocumentDirectory, NSUserDomainMask, YES)) {
         [paths addObject:[dir stringByAppendingPathComponent:
-                                    @"MotoMediaState.plist"]];
+                                    @"SquareMiniMediaState.plist"]];
     }
     return paths;
 }
@@ -3607,12 +3607,12 @@ static NSString *MotoMediaLocateCapturedFile(void) {
         NSDictionary *metadata =
             [NSDictionary dictionaryWithContentsOfFile:metadataPath];
         NSString *identifier = metadata[@"MCMMetadataIdentifier"];
-        // 排除 MotoGPS 自己容器：里面那份是 SpringBoard 转发写的结果，
+        // 排除 SquareMini 自己容器：里面那份是 SpringBoard 转发写的结果，
         // 当成采集源会形成自我循环。
-        if ([identifier isEqualToString:@"org.example.motogps"]) continue;
+        if ([identifier isEqualToString:@"org.example.squaremini"]) continue;
         NSString *candidate = [NSString
             stringWithFormat:@"/var/mobile/Containers/Data/Application/%@"
-                             @"/Documents/MotoMediaState.plist",
+                             @"/Documents/SquareMiniMediaState.plist",
                              uuid];
         if (![fileManager fileExistsAtPath:candidate]) continue;
         // 精确命中 bundle id 的优先，立即采用。
@@ -3699,7 +3699,7 @@ static void MotoMediaRefresh(void) {
 static void MotoMediaStart(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-      gMotoMediaQueue = dispatch_queue_create("org.example.motogps.mediastate",
+      gMotoMediaQueue = dispatch_queue_create("org.example.squaremini.mediastate",
                                               DISPATCH_QUEUE_SERIAL);
       dispatch_async(gMotoMediaQueue, ^{
         // 即使 MediaRemote 当前没有信息，也立即覆盖旧状态。
@@ -3720,11 +3720,11 @@ static void MotoMediaStart(void) {
     });
 }
 
-// ---- 圆屏触摸手势回传（TouchGesture / 0x21）-------------------------------
+// ---- 方屏触摸手势回传（TouchGesture / 0x21）-------------------------------
 // App 收到固件 notify 后转发到这里。坐标转换使用相对位移：注入点固定在屏幕
-// 中心，圆屏位移按 466 -> min(屏宽, 屏高) 等比映射。
-#define kMotoTouchPort CFSTR("org.example.motogps.touchgesture")
-#define kMotoTouchSpoolName "MotoTouchGesture.spool"
+// 中心，方屏位移按 466 -> min(屏宽, 屏高) 等比映射。
+#define kMotoTouchPort CFSTR("org.example.squaremini.touchgesture")
+#define kMotoTouchSpoolName "SquareMiniTouchGesture.spool"
 
 typedef struct __IOHIDEvent *IOHIDEventRef;
 typedef CFTypeRef IOHIDEventSystemClientRef;
@@ -3781,7 +3781,7 @@ static NSUInteger gMotoTouchLogCount = 0;
 /// 不再依赖从 SpringBoard 解析 App 沙盒容器（此前一直解析失败）。
 #define kMotoTouchSharedDir "/var/mobile/Documents"
 // App 是沙盒的，只有它自己的容器 Documents 可读写（公共目录写不进也读
-// 不了：MotoTouchGesture.spool 从未出现在公共目录就是证据）。通知 spool
+// 不了：SquareMiniTouchGesture.spool 从未出现在公共目录就是证据）。通知 spool
 // 的双写一直靠 LSApplicationProxy 解析容器成功——否则通知早就收不到了。
 // 这里复用同一解析，结果缓存一次：30Hz 轮询不能每次都跑 LaunchServices。
 static NSString *MotoTouchAppDocuments(void) {
@@ -3797,7 +3797,7 @@ static NSString *MotoTouchAppDocuments(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (proxyClass == Nil) return cached;
     LSApplicationProxy *proxy =
-        [proxyClass applicationProxyForIdentifier:@"org.example.motogps"];
+        [proxyClass applicationProxyForIdentifier:@"org.example.squaremini"];
     NSString *container = proxy.dataContainerURL.path;
     if (container.length > 0) {
         cached = [container stringByAppendingPathComponent:@"Documents"];
@@ -3828,14 +3828,14 @@ static void MotoTouchDiag(NSString *format, ...) {
     va_end(args);
     NSString *docs = MotoTouchAppDocuments();
     if (docs.length > 0) {
-        [text writeToFile:[docs stringByAppendingPathComponent:@"MotoSBTouchDiag.txt"]
+        [text writeToFile:[docs stringByAppendingPathComponent:@"SquareMiniSBTouchDiag.txt"]
                atomically:YES
                  encoding:NSUTF8StringEncoding
                     error:nil];
     }
     // 公共路径保留：非沙盒安装的 App 可直读，也方便 Filza 排障。
     [text writeToFile:[NSString stringWithUTF8String:
-                       kMotoTouchSharedDir "/MotoSBTouchDiag.txt"]
+                       kMotoTouchSharedDir "/SquareMiniSBTouchDiag.txt"]
            atomically:YES
              encoding:NSUTF8StringEncoding
                 error:nil];
@@ -4090,7 +4090,7 @@ static void MotoTouchStart(void) {
 %ctor {
     // 同一份 dylib 会注入多个进程（plist 里两个 Bundle），必须按进程分流：
     // 通知/横幅/来电只在 SpringBoard 装，导航抓取只在高德装。否则高德进程
-    // 也会发一遍来电事件，圆屏会重复弹两次。
+    // 也会发一遍来电事件，方屏会重复弹两次。
     NSString *bundle = [[NSBundle mainBundle] bundleIdentifier];
     if ([bundle isEqualToString:@"com.apple.springboard"]) {
         MotoNotifyLog(@"tweak loaded pid=%d bundle=%@", (int)getpid(), bundle);

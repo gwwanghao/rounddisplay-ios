@@ -26,9 +26,9 @@ struct PhoneNotificationEvent {
 /// 自己的 Documents 下，沙盒也能读取；旧版插件的公共路径保留兼容读取。
 /// 写入后插件发 Darwin 通知，这里收到立即读取，同时保留低频轮询兜底。
 final class PhoneNotificationBridge {
-    static let portName = "org.example.motogps.notifybridge"
-    static let darwinEvent = "org.example.motogps.notify.spool"
-    static let legacySpoolPath = "/var/mobile/Documents/MotoNotifyBridge.spool"
+    static let portName = "org.example.squaremini.notifybridge"
+    static let darwinEvent = "org.example.squaremini.notify.spool"
+    static let legacySpoolPath = "/var/mobile/Documents/SquareMiniNotifyBridge.spool"
 
     var onNotification: ((PhoneNotificationEvent) -> Void)?
 
@@ -46,7 +46,7 @@ final class PhoneNotificationBridge {
             for: .documentDirectory, in: .userDomainMask
         ).first {
             paths.append(documents.appendingPathComponent(
-                "MotoNotifyBridge.spool"
+                "SquareMiniNotifyBridge.spool"
             ).path)
         }
         paths.append(Self.legacySpoolPath)
@@ -187,10 +187,10 @@ final class PhoneNotificationBridge {
 /// 插件定时取走并注入。高德进程受沙盒限制无法派发 HID 事件，只有 SpringBoard
 /// 能真正把触摸打回系统。
 final class RemoteTouchGestureForwarder {
-    static let spoolFileName = "MotoTouchGesture.spool"
+    static let spoolFileName = "SquareMiniTouchGesture.spool"
     /// 与通知 spool 相同的共享目录：App 和 SpringBoard 都能读写，
     /// 通知转发就是走这条路验证过的，手势接力复用同一机制。
-    static let sharedSpoolPath = "/var/mobile/Documents/MotoTouchGesture.spool"
+    static let sharedSpoolPath = "/var/mobile/Documents/SquareMiniTouchGesture.spool"
 
     func send(kind: UInt8, phase: UInt8, x: UInt16, y: UInt16, scale: UInt8) {
         var payload = Data(capacity: 8)
@@ -233,7 +233,7 @@ final class RemoteTouchGestureForwarder {
 
 // MARK: - 高德导航投屏
 
-/// 高德在前台时，MotoGPS 必须继续运行才能读取插件数据并经蓝牙转发。
+/// 高德在前台时，SquareMini 必须继续运行才能读取插件数据并经蓝牙转发。
 /// bluetooth-central 只允许 App 处理蓝牙事件，不能保证定时器和本地 TCP
 /// 持续执行；投屏期间用定位后台模式保持链路存活，关闭投屏即停止。
 @MainActor
@@ -312,14 +312,14 @@ struct NaviMirrorEvent {
 
 /// 读取越狱插件共享的高德导航状态，转成 NaviMirrorEvent。
 ///
-/// 插件把字典写进 CFPreferences 域 `org.example.motogps.navbridge` 的 `nav`
+/// 插件把字典写进 CFPreferences 域 `org.example.squaremini.navbridge` 的 `nav`
 /// 键，写完再 notify_post。TrollStore 下 App 非沙盒，直接读偏好文件最省事；
 /// cfprefsd 偶尔还没把新值落盘，文件里读不到 `nav` 时退回 CFPreferences 查询。
 final class NaviMirrorBridge {
-    static let preferencesDomain = "org.example.motogps.navbridge"
-    static let darwinEvent = "org.example.motogps.nav.update"
+    static let preferencesDomain = "org.example.squaremini.navbridge"
+    static let darwinEvent = "org.example.squaremini.nav.update"
     static let preferencesPath =
-        "/var/mobile/Library/Preferences/org.example.motogps.navbridge.plist"
+        "/var/mobile/Library/Preferences/org.example.squaremini.navbridge.plist"
 
     var onEvent: ((NaviMirrorEvent) -> Void)?
 
@@ -463,7 +463,7 @@ final class NavFrameReceiver {
     /// 当前控制状态（MCTL 帧），新连接建立时立即下发。
     private var pendingControl: Data?
 
-    private let queue = DispatchQueue(label: "motogps.navframe.receiver")
+    private let queue = DispatchQueue(label: "squaremini.navframe.receiver")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var retryWork: DispatchWorkItem?

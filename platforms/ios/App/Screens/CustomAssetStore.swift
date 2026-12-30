@@ -11,7 +11,7 @@ import UIKit
 /// （协议 kCustomAssetFaceSide / kCustomAssetMaxFrames）。
 ///
 /// 帧数据、预览图与视频原件落在 Application Support，元信息存 UserDefaults，
-/// 结构与 CarouselStore 一致，抽帧直接复用 CarouselStore.rgb565/renderVideoFrames。
+/// 结构与 CarouselStore 一致，抽帧直接复用 CarouselStore.rgb565。
 enum CustomAssetStore {
     static let iconSlotNames = ["设置", "音乐", "导航", "等待链接", "天气", "车辆信息"]
     static let iconSlotCount = 6       // 设置/音乐/导航/等待链接/天气/车辆信息
@@ -80,19 +80,15 @@ enum CustomAssetStore {
         (0 ..< iconSlotCount).contains { hasIcon(group: group, slot: $0) }
     }
 
-    static func clearGroup(_ group: Int) {
-        for slot in 0 ..< iconSlotCount { clearIcon(group: group, slot: slot) }
-    }
-
     /// 当前选中的图标组编号（推送到方屏的组）。
     static var selectedGroup: Int {
         get {
-            let value = UserDefaults.standard.integer(forKey: "rounddisplay.CustomAssetSelectedGroup")
+            let value = UserDefaults.standard.integer(forKey: "squaredisplay.CustomAssetSelectedGroup")
             return min(max(value, 0), groupCount - 1)
         }
         set {
             UserDefaults.standard.set(min(max(newValue, 0), groupCount - 1),
-                                      forKey: "rounddisplay.CustomAssetSelectedGroup")
+                                      forKey: "squaredisplay.CustomAssetSelectedGroup")
         }
     }
 
@@ -149,12 +145,6 @@ enum CustomAssetStore {
         return UIImage(contentsOfFile: dir.appendingPathComponent("preview.jpg").path)
     }
 
-    static func faceVideoURL(_ slot: Int) -> URL? {
-        guard let dir = faceDirectory(slot) else { return nil }
-        let url = dir.appendingPathComponent("clip.mov")
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
-    }
-
     static func saveFace(slot: Int, frames: Data, preview: UIImage,
                          video: Data?, frameCount: Int, frameMs: UInt16) {
         guard let dir = faceDirectory(slot) else { return }
@@ -181,7 +171,7 @@ enum CustomAssetStore {
         UserDefaults.standard.removeObject(forKey: faceKey(slot))
     }
 
-    private static func faceKey(_ slot: Int) -> String { "rounddisplay.CustomFaceSlot\(slot)" }
+    private static func faceKey(_ slot: Int) -> String { "squaredisplay.CustomFaceSlot\(slot)" }
 
     /// 表情帧是 128×128（协议 kCustomAssetFaceSide）。表情槽的字节预算是死的
     /// 1,638,400 B，「边长 × 帧数」只能二选一：160 装 32 帧（6.4fps）、128 装 50 帧
@@ -195,8 +185,6 @@ enum CustomAssetStore {
     /// 都认，旧素材不用重新选视频就能直接下发；新渲染一律按 128 走。
     static let midFaceSide = 160
     static let legacyFaceSide = 200
-    static let midFaceFrameBytes = midFaceSide * midFaceSide * 2      // 51200 B/帧
-    static let legacyFaceFrameBytes = legacyFaceSide * legacyFaceSide * 2  // 80000 B/帧
     /// 单个表情槽能收下的字节上限 = 协议 kCustomAssetMaxBytes（50 × 128×128×2）。
     /// 旧几何换算下来是 160→32 帧、200→20 帧，超出部分固件会整段拒收，所以下发前先裁。
     static let maxFacePushBytes = faceFrameBytes * maxFaceFrames  // 1638400

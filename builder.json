@@ -1,5 +1,5 @@
 {
-  "project": "roundDisplay",
+  "project": "小方屏",
   "platform": "ios",
   "github": {
     "owner": "gwwanghao",
@@ -10,11 +10,11 @@
   "bitrise": {},
   "ios": {
     "path": "platforms/ios",
-    "scheme": "MotoGPS",
+    "scheme": "SquareMini",
     "configuration": "Release",
-    "runner": "macos-15-intel",
+    "runner": "macos-latest",
     "extensions": [
-      "org.example.motogps.widgets"
+      "org.example.squaremini.widgets"
     ]
   },
   "flutter": {

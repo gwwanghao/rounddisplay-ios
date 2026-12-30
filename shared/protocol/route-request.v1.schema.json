@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://moto-gps.local/schema/route-request.v1.schema.json",
+  "$id": "https://square-mini.local/schema/route-request.v1.schema.json",
   "title": "RouteRequestEnvelopeV1",
   "description": "A provider-neutral route request. GNSS-facing clients always send WGS84 coordinates.",
   "type": "object",

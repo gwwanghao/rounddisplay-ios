@@ -39,7 +39,7 @@ struct GatewaySettingsForm: View {
                     Text("高德 Key")
                         .font(.title3.weight(.bold))
                         .foregroundStyle(Moto.ink)
-                    Text("填写高德开放平台的 Web 服务 Key，就能直接搜索地点、规划路线，不需要再部署导航网关。")
+                    Text("填高德 Web 服务 Key 即可直接搜索与算路，无需自建网关。")
                         .font(.subheadline)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -85,8 +85,6 @@ struct GatewaySettingsForm: View {
                     .font(.subheadline)
                     .foregroundStyle(Moto.inkSecondary)
                 }
-            } footer: {
-                Text("测试只检查 Key 是否有效，不会产生导航费用。")
             }
 
             Section {

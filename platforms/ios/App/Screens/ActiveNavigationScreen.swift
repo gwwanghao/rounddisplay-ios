@@ -12,7 +12,7 @@ struct ActiveNavigationScreen: View {
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
-    /// Mirrors the round display's double-tap: close follow or route overview.
+    /// Mirrors the square display's double-tap: close follow or route overview.
     @State private var mapOverview = false
 
     var body: some View {
@@ -58,13 +58,6 @@ struct ActiveNavigationScreen: View {
                 .accessibilityLabel("返回，导航继续在后台运行")
                 .accessibilityIdentifier("ride-back-button")
             }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { present(.maps) } label: {
-                    Image(systemName: "map")
-                }
-                .accessibilityLabel("离线地图")
-                .accessibilityIdentifier("ride-maps-button")
-            }
         }
     }
 
@@ -108,7 +101,7 @@ struct ActiveNavigationScreen: View {
                     Text("锁屏导航需要“始终”定位")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Moto.ink)
-                    Text("当前为“使用期间”，锁屏后 roundDisplay 会停止更新。点此修改。")
+                    Text("当前为“使用期间”，锁屏后小方屏会停止更新。点此修改。")
                         .font(.caption)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -154,7 +147,7 @@ struct ActiveNavigationScreen: View {
     }
 
     /// Lets the rider change the demo cruise speed while it runs; the
-    /// simulated fixes and the round-display mirror follow immediately.
+    /// simulated fixes and the square-display mirror follow immediately.
     private var demoSpeedPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {

@@ -7,8 +7,8 @@
 
 ## 原则
 
-1. **产品在前。** 首页上半部分是实时渲染的 3D 圆屏，屏幕内容跟随真实状态，不是宣传图。
-2. **一条主线。** 搜索 → 选路线 → 骑行，都在一个导航栈里。其余（圆屏、地图、设置）用 sheet 打开，不打断主线。
+1. **产品在前。** 首页上半部分是实时渲染的 3D 方屏，屏幕内容跟随真实状态，不是宣传图。
+2. **一条主线。** 搜索 → 选路线 → 骑行，都在一个导航栈里。其余（方屏、地图、设置）用 sheet 打开，不打断主线。
 3. **单色 + 状态色。** 界面只有墨色和纸色；颜色只用来表示状态（已连接、注意、危险），所以出现颜色就有含义。
 4. **每屏一个决定性操作。** 开始导航、结束导航各占一个满宽胶囊按钮。
 5. **不常用的收起来。** 网关、隐私、许可、演示导航、页面顺序都在「设置」里。
@@ -17,12 +17,12 @@
 
 | 位置 | 内容 |
 | --- | --- |
-| 首页 | 品牌标、设置齿轮、3D 圆屏、连接状态胶囊、搜索框“要去哪里？”、运动相机、离线地图、最近搜索 |
+| 首页 | 品牌标、设置齿轮、3D 方屏、连接状态胶囊、搜索框“要去哪里？”、运动相机、离线地图、最近搜索 |
 | 首页 · 搜索态 | 点搜索框后 3D 舞台收起，原地变成搜索页：结果、最近搜索、定位范围说明、取消 |
 | 路线页 | 上半屏路线全览地图，下方卡片：目的地、候选路线、保存沿途地图；底部“开始导航” |
-| 骑行页 | 圆屏实时镜像、剩余时间/路程/预计到达、连接状态四宫格；底部“结束导航”；不提供返回手势，避免误结束 |
-| 我的圆屏（sheet） | 3D 圆屏、连接/断开、圆屏页面与亮度、运动相机、已连接设备的协议 |
-| 设置（sheet） | 圆屏 · 地图与导航（离线地图、导航网关）· 隐私 · 许可与致谢 |
+| 骑行页 | 方屏实时镜像、剩余时间/路程/预计到达、连接状态四宫格；底部“结束导航”；不提供返回手势，避免误结束 |
+| 我的方屏（sheet） | 3D 方屏、连接/断开、方屏页面与亮度、运动相机、已连接设备的协议 |
+| 设置（sheet） | 方屏 · 地图与导航（离线地图、导航网关）· 隐私 · 许可与致谢 |
 
 首次启动未配置网关时，首页在搜索框下方显示“接入导航服务”卡片。
 
@@ -41,7 +41,7 @@
 | `caution` | `#A97B00` | `#E6C84F` | 连接中、缓行、需处理 |
 | `critical` | `#DC3128` | `#FF4B43` | 拥堵、结束导航 |
 
-深色值与圆屏固件 `moto_nav_ui.cpp` 的 `kWhite`、`kGreen`、`kAmber`、`kRed` 一致，手机和车把是同一套颜色。
+深色值与方屏固件 `moto_nav_ui.cpp` 的 `kWhite`、`kGreen`、`kAmber`、`kRed` 一致，手机和车把是同一套颜色。
 
 ## 字体
 
@@ -63,7 +63,7 @@
 | `MotoRowIcon` | 设置行左侧的单色圆角方块图标 |
 | `PlaceList` | 地点列表卡片，带发丝分隔线和按压高亮 |
 
-## 3D 圆屏
+## 3D 方屏
 
 `App/Design/DeviceStage.swift` 用 SceneKit 实时渲染微雪 ESP32-S3-Touch-AMOLED-1.75C 成品外壳。机身直径 55 mm、厚 15.05 mm，盖板直径 48.96 mm，AMOLED 发光区直径 43.76 mm。旋转曲面沿机身侧面连续收弧，玻璃黑边、后盖接缝、两颗侧键、五孔和 USB 防尘盖按产品照片还原。[原厂参考](https://docs.waveshare.net/ESP32-S3-Touch-AMOLED-1.75C/)
 
@@ -71,11 +71,11 @@
 
 ## 品牌
 
-新标志是“圆屏边框 + 冲出边框的右转指示”：圆环是车把上的圆屏，箭头是它存在的意义——下一个路口。
+新标志是“方屏边框 + 冲出边框的右转指示”：圆环是车把上的方屏，箭头是它存在的意义——下一个路口。
 
 - 几何唯一来源：`App/Design/MotoMarkGeometry.swift`（App 内 `MotoMark` 与图标生成共用）。
-- App 图标（默认 / 深色 / 着色三种外观）、启动标志、`assets/brand/moto-gps-mark.svg`、
-  `assets/brand/moto-gps-app-icon.svg` 都由脚本生成：
+- App 图标（默认 / 深色 / 着色三种外观）、启动标志、`assets/brand/square-mini-mark.svg`、
+  `assets/brand/square-mini-app-icon.svg` 都由脚本生成：
 
 ```sh
 swiftc -O -parse-as-library platforms/ios/App/Design/MotoMarkGeometry.swift \
@@ -90,9 +90,9 @@ swiftc -O -parse-as-library platforms/ios/App/Design/MotoMarkGeometry.swift \
 不联网、不请求权限：
 
 ```sh
-xcodebuild test -project MotoGPS.xcodeproj -scheme MotoGPS \
+xcodebuild test -project SquareMini.xcodeproj -scheme SquareMini \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -resultBundlePath /tmp/design.xcresult \
-  -only-testing:MotoGPSUITests/DesignSnapshotTests
+  -only-testing:SquareMiniUITests/DesignSnapshotTests
 xcrun xcresulttool export attachments --path /tmp/design.xcresult --output-path /tmp/design-shots
 ```

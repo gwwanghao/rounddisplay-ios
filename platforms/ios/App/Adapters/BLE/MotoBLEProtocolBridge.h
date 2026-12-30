@@ -123,7 +123,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString *nextLine;
 @end
 
-/// 越狱端插件通过 CFMessagePort 转发到 App，再由 App 经 BLE 送到圆屏。
+/// 越狱端插件通过 CFMessagePort 转发到 App，再由 App 经 BLE 送到方屏。
 typedef NS_ENUM(uint8_t, MotoBLENotificationKind) {
   MotoBLENotificationKindMessage = 0,
   MotoBLENotificationKindCallRinging = 1,
@@ -175,7 +175,7 @@ typedef NS_ENUM(uint8_t, MotoBLECarouselTransition) {
 @end
 
 /// 通用自定义资产（0x28）：入口图标组(5 槽) 与 表情页视频(3 槽) 共用。
-/// 图标是 200x200 小端 RGB565 单帧；表情视频是 128x128 帧顺序拼接（圆屏整层
+/// 图标是 200x200 小端 RGB565 单帧；表情视频是 128x128 帧顺序拼接（方屏整层
 /// 放大铺满 466 的圆），静态图 1 帧，视频最多 50 帧。旧 App 存下的 160/200 两档
 /// 固件也认，下发时按总字节/帧数反推边长。
 typedef NS_ENUM(uint8_t, MotoBLECustomAssetCategory) {
@@ -480,7 +480,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 @property(nonatomic, readonly) int32_t settingValue;
 @end
 
-/// 圆屏上报的触摸手势（TouchGesture / 0x21）。
+/// 方屏上报的触摸手势（TouchGesture / 0x21）。
 @interface MotoBLETouchGesture : NSObject
 @property(nonatomic, readonly) uint8_t kind;
 @property(nonatomic, readonly) uint8_t phase;
@@ -631,7 +631,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 - (nullable NSArray<NSData *> *)encodeZoneState:(MotoBLEZoneStateInput *)zone
                                           error:(NSError **)error;
 
-/// Encodes one phone notification popup for the round display. Only send this
+/// Encodes one phone notification popup for the square display. Only send this
 /// when the firmware advertises `phoneNotificationCapability`.
 - (nullable NSArray<NSData *> *)encodePhoneNotification:
                                       (MotoBLEPhoneNotificationInput *)notification
@@ -658,7 +658,7 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                      (MotoBLECustomAssetInput *)asset
                                                  error:(NSError **)error;
 
-/// 圆屏主题背景：每个主题（0 墨黑 / 1 暗金 / 2 GTA）可单独设置默认、纯色或
+/// 方屏主题背景：每个主题（0 墨黑 / 1 暗金 / 2 GTA）可单独设置默认、纯色或
 /// 照片。Photo 模式 data 为 466x466 小端 RGB565，需按 offset 顺序分块上传；
 /// Color/Default 模式 data 为空且只需一包。仅当固件声明
 /// `themeBackgroundCapability` 时发送。
@@ -810,8 +810,8 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 - (nullable NSData *)encodeMapScenePayloadForTesting:(MotoBLEMapSceneInput *)scene
                                                 error:(NSError **)error;
 
-/// 请求圆屏切换画面通道（0 = 蓝牙，1 = Wi-Fi）。切到 Wi-Fi 时顺带把手机
-/// 个人热点凭据发给圆屏：它会存进 NVS、改写启动分区并重启，随后以 Wi-Fi
+/// 请求方屏切换画面通道（0 = 蓝牙，1 = Wi-Fi）。切到 Wi-Fi 时顺带把手机
+/// 个人热点凭据发给方屏：它会存进 NVS、改写启动分区并重启，随后以 Wi-Fi
 /// 固件启动并加入这个热点。
 - (nullable NSArray<NSData *> *)encodeTransportModeChannel:(uint8_t)channel
                                                      ssid:(NSString *)ssid
@@ -824,9 +824,9 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                  error:(NSError **)error;
 
 /// 天气页快照（0x26）。cond 沿用固件侧 weather_cond_t：0 未知 / 1 晴 / 2 多云 /
-/// 3 阴 / 4 雨 / 5 雪 / 6 雷；温度是摄氏度，127 表示手机侧没有这个值、圆屏留空。
+/// 3 阴 / 4 雨 / 5 雪 / 6 雷；温度是摄氏度，127 表示手机侧没有这个值、方屏留空。
 /// pageEnabled 带「首页设置 → 天气」的勾选，固件据此把天气页加进或摘出页序。
-/// ageSeconds 是距手机抓取成功的秒数，圆屏按分钟本地累加顶上断连的情况。
+/// ageSeconds 是距手机抓取成功的秒数，方屏按分钟本地累加顶上断连的情况。
 - (nullable NSArray<NSData *> *)encodeWeatherInfoCond:(uint8_t)cond
                                                 tempC:(int8_t)tempC
                                                feelsC:(int8_t)feelsC
@@ -837,10 +837,10 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                                  city:(NSString *)city
                                                 error:(NSError **)error;
 
-/// 车辆信息（OBD）快照（0x2F）。圆屏没有 OBD 口，手机连 ELM327 蓝牙盒读 PID
+/// 车辆信息（OBD）快照（0x2F）。方屏没有 OBD 口，手机连 ELM327 蓝牙盒读 PID
 /// 后下发。数值统一是「物理值 × 10」的 i16（电压 mV、油耗 0.1 L/h、油量
-/// 0.1%），noValue（0x7FFF）表示手机侧没有这个 PID、圆屏留空。
-/// pageEnabled 带「在圆屏显示车辆信息」的勾选，固件据此把车辆信息页加进或
+/// 0.1%），noValue（0x7FFF）表示手机侧没有这个 PID、方屏留空。
+/// pageEnabled 带「在方屏显示车辆信息」的勾选，固件据此把车辆信息页加进或
 /// 摘出页序。
 - (nullable NSArray<NSData *> *)encodeObdInfoFlags:(uint16_t)flags
                                         connected:(uint8_t)connected
@@ -864,10 +864,10 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
 
 /// 音乐页悬浮歌词样式（0x27）。size 取固件已烘的位图字档：0 = 24 / 1 = 28 /
 /// 2 = 48，下一句自动降一档，不做连续缩放（位图字体放大会糊）。
-/// currentRGB / nextRGB 是 0xRRGGBB，圆屏的「当前句」默认黄、「下一句」默认青。
+/// currentRGB / nextRGB 是 0xRRGGBB，方屏的「当前句」默认黄、「下一句」默认青。
 /// opa 是 10..100 的百分比（低于 10 在圆盘上就看不见了）；tiltDeg 是整块歌词
 /// 绕圆心倾斜的度数，0..12；gapPx 是当前块与下一句的间距，0..28。
-/// showNext 关掉后圆屏只显示当前句，不再留出下一句的位置。
+/// showNext 关掉后方屏只显示当前句，不再留出下一句的位置。
 - (nullable NSArray<NSData *> *)encodeLyricStyleSize:(uint8_t)size
                                           currentRGB:(uint32_t)currentRGB
                                              nextRGB:(uint32_t)nextRGB

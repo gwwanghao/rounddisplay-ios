@@ -495,11 +495,10 @@ struct OBDFuelEconomy: Codable, Equatable {
 /// 一辆车一档的持久化档案：车辆信息 + 长期油耗 + 里程。
 @MainActor
 final class OBDStore {
-    private static let profileKey = "MotoGPS.VehicleProfile.v1"
-    private static let economyKey = "MotoGPS.OBDFuelEconomy.v1"
-    private static let pageKey = "MotoGPS.OBDRoundPageEnabled.v1"
+    private static let profileKey = "SquareMini.VehicleProfile.v1"
+    private static let economyKey = "SquareMini.OBDFuelEconomy.v1"
     /// 12-25（需求 5）：方屏车辆详情要显示哪些字段。
-    private static let fieldKey = "MotoGPS.OBDRoundFieldMask.v1"
+    private static let fieldKey = "SquareMini.OBDRoundFieldMask.v1"
 
     private let defaults: UserDefaults
 
@@ -531,12 +530,6 @@ final class OBDStore {
             guard let data = try? JSONEncoder().encode(newValue) else { return }
             defaults.set(data, forKey: Self.economyKey)
         }
-    }
-
-    /// 「在方屏显示车辆信息」开关。
-    var roundPageEnabled: Bool {
-        get { defaults.object(forKey: Self.pageKey) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Self.pageKey) }
     }
 
     /// 12-25（需求 5）：方屏「车辆信息」详情页显示哪些字段（位掩码）。

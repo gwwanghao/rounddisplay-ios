@@ -8,7 +8,7 @@ enum NavigationTravelMode: String, CaseIterable, Identifiable {
     case bicycling
 
     /// 与主题背景等设置同一前缀，存在 App 自己的 UserDefaults。
-    static let storageKey = "rounddisplay.TravelMode"
+    static let storageKey = "squaredisplay.TravelMode"
 
     var id: String { rawValue }
 
@@ -27,9 +27,6 @@ enum NavigationTravelMode: String, CaseIterable, Identifiable {
         case .bicycling: return "bicycle"
         }
     }
-
-    /// 步行与骑行的高德结果没有 tmcs 分段路况。
-    var supportsTraffic: Bool { self == .driving }
 
     var previewFooter: String {
         switch self {

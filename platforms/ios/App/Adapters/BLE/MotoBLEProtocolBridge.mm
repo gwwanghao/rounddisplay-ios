@@ -11,7 +11,7 @@
 
 namespace {
 
-NSString *const kMotoBLEErrorDomain = @"org.example.motogps.ble-protocol";
+NSString *const kMotoBLEErrorDomain = @"org.example.squaremini.ble-protocol";
 
 NSError *ProtocolError(moto::ble::Error error, std::size_t offset = 0) {
   NSString *message = [NSString stringWithFormat:@"BLE v1: %s (offset %zu)",
@@ -464,7 +464,7 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return status;
 }
 
-// 透明度只认 10..100：再低在圆屏上就是一块看不见的鬼影，不如按最暗档显示。
+// 透明度只认 10..100：再低在方屏上就是一块看不见的鬼影，不如按最暗档显示。
 std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   if (opa < moto::ble::kLyricOpaMin) return moto::ble::kLyricOpaMin;
   if (opa > moto::ble::kLyricOpaMax) return moto::ble::kLyricOpaMax;
@@ -1754,7 +1754,7 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   }
   // 请求 ACK：固件装配 ghost 的分块是严格首尾相接的，任何一块错位就返回
   // AckStatus::InvalidState 并清空 staging（phone_nav_bridge.cpp consume_ghost）。
-  // 手机只有拿到这个状态才能「整条重发」，静默丢块会让圆屏永远缺一条 ghost。
+  // 手机只有拿到这个状态才能「整条重发」，静默丢块会让方屏永远缺一条 ghost。
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{std::move(message)},
                        moto::ble::AckRequested, error);

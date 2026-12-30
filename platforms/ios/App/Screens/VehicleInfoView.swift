@@ -214,7 +214,7 @@ struct VehicleInfoView: View {
         VStack(alignment: .leading, spacing: 12) {
             MotoSectionHeader("实时数据")
             if model.obd.samples.isEmpty {
-                Text("还没有数据。连上 OBD 盒后这里会按功能分组列出标准 PID 的实时数值。")
+                Text("连上 OBD 盒后按功能分组显示实时数值。")
                     .font(.footnote)
                     .foregroundStyle(Moto.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -7,7 +7,7 @@ import XCTest
 /// Screenshots are attached to the result bundle; export them with
 /// `xcrun xcresulttool export attachments --path <bundle> --output-path <dir>`.
 final class DesignSnapshotTests: XCTestCase {
-    private let gatewayArguments = ["-MotoGPS.GatewayBaseURL.v1", "https://gateway.moto.test/api/"]
+    private let gatewayArguments = ["-SquareMini.GatewayBaseURL.v1", "https://gateway.moto.test/api/"]
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -19,24 +19,20 @@ final class DesignSnapshotTests: XCTestCase {
         snapshot(app, "01-home-light")
     }
 
-    func testPublicHomeAndCameraSelection() throws {
+    func testPublicHomePreview() throws {
         let app = launch(.light, fixture: nil, extra: [
-            "--glimpse-public-preview", "-MotoGPS.Camera.brand", "none"
+            "--glimpse-public-preview", "-SquareMini.Camera.brand", "none"
         ])
-        let camera = app.buttons["connect-camera-button"]
-        XCTAssertTrue(camera.waitForExistence(timeout: 8))
+        // 设置项整合后，5 行一级菜单直接摆在主屏上；运动相机页已不再从首页进入，
+        // 公开预览只核对这一屏的观感。
+        let square = app.buttons["square-display-settings"]
+        XCTAssertTrue(square.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["navigation-settings"].exists)
+        XCTAssertTrue(app.buttons["vehicle-linkage-settings"].exists)
+        XCTAssertTrue(app.buttons["system-services-settings"].exists)
+        XCTAssertTrue(app.buttons["demo-navigation-button"].exists)
         settle(1)
         snapshot(app, "Glimpse-Public-Home")
-        camera.tap()
-        XCTAssertTrue(app.buttons["camera-brand-dji"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["camera-brand-insta360"].exists)
-        snapshot(app, "Glimpse-Public-Camera")
-        app.buttons["camera-done"].tap()
-        app.buttons["settings-button"].tap()
-        app.buttons["方屏页面"].tap()
-        let slider = app.sliders.firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.switches["运动相机"].exists)
     }
 
     func testHomeDark() throws {
@@ -79,7 +75,6 @@ final class DesignSnapshotTests: XCTestCase {
 
     func testRideLight() throws {
         let app = launch(.light, fixture: "--moto-ui-fixture")
-        app.buttons["settings-button"].tap()
         let demo = app.buttons["demo-navigation-button"]
         XCTAssertTrue(demo.waitForExistence(timeout: 5))
         demo.tap()
@@ -90,7 +85,6 @@ final class DesignSnapshotTests: XCTestCase {
 
     func testRideDark() throws {
         let app = launch(.dark, fixture: "--moto-ui-fixture")
-        app.buttons["settings-button"].tap()
         let demo = app.buttons["demo-navigation-button"]
         XCTAssertTrue(demo.waitForExistence(timeout: 5))
         demo.tap()
@@ -114,24 +108,24 @@ final class DesignSnapshotTests: XCTestCase {
         app.buttons["device-details-done"].tap()
         settle(1)
 
-        let settings = app.buttons["settings-button"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        settings.tap()
-        XCTAssertTrue(app.buttons["settings-done"].waitForExistence(timeout: 5))
-        settle(1.2)
+        // 整合后主屏上那 5 行就是设置区，既没有「设置」入口也没有「完成」按钮。
         snapshot(app, "12-settings-dark")
-        app.buttons["gateway-settings-button"].tap()
+        let services = app.buttons["system-services-settings"]
+        XCTAssertTrue(services.waitForExistence(timeout: 5))
+        services.tap()
         settle(1.2)
         snapshot(app, "13-gateway-dark")
     }
 
     func testSettingsLight() throws {
         let app = launch(.light, fixture: "--moto-ui-fixture")
-        app.buttons["settings-button"].tap()
-        XCTAssertTrue(app.buttons["settings-done"].waitForExistence(timeout: 5))
+        // 「地图」整合后在「导航」一级菜单里。
+        let navigation = app.buttons["navigation-settings"]
+        XCTAssertTrue(navigation.waitForExistence(timeout: 5))
+        navigation.tap()
         settle(1.2)
         snapshot(app, "14-settings-light")
-        app.buttons["settings-maps"].tap()
+        app.buttons["map-display-settings"].tap()
         settle(1.2)
         snapshot(app, "15-maps-light")
     }

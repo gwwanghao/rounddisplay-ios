@@ -1,4 +1,4 @@
-MOTO GPS Jinan Offline Map
+SquareMini Jinan Offline Map
 
 Map data © OpenStreetMap contributors
 https://www.openstreetmap.org/copyright

@@ -1,4 +1,4 @@
--- MOTO GPS offline map database v1.
+-- SquareMini offline map database v1.
 -- Coordinates are signed decimal degrees * 1e6 in GCJ-02.
 -- Geometry blobs contain repeated little-endian [int32 lat_e6, int32 lon_e6].
 -- Building rings are implicitly closed: do not repeat the first point.

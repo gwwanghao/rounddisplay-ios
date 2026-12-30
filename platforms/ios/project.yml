@@ -1,4 +1,4 @@
-name: MotoGPS
+name: SquareMini
 
 options:
   bundleIdPrefix: org.example
@@ -12,14 +12,14 @@ packages:
     path: .
 
 targets:
-  MotoGPS:
+  SquareMini:
     type: application
     platform: iOS
     sources:
       - path: App
         excludes:
           - Info.plist
-          - MotoGPS.entitlements
+          - SquareMini.entitlements
       - path: ../../shared/ble_protocol/src/ble_protocol.cpp
       - path: ../../shared/coordinates/coordinates.cpp
       - path: ../../shared/nav_core/nav_core.cpp
@@ -42,54 +42,54 @@ targets:
       - package: MotoNavigationCore
         product: MotoNavigationCore
       - sdk: libsqlite3.tbd
-      - target: MotoGPSWidgets
+      - target: SquareMiniWidgets
         embed: true
         codeSign: true
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: roundDisplay
+        CFBundleDisplayName: 小方屏
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen:
           UIColorName: LaunchBackground
-        NSLocationWhenInUseUsageDescription: roundDisplay 需要定位来规划路线并更新行车位置。
-        NSLocationAlwaysAndWhenInUseUsageDescription: 导航开始后，roundDisplay 需要在锁屏或切换应用时继续更新行车位置。
-        NSBluetoothAlwaysUsageDescription: roundDisplay 使用蓝牙连接车把圆屏和 DJI 运动相机。
-        NSLocalNetworkUsageDescription: roundDisplay 使用相机的 Wi-Fi 热点控制 Insta360 运动相机，并在开启画面直传时连接圆屏热点发送导航画面。
+        NSLocationWhenInUseUsageDescription: 小方屏需要定位来规划路线并更新行车位置。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 导航开始后，小方屏需要在锁屏或切换应用时继续更新行车位置。
+        NSBluetoothAlwaysUsageDescription: 小方屏使用蓝牙连接车把方屏和 DJI 运动相机。
+        NSLocalNetworkUsageDescription: 小方屏使用相机的 Wi-Fi 热点控制 Insta360 运动相机，并在开启画面直传时连接方屏热点发送导航画面。
         NSBonjourServices:
           - _motonav._tcp
         NSAppTransportSecurity:
           NSExceptionDomains:
             "192.168.42.1":
               NSExceptionAllowsInsecureHTTPLoads: true
-        NSAppleMusicUsageDescription: roundDisplay 需要读取并控制 Apple Music 播放，以便在车把圆屏上切歌和暂停。
+        NSAppleMusicUsageDescription: 小方屏需要读取并控制 Apple Music 播放，以便在车把方屏上切歌和暂停。
         UIBackgroundModes:
           - location
           - bluetooth-central
-        MOTOGPSGatewayBaseURL: https://example.invalid/moto-gps/api/
-        MOTOGPSAmapKey: 7bc45e2ad23c0af990ae77050312a39a
+        SquareMiniGatewayBaseURL: https://example.invalid/square-mini/api/
+        SquareMiniAmapKey: 7bc45e2ad23c0af990ae77050312a39a
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         CFBundleURLTypes:
-          - CFBundleURLName: org.example.motogps
+          - CFBundleURLName: org.example.squaremini
             CFBundleURLSchemes:
-              - motogps
+              - squaremini
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
     entitlements:
-      path: App/MotoGPS.entitlements
+      path: App/SquareMini.entitlements
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.motogps
-        PRODUCT_NAME: rounddisplay
-        PRODUCT_MODULE_NAME: MOTO_GPS
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.squaremini
+        PRODUCT_NAME: squaredisplay
+        PRODUCT_MODULE_NAME: SquareMini
         MARKETING_VERSION: 0.4.2
         CURRENT_PROJECT_VERSION: 125
         SWIFT_VERSION: 5.0
         SWIFT_STRICT_CONCURRENCY: targeted
-        SWIFT_OBJC_BRIDGING_HEADER: App/MotoGPS-Bridging-Header.h
+        SWIFT_OBJC_BRIDGING_HEADER: App/SquareMini-Bridging-Header.h
         HEADER_SEARCH_PATHS:
           - $(SRCROOT)/../../shared/ble_protocol/include
           - $(SRCROOT)/../../shared/coordinates/include
@@ -104,7 +104,7 @@ targets:
         DEVELOPMENT_TEAM: ""
         TARGETED_DEVICE_FAMILY: "1"
 
-  MotoGPSWidgets:
+  SquareMiniWidgets:
     type: app-extension
     platform: iOS
     sources:
@@ -112,17 +112,17 @@ targets:
     info:
       path: Widgets/Info.plist
       properties:
-        CFBundleDisplayName: roundDisplay
+        CFBundleDisplayName: 小方屏
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
-      path: Widgets/MotoGPSWidgets.entitlements
+      path: Widgets/SquareMiniWidgets.entitlements
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.motogps.widgets
-        PRODUCT_NAME: MotoGPSWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.squaremini.widgets
+        PRODUCT_NAME: SquareMiniWidgets
         MARKETING_VERSION: 0.4.2
         CURRENT_PROJECT_VERSION: 125
         SWIFT_VERSION: 5.0
@@ -133,40 +133,40 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
 
-  MotoGPSUITests:
+  SquareMiniUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
       - path: UITests
     dependencies:
-      - target: MotoGPS
+      - target: SquareMini
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.motogps.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.squaremini.uitests
         SWIFT_VERSION: 5.0
-        TEST_TARGET_NAME: MotoGPS
+        TEST_TARGET_NAME: SquareMini
         GENERATE_INFOPLIST_FILE: YES
 
-  MotoGPSUnitTests:
+  SquareMiniUnitTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: AppTests
     dependencies:
-      - target: MotoGPS
+      - target: SquareMini
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.example.motogps.unittests
+        PRODUCT_BUNDLE_IDENTIFIER: org.example.squaremini.unittests
         SWIFT_VERSION: 5.0
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/rounddisplay.app/rounddisplay
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/squaredisplay.app/squaredisplay
         BUNDLE_LOADER: $(TEST_HOST)
 
 schemes:
-  MotoGPS:
+  SquareMini:
     build:
       targets:
-        MotoGPS: all
+        SquareMini: all
     run:
       config: Debug
     archive:
@@ -174,5 +174,5 @@ schemes:
     test:
       config: Debug
       targets:
-        - MotoGPSUnitTests
-        - MotoGPSUITests
+        - SquareMiniUnitTests
+        - SquareMiniUITests

@@ -13,12 +13,12 @@ Xcode 14.2 或更新版本即可构建（仓库附带的未签名 IPA 使用 Xco
 
 ## 当前体验与发布状态
 
-2026-11-29 起界面全新设计（[设计规范](DESIGN.md)）：首页上半部分是实时渲染的 3D 圆屏，下方是搜索、
-运动相机、离线地图和最近搜索；“出发 → 路线 → 导航中”仍在同一个 `NavigationStack` 中，圆屏、地图
+2026-11-29 起界面全新设计（[设计规范](DESIGN.md)）：首页上半部分是实时渲染的 3D 方屏，下方是搜索、
+运动相机、离线地图和最近搜索；“出发 → 路线 → 导航中”仍在同一个 `NavigationStack` 中，方屏、地图
 与设置以 sheet 打开。可预览最多三条
 高德普通驾车路线，再明确选择并开始导航。普通驾车路线不保证避开摩托车禁限行。
 
-- 周边道路与建筑默认在线加载，通过 BLE 发送到配套微雪圆屏；换城市无需改程序。
+- 周边道路与建筑默认在线加载，通过 BLE 发送到配套微雪方屏；换城市无需改程序。
 - 首页“离线地图”可搜索城市/区县并预览下载范围，路线页“保存沿途地图”可下载沿途约一公里地图。
   正在导航时使用当前活动路线，包括已接受的偏航重算结果。
 - 断网优先使用下载包和缓存，保留内置陕西全省基础地图。离线包只有道路/建筑背景，搜索、
@@ -32,15 +32,15 @@ Release 归档、单测通过不等于公开发布或完成实车验收。自研
 
 1. 先部署自己的 [HTTPS 网关](../../backend/README.md)。
    新地图接口依赖服务端安装依赖和配置地图源；仓库与官网不提供免费公共网关。
-2. 在 `project.yml` 修改 `MOTOGPSGatewayBaseURL` 为自己的 HTTPS 地址，保留结尾 `/`。
-   默认 `https://example.invalid/moto-gps/api/` 不可用，不能用它验收真实搜索/导航。
+2. 在 `project.yml` 修改 `SquareMiniGatewayBaseURL` 为自己的 HTTPS 地址，保留结尾 `/`。
+   默认 `https://example.invalid/square-mini/api/` 不可用，不能用它验收真实搜索/导航。
 3. 将三个 `PRODUCT_BUNDLE_IDENTIFIER` 改为自己可用且唯一的标识，并设置自己的
    `DEVELOPMENT_TEAM`（也可以生成后在 Xcode 的 Signing & Capabilities 里选择）。
 4. 安装 XcodeGen，在此目录执行：
 
 ```sh
 xcodegen generate
-open MotoGPS.xcodeproj
+open SquareMini.xcodeproj
 ```
 
 `project.yml` 是配置来源，生成时会更新 `App/Info.plist`；只改 plist 后重新生成会被覆盖。
@@ -48,13 +48,13 @@ open MotoGPS.xcodeproj
 
 ## 安装自己的手机
 
-用数据线连接并信任 iPhone，按 Xcode 提示启用开发者模式，选择 MotoGPS scheme 和
+用数据线连接并信任 iPhone，按 Xcode 提示启用开发者模式，选择 SquareMini scheme 和
 自己的设备，检查签名后点击 Run。个人免费签名的能力和有效期受 Apple 规则限制，
 到期需重签；本项目不会绕过签名，也不承诺所有后台能力在所有账号下均可用。
 
 首次运行允许定位、精确位置、蓝牙；后台骑行需要相应定位权限和系统设置。
-配对圆屏后应从连接中进入已连接/准备出发，再搜索、查看路线、选择候选并开始导航。
-日常使用 BLE，不要求手机与圆屏处于同一个 Wi-Fi。锁屏与断线重连仍需实测，
+配对方屏后应从连接中进入已连接/准备出发，再搜索、查看路线、选择候选并开始导航。
+日常使用 BLE，不要求手机与方屏处于同一个 Wi-Fi。锁屏与断线重连仍需实测，
 请先在安全静止环境验证；不要把演示中的模拟移动当作真实骑行验收。
 
 Apple Music 功能需用户授权，并按系统播放器状态工作。只支持上一首、播放/暂停、
@@ -65,7 +65,7 @@ Apple Music 功能需用户授权，并按系统播放器状态工作。只支�
 
 `MapTilePlanner` 按 WGS84 Web Mercator 分块；路线 GCJ-02 坐标先逆变换再选择分块，
 网关返回的 `points_e6` 已是 GCJ-02，不应再次转换。`SurroundingMapStore` 负责在线请求、
-磁盘缓存与下载包；地图仍经过原有 BLE 窗口筛选，不代表圆屏绘制每一条道路或每栋建筑。
+磁盘缓存与下载包；地图仍经过原有 BLE 窗口筛选，不代表方屏绘制每一条道路或每栋建筑。
 
 自动缓存上限 128 MiB，手动下载合计上限 512 MiB，城市和路线共享分块。城市范围为行政区域
 外接矩形，可能包含邻区；过大范围需选择区县。下载需要 App 保持运行，可暂停、重启后继续
@@ -97,7 +97,7 @@ swift test --package-path platforms/ios
 在本目录，生成工程后可以进行不签名、不安装的模拟器构建：
 
 ```sh
-xcodebuild -project MotoGPS.xcodeproj -scheme MotoGPS \
+xcodebuild -project SquareMini.xcodeproj -scheme SquareMini \
   -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
 ```

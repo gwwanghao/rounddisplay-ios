@@ -9,7 +9,7 @@ very few controls, state readable at a glance.
 
 ## Principles
 
-1. **Product first.** The top of home is a live 3D render of the round display, and its screen follows real state.
+1. **Product first.** The top of home is a live 3D render of the square display, and its screen follows real state.
 2. **One main line.** Search → choose route → ride, on one navigation stack. Display, maps and settings open as sheets.
 3. **Monochrome plus state colour.** Ink and paper only; colour marks state (connected, caution, critical), so colour always means something.
 4. **One decisive action per screen.** Start and End navigation are full-width capsules.
@@ -77,8 +77,8 @@ The mark is the display's bezel with a right-turn instruction breaking out throu
 handlebar display, the arrow is why it exists — the next junction.
 
 - Single geometry source: `App/Design/MotoMarkGeometry.swift` (shared by the in-app `MotoMark` and the asset generator).
-- The App icon (default, dark and tinted appearances), launch mark, `assets/brand/moto-gps-mark.svg` and
-  `assets/brand/moto-gps-app-icon.svg` are generated:
+- The App icon (default, dark and tinted appearances), launch mark, `assets/brand/square-mini-mark.svg` and
+  `assets/brand/square-mini-app-icon.svg` are generated:
 
 ```sh
 swiftc -O -parse-as-library platforms/ios/App/Design/MotoMarkGeometry.swift \
@@ -93,9 +93,9 @@ text size) using the DEBUG-only launch arguments `--moto-ui-fixture` and `--moto
 (the Xi'an demo route, real OSM geometry); it makes no network requests and asks for no permissions:
 
 ```sh
-xcodebuild test -project MotoGPS.xcodeproj -scheme MotoGPS \
+xcodebuild test -project SquareMini.xcodeproj -scheme SquareMini \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -resultBundlePath /tmp/design.xcresult \
-  -only-testing:MotoGPSUITests/DesignSnapshotTests
+  -only-testing:SquareMiniUITests/DesignSnapshotTests
 xcrun xcresulttool export attachments --path /tmp/design.xcresult --output-path /tmp/design-shots
 ```

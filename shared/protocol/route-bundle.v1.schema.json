@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://moto-gps.local/schema/route-bundle.v1.schema.json",
+  "$id": "https://square-mini.local/schema/route-bundle.v1.schema.json",
   "title": "RouteBundleEnvelopeV1",
   "description": "Versioned route response consumed by both WebAssembly and ESP32 targets.",
   "type": "object",

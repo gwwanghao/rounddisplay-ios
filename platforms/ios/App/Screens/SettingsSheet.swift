@@ -2,11 +2,68 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// The former settings sheet, now embedded on the home screen as cards.
-/// Reboot lives in the home top bar;「我的方屏」is reached from the status pill.
+/// 首页设置区。整合后这里只留 5 行：4 个一级菜单 + 演示导航按钮。
+/// 原来摊在外面的 12 个入口按分类下沉到各自的二级页，行样式、分组内
+/// 文案与 accessibilityIdentifier 一律沿用改造前的值。
 struct HomeSettingsCards: View {
     @ObservedObject var model: AppModel
     let present: (MotoSheet) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NavigationLink {
+                SquareDisplaySettingsView(model: model)
+            } label: {
+                settingsEntryRow("方屏显示", systemImage: "circle.circle", value: squareSummary)
+            }
+            .accessibilityIdentifier("square-display-settings")
+            NavigationLink {
+                NavigationSettingsView(model: model)
+            } label: {
+                settingsEntryRow("导航", systemImage: "arrow.turn.up.right", value: navigationSummary)
+            }
+            .accessibilityIdentifier("navigation-settings")
+            NavigationLink {
+                VehicleLinkageSettingsView(model: model)
+            } label: {
+                settingsEntryRow("车辆与联动", systemImage: "car.side", value: vehicleSummary)
+            }
+            .accessibilityIdentifier("vehicle-linkage-settings")
+            NavigationLink {
+                SystemServicesSettingsView(model: model)
+            } label: {
+                settingsEntryRow("系统服务", systemImage: "gearshape")
+            }
+            .accessibilityIdentifier("system-services-settings")
+            settingsEntryButton("演示导航", systemImage: "play.circle") {
+                model.startDemoNavigation()
+            }
+            .disabled(model.isNavigationActive)
+            .accessibilityIdentifier("demo-navigation-button")
+        }
+    }
+
+    /// 一级菜单行尾摘要：把「点进去才知道现状」改成一眼可见。
+    private var squareSummary: String {
+        let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
+        return "\(model.displayThemeName) · \(visible.count + 1) 页"
+    }
+
+    private var navigationSummary: String {
+        let timeFormat = model.timeSettings.format == 1 ? "12 小时制" : "24 小时制"
+        return "\(model.speedShowThreshold) km/h · \(timeFormat)"
+    }
+
+    private var vehicleSummary: String {
+        settingsVehicleSummary(model)
+    }
+}
+
+// MARK: - 一级菜单的二级页
+
+/// 方屏本身：页面、开机画面、亮度、主题与自定义图标。
+struct SquareDisplaySettingsView: View {
+    @ObservedObject var model: AppModel
 
     /// 主题文本卡 + 右侧「设置」入口：点卡片切换主题，点设置进入该主题的
     /// 背景与逐项配色设置页。
@@ -33,54 +90,26 @@ struct HomeSettingsCards: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("方屏")
                 NavigationLink {
                     HomePagesSettingsView(model: model)
                 } label: {
-                    entryRow("首页设置", systemImage: "square.stack", value: pagesSummary)
+                    settingsEntryRow("首页设置", systemImage: "square.stack", value: pagesSummary)
                 }
                 .accessibilityIdentifier("display-page-settings")
                 NavigationLink {
-                    SpeedSettingsView(model: model)
-                } label: {
-                    entryRow("车速设置", systemImage: "speedometer",
-                             value: "\(model.speedShowThreshold) km/h")
-                }
-                .accessibilityIdentifier("speed-settings")
-                NavigationLink {
-                    TimeSettingsView(model: model)
-                } label: {
-                    entryRow("车速页时间", systemImage: "clock",
-                             value: model.timeSettings.format == 1 ? "12 小时制" : "24 小时制")
-                }
-                .accessibilityIdentifier("time-settings")
-                NavigationLink {
                     BootLogoView(model: model)
                 } label: {
-                    entryRow("开机画面", systemImage: "power")
+                    settingsEntryRow("开机画面", systemImage: "power")
                 }
                 .accessibilityIdentifier("boot-logo-settings")
                 NavigationLink {
                     BrightnessSettingsView(model: model)
                 } label: {
-                    entryRow("亮度调节", systemImage: "sun.max", value: "\(model.displayBrightness)%")
+                    settingsEntryRow("亮度调节", systemImage: "sun.max", value: "\(model.displayBrightness)%")
                 }
                 .accessibilityIdentifier("display-brightness-settings")
-                NavigationLink {
-                    MapDisplaySettingsView(model: model)
-                } label: {
-                    entryRow("导航地图", systemImage: "map", value: mapDisplaySummary)
-                }
-                .accessibilityIdentifier("map-display-settings")
-                NavigationLink {
-                    CustomIconSettingsView(model: model)
-                } label: {
-                    entryRow("自定义系统图标", systemImage: "square.grid.2x2",
-                             value: "\(uploadedIconCount)/5")
-                }
-                .accessibilityIdentifier("custom-icon-settings")
                 VStack(alignment: .leading, spacing: 10) {
                     Text("方屏主题")
                         .font(.subheadline.weight(.semibold))
@@ -99,18 +128,48 @@ struct HomeSettingsCards: View {
                                   isSelected: model.displayTheme == 20)
                         .accessibilityIdentifier("home-theme-motonav")
                     }
-                    Text("两个选项对应固件两种导航主题：墨黑（0）、MotoNav（20），导航数据与固件共用同一套，差别只在配色与版式。点卡片右侧「设置」可自定义该主题的背景、配色与元素显示。")
-                        .font(.footnote)
-                        .foregroundStyle(Moto.inkSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 6)
                 }
                 .padding(16)
                 .motoCard()
+                NavigationLink {
+                    CustomIconSettingsView(model: model)
+                } label: {
+                    settingsEntryRow("自定义系统图标", systemImage: "square.grid.2x2",
+                                     value: "\(uploadedIconCount)/5")
+                }
+                .accessibilityIdentifier("custom-icon-settings")
             }
+            .padding(.horizontal, Moto.gutter)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .motoCanvas()
+        .navigationTitle("方屏显示")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
+    private var pagesSummary: String {
+        let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
+        return "\(model.displayThemeName) · \(visible.count + 1) 页"
+    }
+
+    /// 选中那一组已放好的入口图标数，显示在「自定义系统图标」行尾。
+    private var uploadedIconCount: Int {
+        (0 ..< CustomAssetStore.iconSlotCount)
+            .filter { CustomAssetStore.hasIcon(group: CustomAssetStore.selectedGroup,
+                                               slot: $0) }
+            .count
+    }
+}
+
+/// 算路与方屏导航显示：导航方式、车速、车速页时间与地图。
+struct NavigationSettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("地图与导航")
                 VStack(alignment: .leading, spacing: 10) {
                     Text("导航方式")
                         .font(.subheadline.weight(.semibold))
@@ -123,9 +182,7 @@ struct HomeSettingsCards: View {
                             }
                         }
                     }
-                    Text(model.isNavigationActive
-                        ? "高德按所选方式算路。导航中修改会在下一次重新算路时生效。"
-                        : "高德按所选方式算路：驾车含实时路况，步行与骑行按对应速度估算时间。")
+                    Text("导航中修改在下一次算路时生效。")
                         .font(.footnote)
                         .foregroundStyle(Moto.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -133,65 +190,101 @@ struct HomeSettingsCards: View {
                 }
                 .padding(16)
                 .motoCard()
-                entryButton("离线地图", systemImage: "arrow.down.to.line") {
-                    present(.maps)
-                }
-                .accessibilityIdentifier("map-downloads-button")
-                entryButton("演示导航", systemImage: "play.circle") {
-                    model.startDemoNavigation()
-                }
-                .disabled(model.isNavigationActive)
-                .accessibilityIdentifier("demo-navigation-button")
+                MotoSectionHeader("导航显示")
                 NavigationLink {
-                    GatewaySettingsForm(model: model)
+                    SpeedSettingsView(model: model)
                 } label: {
-                    entryRow("高德 Key", systemImage: "key", value: model.amapKeyDisplayName)
+                    settingsEntryRow("车速设置", systemImage: "speedometer",
+                                     value: "\(model.speedShowThreshold) km/h")
                 }
-                .accessibilityIdentifier("amap-key-settings-button")
+                .accessibilityIdentifier("speed-settings")
+                NavigationLink {
+                    TimeSettingsView(model: model)
+                } label: {
+                    settingsEntryRow("车速页时间", systemImage: "clock",
+                                     value: model.timeSettings.format == 1 ? "12 小时制" : "24 小时制")
+                }
+                .accessibilityIdentifier("time-settings")
+                NavigationLink {
+                    MapDisplaySettingsView(model: model)
+                } label: {
+                    settingsEntryRow("导航地图", systemImage: "map", value: mapDisplaySummary)
+                }
+                .accessibilityIdentifier("map-display-settings")
             }
+            .padding(.horizontal, Moto.gutter)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .motoCanvas()
+        .navigationTitle("导航")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
+    private var mapDisplaySummary: String {
+        let style = model.themeStyleOptions[model.displayTheme] ?? ThemeStyleValues()
+        let building = style.buildingsMode == 2 ? "无建筑" : "含建筑"
+        return style.mapMinimal ? "\(building) · 极简地图" : building
+    }
+}
+
+/// 车与手机、方屏之间的关系：车型与 OBD、歌词、联动。
+struct VehicleLinkageSettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("车辆")
                 NavigationLink {
                     VehicleInfoView(model: model)
                 } label: {
-                    entryRow("车辆信息", systemImage: "car.side",
-                             value: vehicleSummary)
+                    settingsEntryRow("车辆信息", systemImage: "car.side", value: vehicleSummary)
                 }
                 .accessibilityIdentifier("vehicle-info-button")
-                Text("手机连 ELM327 蓝牙盒读 OBD-II：转速、水温、电压、故障码、就绪状态与油耗统计都在这里看。要点可以同步到方屏的「车辆信息」页。")
-                    .font(.footnote)
-                    .foregroundStyle(Moto.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 6)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("联动")
                 NavigationLink {
                     MusicSettingsView(model: model)
                 } label: {
-                    entryRow("音乐设置", systemImage: "music.note",
-                             value: model.lyricStyle.summaryText)
+                    settingsEntryRow("音乐设置", systemImage: "music.note",
+                                     value: model.lyricStyle.summaryText)
                 }
                 .accessibilityIdentifier("music-settings")
                 NavigationLink {
                     LinkageSettingsView(model: model)
                 } label: {
-                    entryRow("联动设置", systemImage: "link")
+                    settingsEntryRow("联动设置", systemImage: "link")
                 }
                 .accessibilityIdentifier("linkage-settings")
             }
+            .padding(.horizontal, Moto.gutter)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.hidden)
+        .motoCanvas()
+        .navigationTitle("车辆与联动")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 
+    private var vehicleSummary: String {
+        settingsVehicleSummary(model)
+    }
+}
+
+/// 数据源与系统权限。离线地图下载与「隐私与数据」已按要求删除。
+struct SystemServicesSettingsView: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                MotoSectionHeader("隐私")
                 NavigationLink {
-                    DataUseContent()
+                    GatewaySettingsForm(model: model)
                 } label: {
-                    entryRow("隐私与数据", systemImage: "hand.raised")
+                    settingsEntryRow("高德 Key", systemImage: "key", value: model.amapKeyDisplayName)
                 }
-                .accessibilityIdentifier("privacy-data-button")
-                entryButtonWithAccessory("定位与蓝牙权限", systemImage: "location") {
+                .accessibilityIdentifier("amap-key-settings-button")
+                settingsEntryButtonWithAccessory("定位与蓝牙权限", systemImage: "location") {
                     openSystemSettings()
                 } accessory: {
                     Text(model.searchLocationStatusText)
@@ -202,91 +295,75 @@ struct HomeSettingsCards: View {
                         .foregroundStyle(Moto.inkTertiary)
                 }
             }
+            .padding(.horizontal, Moto.gutter)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
         }
+        .scrollIndicators(.hidden)
+        .motoCanvas()
+        .navigationTitle("系统服务")
+        .navigationBarTitleDisplayMode(.inline)
     }
+}
 
-    private var pagesSummary: String {
-        let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
-        return "\(model.displayThemeName) · \(visible.count + 1) 页"
-    }
+// MARK: - 设置行
 
-    /// 车辆信息行尾：已连上就显示车型，没连上就显示 OBD 状态。
-    private var vehicleSummary: String {
-        if model.obd.status.isReady {
-            let profile = model.vehicleProfile
-            return profile.isEmpty ? "OBD 已连接" : profile.displayName
+/// 车辆信息行尾：已连上就显示车型，没连上就显示 OBD 状态。
+private func settingsVehicleSummary(_ model: AppModel) -> String {
+    guard model.obd.status.isReady else { return "未连接" }
+    let profile = model.vehicleProfile
+    return profile.isEmpty ? "OBD 已连接" : profile.displayName
+}
+
+private func settingsEntryRow(_ title: String, systemImage: String, value: String? = nil) -> some View {
+    HStack(spacing: 14) {
+        MotoRowIcon(systemImage: systemImage)
+        Text(title)
+            .font(.body.weight(.medium))
+            .foregroundStyle(Moto.ink)
+        Spacer(minLength: 8)
+        if let value {
+            Text(value)
+                .font(.subheadline)
+                .foregroundStyle(Moto.inkSecondary)
+                .lineLimit(1)
         }
-        return "未连接"
+        Image(systemName: "chevron.right")
+            .font(.footnote.weight(.bold))
+            .foregroundStyle(Moto.inkTertiary)
     }
+    .padding(16)
+    .motoCard()
+    .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
+}
 
-    /// 选中那一组已放好的入口图标数，显示在「自定义系统图标」行尾。
-    private var uploadedIconCount: Int {
-        (0 ..< CustomAssetStore.iconSlotCount)
-            .filter { CustomAssetStore.hasIcon(group: CustomAssetStore.selectedGroup,
-                                               slot: $0) }
-            .count
+private func settingsEntryButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        settingsEntryRow(title, systemImage: systemImage)
     }
+    .buttonStyle(MotoPressableStyle())
+}
 
-    private var mapDisplaySummary: String {
-        let style = model.themeStyleOptions[model.displayTheme] ?? ThemeStyleValues()
-        let building = style.buildingsMode == 2 ? "无建筑" : "含建筑"
-        return style.mapMinimal ? "\(building) · 极简地图" : building
-    }
-
-    private func timeText(_ minutes: Int) -> String {
-        String(format: "%02d:%02d", minutes / 60, minutes % 60)
-    }
-
-    private func entryRow(_ title: String, systemImage: String, value: String? = nil) -> some View {
+private func settingsEntryButtonWithAccessory<Accessory: View>(
+    _ title: String,
+    systemImage: String,
+    action: @escaping () -> Void,
+    @ViewBuilder accessory: () -> Accessory
+) -> some View {
+    Button(action: action) {
         HStack(spacing: 14) {
             MotoRowIcon(systemImage: systemImage)
             Text(title)
                 .font(.body.weight(.medium))
                 .foregroundStyle(Moto.ink)
             Spacer(minLength: 8)
-            if let value {
-                Text(value)
-                    .font(.subheadline)
-                    .foregroundStyle(Moto.inkSecondary)
-                    .lineLimit(1)
-            }
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.bold))
-                .foregroundStyle(Moto.inkTertiary)
+            accessory()
         }
         .padding(16)
         .motoCard()
         .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
     }
-
-    private func entryButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            entryRow(title, systemImage: systemImage)
-        }
-        .buttonStyle(MotoPressableStyle())
-    }
-
-    private func entryButtonWithAccessory<Accessory: View>(
-        _ title: String,
-        systemImage: String,
-        action: @escaping () -> Void,
-        @ViewBuilder accessory: () -> Accessory
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                MotoRowIcon(systemImage: systemImage)
-                Text(title)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Moto.ink)
-                Spacer(minLength: 8)
-                accessory()
-            }
-            .padding(16)
-            .motoCard()
-            .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
-        }
-        .buttonStyle(MotoPressableStyle())
-    }
+    .buttonStyle(MotoPressableStyle())
 }
 
 /// The app icon, drawn live so it always matches the shipped mark.
@@ -303,7 +380,7 @@ struct MotoAppGlyph: View {
                     ))
                 MotoMarkShape()
                     .fill(Color(red: 0.953, green: 0.957, blue: 0.937))
-                    .frame(width: side * 0.66, height: side * 0.66)
+                    .frame(width: side * 0.60, height: side * 0.60)
             }
             .frame(width: side, height: side)
         }
@@ -441,7 +518,7 @@ struct TimeSettings: Equatable {
 }
 
 enum TimeSettingsStore {
-    private static let key = "rounddisplay.TimeSettings"
+    private static let key = "squaredisplay.TimeSettings"
 
     static func load() -> TimeSettings {
         guard let raw = UserDefaults.standard.dictionary(forKey: key) else {
@@ -485,7 +562,7 @@ enum ThemeStyleStore {
         return value
     }
 
-    private static func key(_ theme: Int) -> String { "rounddisplay.ThemeStyle\(theme)" }
+    private static func key(_ theme: Int) -> String { "squaredisplay.ThemeStyle\(theme)" }
 
     static func loadOptions() -> [Int: ThemeStyleValues] {
         var result: [Int: ThemeStyleValues] = [:]
@@ -643,7 +720,7 @@ enum ThemeBackgroundStore {
         root?.appendingPathComponent("theme\(theme)-preview.jpg")
     }
 
-    private static func key(_ theme: Int) -> String { "rounddisplay.ThemeBackground\(theme)" }
+    private static func key(_ theme: Int) -> String { "squaredisplay.ThemeBackground\(theme)" }
 
     static func loadOptions() -> [Int: ThemeBackgroundOption] {
         var result: [Int: ThemeBackgroundOption] = [:]
@@ -855,7 +932,7 @@ struct ThemeSettingsView: View {
                 } header: {
                     Text(ThemeBackgroundStore.title(for: theme))
                 } footer: {
-                    Text("一行一个分类，点进去调。调完回到这一页点底部「确认并推送」才写入方屏；不确认则方屏保持原样。")
+                    Text("调完点底部「确认并推送」才写入方屏。")
                 }
             }
 
@@ -888,8 +965,6 @@ struct ThemeSettingsView: View {
                 } else if model.hasPendingThemeEdits {
                     Text("有未推送的修改——现在方屏上还是上一次确认的画面。")
                         .foregroundStyle(Moto.critical)
-                } else {
-                    Text("配色参数很小，一次推送即可；固件落 NVS，重启仍然生效。")
                 }
             }
         }
@@ -965,14 +1040,14 @@ struct ThemeStyleRowsView: View {
     // _ConditionalContent，分支一多编译器就报 expression too complex。
     private var rows: AnyView {
         switch group {
-        case .background: AnyView(backgroundRows)
-        case .colors: AnyView(paletteRows(theme, style))
-        case .marker: AnyView(markerRows(theme, style))
-        case .arc: AnyView(arcRows(theme, style))
-        case .maneuver: AnyView(maneuverRows(theme, style))
-        case .speed: AnyView(speedRows(theme, style))
-        case .visibility: AnyView(elementVisibilityRows(theme, style))
-        case .motonav: AnyView(motonavRows(theme, style))
+        case .background: return AnyView(backgroundRows)
+        case .colors: return AnyView(paletteRows(theme, style))
+        case .marker: return AnyView(markerRows(theme, style))
+        case .arc: return AnyView(arcRows(theme, style))
+        case .maneuver: return AnyView(maneuverRows(theme, style))
+        case .speed: return AnyView(speedRows(theme, style))
+        case .visibility: return AnyView(elementVisibilityRows(theme, style))
+        case .motonav: return AnyView(motonavRows(theme, style))
         }
     }
 
@@ -1291,7 +1366,7 @@ struct MapDisplaySettingsView: View {
             } header: {
                 Text("导航地图")
             } footer: {
-                Text("极简地图只保留导航路线和沿途路口伸出来的一小截街道，建筑、绿地水面、远端路网与路名都不画；适合只想看「路怎么走」的场景。")
+                Text("只画路线与紧邻路口，建筑、水面与路名不显示。")
             }
         }
         .listStyle(.insetGrouped)

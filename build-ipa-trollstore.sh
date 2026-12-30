@@ -19,8 +19,8 @@ mkdir -p "$OUT"
 
 echo "==> 编译 Release / iphoneos（无签名）"
 cd "$IOS"
-xcodebuild -project MotoGPS.xcodeproj \
-  -scheme MotoGPS \
+xcodebuild -project SquareMini.xcodeproj \
+  -scheme SquareMini \
   -configuration Release \
   -sdk iphoneos \
   -destination 'generic/platform=iOS' \
@@ -34,7 +34,7 @@ xcodebuild -project MotoGPS.xcodeproj \
   CLANG_MODULE_CACHE_PATH="$CLANG_CACHE" \
   build
 
-# 工程产物名是 rounddisplay.app（target 名 MotoGPS，PRODUCT_NAME=rounddisplay），
+# 工程产物名是 squaredisplay.app（target 名 SquareMini，PRODUCT_NAME=squaredisplay），
 # 自动探测，避免写死名字后换配置就找不到。
 APP="$(ls -d "$DD/Build/Products/Release-iphoneos/"*.app 2>/dev/null | head -n 1)"
 [ -n "$APP" ] && [ -d "$APP" ] || { echo "未找到 Release-iphoneos 下的 .app"; exit 1; }
@@ -52,9 +52,9 @@ rm -rf "$OUT/Payload"
 mkdir -p "$OUT/Payload"
 cp -R "$APP" "$OUT/Payload/"
 cd "$OUT"
-zip -qry "MotoGPS-noivory.ipa" Payload
+zip -qry "SquareMini-noivory.ipa" Payload
 rm -rf Payload
 
 echo "==> 完成"
-ls -lh "$OUT/MotoGPS-noivory.ipa"
-echo "用 TrollStore 直接安装：$OUT/MotoGPS-noivory.ipa"
+ls -lh "$OUT/SquareMini-noivory.ipa"
+echo "用 TrollStore 直接安装：$OUT/SquareMini-noivory.ipa"

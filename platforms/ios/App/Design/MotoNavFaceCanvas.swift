@@ -43,7 +43,7 @@ struct MotoNavFaceCanvas: View {
         static let laneH: CGFloat = 30
         static let laneMaxW: CGFloat = 210
         static let roadY: CGFloat = 344
-        // 圆屏时代这个值被圆边压着反复上移（404→388→368→392）。方屏底部是平的，
+        // 方屏时代这个值被圆边压着反复上移（404→388→368→392）。方屏底部是平的，
         // 卡片只要避开 44px 圆角即可，因此直接按 480 栅格重新落位：392 × 480/466。
         static let tripY: CGFloat = 404
         static let badgeGap: CGFloat = 14
@@ -74,8 +74,6 @@ struct MotoNavFaceCanvas: View {
         static let red = 0xFF0000
         static let over = 0xFF8284
         static let roadTint = 0xDDDDDD
-        static let tripTint = 0x999999
-        static let sep = 0x313531
         static let dim = 0x6B6B6B
         static let white = 0xFFFFFF
         static let black = 0x000000

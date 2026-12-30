@@ -5,7 +5,7 @@ import MotoNavigationCore
 import UIKit
 import WidgetKit
 
-enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
+enum SquareDisplayPage: Int, CaseIterable, Codable, Identifiable {
     /// 导航页也可以像其它页一样隐藏、拖到任意位置。
     case navigation = 0, speed = 1, music = 3, carousel = 6, face = 7
     /// 12-25（需求 2）：车辆信息加入「首页展示项」。
@@ -35,15 +35,15 @@ enum RoundDisplayPage: Int, CaseIterable, Codable, Identifiable {
     }
 }
 
-struct RoundDisplayPages: Codable, Equatable {
-    var order = RoundDisplayPage.allCases
-    var hidden: Set<RoundDisplayPage> = []
+struct SquareDisplayPages: Codable, Equatable {
+    var order = SquareDisplayPage.allCases
+    var hidden: Set<SquareDisplayPage> = []
 
     /// 已下线的页面：照片轮播、表情都已从 App 移除，始终不展示、不下发到方屏。
-    static let retiredPages: Set<RoundDisplayPage> = [.carousel, .face]
+    static let retiredPages: Set<SquareDisplayPage> = [.carousel, .face]
 
     /// 生效的隐藏集合 = 用户隐藏 ∪ 已下线页面。
-    private var effectiveHidden: Set<RoundDisplayPage> {
+    private var effectiveHidden: Set<SquareDisplayPage> {
         hidden.union(Self.retiredPages)
     }
 
@@ -55,7 +55,7 @@ struct RoundDisplayPages: Codable, Equatable {
             }
     }
 
-    func extendedOrder(excluding unsupported: Set<RoundDisplayPage> = []) -> UInt16 {
+    func extendedOrder(excluding unsupported: Set<SquareDisplayPage> = []) -> UInt16 {
         // 12-25（需求 2）：追加页（车辆信息）不进 3bit 槽位——它的 page id 10
         // 需要 4 bit，槽位只有 3 bit；而且槽位只有 4 个，既有页面已经占满。
         // 追加页由固件按各自的开关追加到页序末尾，和天气页同一套机制。
@@ -85,7 +85,7 @@ struct RoundDisplayPages: Codable, Equatable {
         if !saved.order.contains(.navigation) {
             saved.order.insert(.navigation, at: 0)
         }
-        saved.order += RoundDisplayPage.allCases.filter { !saved.order.contains($0) }
+        saved.order += SquareDisplayPage.allCases.filter { !saved.order.contains($0) }
         // 已下线页面一律归入隐藏，避免旧配置把轮播页推到方屏。
         saved.hidden.formUnion(Self.retiredPages)
         return saved
@@ -95,58 +95,14 @@ struct RoundDisplayPages: Codable, Equatable {
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
 
-    private static let key = "MotoGPS.RoundDisplayPages.v1"
-}
-
-@MainActor
-final class NavSamplingModel: ObservableObject {
-    @Published private(set) var bleLatest = "等待实时投屏采样…"
-    @Published private(set) var producerLatest = "等待高德采集采样…"
-    private var bleHistory: [String] = []
-    private var producerHistory: [String] = []
-
-    private static let timestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
-
-    var hasSamples: Bool { !bleHistory.isEmpty || !producerHistory.isEmpty }
-
-    var exportText: String {
-        let ble = bleHistory.isEmpty ? "暂无" : bleHistory.joined(separator: "\n")
-        let producer = producerHistory.isEmpty ? "暂无" : producerHistory.joined(separator: "\n")
-        return "MotoBLE（最近30条）\n\(ble)\n\nMotoNav（最近30条）\n\(producer)"
-    }
-
-    func recordBLE(_ text: String) {
-        bleLatest = text
-        append(text, to: &bleHistory)
-    }
-
-    func recordProducer(_ text: String) {
-        producerLatest = text
-        append(text, to: &producerHistory)
-    }
-
-    private func append(_ text: String, to history: inout [String]) {
-        let timestamp = Self.timestampFormatter.string(from: Date())
-        history.append("\(timestamp) \(text)")
-        if history.count > 30 { history.removeFirst(history.count - 30) }
-    }
+    private static let key = "SquareMini.SquareDisplayPages.v1"
 }
 
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var navigation = MotoNavCoreBridge().snapshot
     @Published private(set) var device = BLEDeviceSnapshot()
-    @Published private(set) var displayPages = RoundDisplayPages.load(from: .standard)
-    /// 照片轮播同步状态：-1 空闲，否则为 0...1 的总进度。
-    @Published private(set) var isSyncingCarousel = false
-    @Published private(set) var carouselSyncProgress: Double = 0
-    @Published private(set) var carouselSyncError: String?
-    private var carouselSyncTask: Task<Void, Never>?
+    @Published private(set) var displayPages = SquareDisplayPages.load(from: .standard)
     private var carouselAutoSynced = false
     /// 自定义入口图标组 / 表情视频同步状态。
     @Published private(set) var isSyncingCustomAssets = false
@@ -184,7 +140,7 @@ final class AppModel: ObservableObject {
     }
     /// 按时段自动调暗：进入时段后把方屏亮度切到夜间档，离开后恢复白天档。
     @Published private(set) var nightDimEnabled: Bool =
-        UserDefaults.standard.bool(forKey: "rounddisplay.NightDimEnabled")
+        UserDefaults.standard.bool(forKey: "squaredisplay.NightDimEnabled")
     @Published private(set) var nightStartMinutes: Int =
         AppModel.restoredPreference("NightStart", valid: 0...1_439, fallback: 22 * 60)
     @Published private(set) var nightEndMinutes: Int =
@@ -208,12 +164,12 @@ final class AppModel: ObservableObject {
         AppModel.restoredPreference("PageSwipeMode", valid: 0...1, fallback: 0)
     /// 方屏设置页是否显示，由「首页展示项」里的「设置」开关控制，默认开启。
     @Published private(set) var displaySettingsPageEnabled: Bool =
-        (UserDefaults.standard.object(forKey: "rounddisplay.SettingsPageEnabled") as? Bool) ?? true
+        (UserDefaults.standard.object(forKey: "squaredisplay.SettingsPageEnabled") as? Bool) ?? true
     /// 方屏天气页是否显示，同样由「首页展示项」里的独立开关控制，默认开启。
     /// 页序的 3bit 槽位（id 0..7）已经排满，天气页和设置页一样不占槽位，
     /// 由固件按这条通道上的勾选追加到页序末尾。
     @Published private(set) var weatherPageEnabled: Bool =
-        (UserDefaults.standard.object(forKey: "rounddisplay.WeatherPageEnabled") as? Bool) ?? true
+        (UserDefaults.standard.object(forKey: "squaredisplay.WeatherPageEnabled") as? Bool) ?? true
     /// 最近一次抓到的天气快照。连上方屏时直接推这份缓存，不用干等下一个定时。
     @Published private(set) var weatherSnapshot: RoundWeatherSnapshot?
     /// 音乐页悬浮歌词样式（0x27）：从本地存档恢复，改动即下发，连上再补一次。
@@ -235,19 +191,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var fuelEconomy: OBDFuelEconomy = OBDStore().economy
     /// 表情页参与轮播的 9 种表情（bit0..8，顺序与固件设计一致），默认全选。
     @Published private(set) var faceExpressionMask: Int = AppModel.restoredFaceMask()
-    /// 9 种 NOMI 表情的名称，下标即掩码位与固件轮播顺序。
-    static let faceExpressionNames = [
-        "墨镜", "牛仔帽", "吉他", "吃面", "烟斗", "糖葫芦", "蛋糕", "猫须", "爱心"
-    ]
     /// 高德导航投屏：只在 Wi-Fi 通道可用。启动时一律关闭，不从上次会话
     /// 恢复——蓝牙是默认通道，带电投屏会把蓝牙链路直接挤爆。
     @Published private(set) var amapMirrorEnabled = false
     /// 蓝牙通道只监听并转发高德结构化导航，不传 JPEG 画面。
     /// 12-21 起默认开启：装了越狱插件后，高德一开始导航方屏就自己出指引，
-    /// 不用再进 App 打开关、也不用在 App 里搜地点重新导航一遍。设置页关掉
-    /// 后写回 false，长期生效。
+    /// 不用再进 App 打开关、也不用在 App 里搜地点重新导航一遍。
+    /// 12-30 起设置页那个开关（setBluetoothAmapNavigationEnabled）随死代码一起删了，
+    /// 这个键只剩启动时读一次：存过 false 的老设备继续关闭，没存过的一律默认开启。
     @Published private(set) var bluetoothAmapNavigationEnabled =
-        (UserDefaults.standard.object(forKey: "rounddisplay.BluetoothAmapNavigation") as? Bool) ?? true
+        (UserDefaults.standard.object(forKey: "squaredisplay.BluetoothAmapNavigation") as? Bool) ?? true
     /// 最近一次收到插件事件的时间，设置页用它显示「N 秒前」。
     private var mirrorAwaitingSentAt: Date?
     /// 方屏上此刻是否停在看门狗补的「等待高德导航」占位帧。只有真正发过占位帧
@@ -260,12 +213,6 @@ final class AppModel: ObservableObject {
     /// 后台定位/看门狗当前是否已按自动监听跑起来，避免每次蓝牙快照都重开一遍。
     private var mirrorKeepAliveActive = false
     @Published private(set) var mirrorLastEventAt: Date?
-    /// 插件是否已通过回环 TCP 发来心跳（确认已注入高德进程），用于排障。
-    @Published private(set) var mirrorPluginConnected = false
-    /// 本地 47823 监听是否就绪：排障时区分「插件没注入」和「App 没监听」。
-    @Published private(set) var mirrorListenerReady = false
-    /// 收到方屏触摸手势的累计次数，用于排障。
-    @Published private(set) var mirrorTouchCount = 0
     /// 画面通道：false = BLE（默认），true = 直连方屏热点走 Wi-Fi TCP。
     /// 方屏固件分 BLE / Wi-Fi 两种，内部 RAM 放不下两套无线，开关只切 App 侧。
     /// 每次启动都从蓝牙通道开始：Wi-Fi 只在本次会话里手动切换，避免上次
@@ -278,12 +225,10 @@ final class AppModel: ObservableObject {
     private let mirrorBackgroundLocation = MirrorBackgroundLocation()
     /// 实时画面 JPEG 的回环 TCP 接收器（插件 → App）。
     private let navFrameReceiver = NavFrameReceiver()
-    /// 独立观察对象：采样每秒更新时不刷新整个方屏设置页。
-    let navSampling = NavSamplingModel()
     /// 投屏模式共享偏好域，插件每次抓帧前读取。
-    static let navModeDomain = "org.example.motogps.navmode"
+    static let navModeDomain = "org.example.squaremini.navmode"
     static let navModePlistPath =
-        "/var/mobile/Library/Preferences/org.example.motogps.navmode.plist"
+        "/var/mobile/Library/Preferences/org.example.squaremini.navmode.plist"
     /// 看门狗只在投屏开关打开时跑；高德被杀时收不到结束帧，得自己补 idle。
     private var mirrorWatchdogTimer: Timer?
     private var mirrorLastActiveEvent = false
@@ -309,7 +254,7 @@ final class AppModel: ObservableObject {
         fallback: Int
     ) -> Int {
         let defaults = UserDefaults.standard
-        let key = "rounddisplay.\(suffix)"
+        let key = "squaredisplay.\(suffix)"
         if defaults.object(forKey: key) == nil,
            let legacy = defaults.dictionaryRepresentation().keys.first(where: {
                $0 != key && $0.hasSuffix(".\(suffix)")
@@ -372,7 +317,6 @@ final class AppModel: ObservableObject {
     let actionCamera = ActionCameraController()
     let surroundingMap: SurroundingMapStore
     @Published private(set) var amapAPIKey: String?
-    @Published private(set) var mapGatewayBaseURL: URL
     @Published private(set) var isUpdatingGateway = false
     private var runtime: SharedNavigationRuntime?
     private var demoLocationSource: DemoNavigationLocationSource?
@@ -389,7 +333,7 @@ final class AppModel: ObservableObject {
     private var trafficLightTask: Task<Void, Never>?
     private var trafficLightKey: String?
 
-    private static let recentPlacesKey = "MotoGPS.RecentPlaces.v1"
+    private static let recentPlacesKey = "SquareMini.RecentPlaces.v1"
 
     /// 启动期防递归：SwiftUI 首次 layout commit 之前，所有蓝牙 delegate /
     /// 状态变更都只缓冲不派发，等首页完全 settle 之后再一次性 commit。
@@ -419,9 +363,10 @@ final class AppModel: ObservableObject {
         placeProvider = AmapDirectPlaceProvider(apiKey: configuredKey ?? "")
         weatherService = WeatherService(apiKey: configuredKey ?? "")
         let mapGateway = AppConfiguration.gatewayBaseURL
-        mapGatewayBaseURL = mapGateway
         surroundingMap = SurroundingMapStore(baseURL: mapGateway)
         recentPlaces = Self.loadRecentPlaces()
+        adoptWidgetTheme(atLaunch: true)
+        installWidgetThemeListener()
         synchronizeDisplaySettings()
         bluetooth.updateFaceSettings(mask: UInt16(faceExpressionMask & 0x1FF))
         startNightDimClock()
@@ -452,9 +397,6 @@ final class AppModel: ObservableObject {
             }
             self.commitBluetoothSnapshot(snapshot)
         }
-        bluetooth.onNavSample = { [weak self] text in
-            self?.navSampling.recordBLE(text)
-        }
         bluetooth.onWiFiMirrorStatus = { [weak self] text in
             guard let self else { return }
             if !self.warmupCommitted {
@@ -480,10 +422,6 @@ final class AppModel: ObservableObject {
                 kind: gesture.kind, phase: gesture.phase,
                 x: gesture.x, y: gesture.y, scale: gesture.scale
             )
-            // 排障用：设置页显示方屏手势到达次数，区分"固件没发"和"注入没生效"。
-            Task { @MainActor [weak self] in
-                self?.mirrorTouchCount += 1
-            }
         }
         bluetooth.onDeviceCommand = { [weak self] command in
             guard let self else { return .failed }
@@ -601,11 +539,6 @@ final class AppModel: ObservableObject {
                 jpeg: jpeg, width: width, height: height
             )
         }
-        navFrameReceiver.onSample = { [weak self] text in
-            Task { @MainActor [weak self] in
-                self?.navSampling.recordProducer(text)
-            }
-        }
         // 结构化导航数据走 TCP（高德沙盒写不了跨域偏好），复用桥接器解析。
         // 回调在接收队列触发，必须切回主线程：handleNaviMirrorEvent 会改
         // @Published 属性并驱动 CoreBluetooth，后台线程执行会直接闪退。
@@ -617,14 +550,6 @@ final class AppModel: ObservableObject {
         // 注入心跳：确认插件已加载进高德进程，驱动排障状态显示。
         navFrameReceiver.onPluginHello = { [weak self] _ in
             Diag.log("plugin hello (MHEL)")
-            Task { @MainActor [weak self] in
-                self?.mirrorPluginConnected = true
-            }
-        }
-        navFrameReceiver.onListenerState = { [weak self] ready in
-            Task { @MainActor [weak self] in
-                self?.mirrorListenerReady = ready
-            }
         }
         navFrameReceiver.start()
         syncAmapMirrorToPlugin()
@@ -686,6 +611,10 @@ final class AppModel: ObservableObject {
     deinit {
         placeSearchTask?.cancel()
         routePreviewTask?.cancel()
+        CFNotificationCenterRemoveEveryObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque()
+        )
     }
 
     var hasAmapKey: Bool {
@@ -694,7 +623,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Locking the phone stops location updates unless the rider chose
-    /// “Always”; the roundDisplay then silently freezes.
+    /// “Always”; the 小方屏 then silently freezes.
     var needsBackgroundLocation: Bool {
         let listeningAmap = amapMirrorEnabled || bluetoothAmapNavigationEnabled
         let status = listeningAmap
@@ -743,48 +672,21 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    /// Navigation can start before BLE is ready. The central retains the newest
-    /// snapshot and synchronizes it when the roundDisplay reconnects.
-    var canStartNavigation: Bool {
-        selectedPlace != nil && selectedRoutePreview != nil && !isPlanningRoutePreview
-    }
-
     var selectedRoutePreview: RoutePreviewCandidate? {
         guard let selectedRoutePreviewID else { return nil }
         return routePreviewCandidates.first { $0.id == selectedRoutePreviewID }
-    }
-
-    var mapDownloadRoute: [GCJ02Point] {
-        if isNavigationActive { return runtime?.activeRoutePolyline ?? [] }
-        return selectedRoutePreview?.route.polyline ?? []
     }
 
     var hasRoutePreview: Bool {
         !routePreviewCandidates.isEmpty
     }
 
-    var searchBiasAvailable: Bool {
-        searchLocationStatus == .available
-    }
-
-    var phaseTitle: String {
-        if navigationFailure != nil { return "导航需要处理" }
-        switch navigation.stateName {
-        case "acquiring": return isDemoActive ? "演示即将开始" : "正在获取位置"
-        case "planning": return "正在规划路线"
-        case "navigating": return isDemoActive ? "正在演示导航" : "导航已发送到方屏"
-        case "rerouting": return "偏航，正在重新规划"
-        case "arrived": return isDemoActive ? "演示完成" : "已经到达"
-        default: return "准备出发"
-        }
-    }
-
     var phaseDetail: String {
         if let navigationFailure { return navigationFailure }
         if isDemoActive, navigation.stateName == "navigating" {
             return deviceReady
-                ? "真实西安路网正在同步 · 道路 © OpenStreetMap contributors"
-                : "真实西安路网运行中 · 道路 © OpenStreetMap contributors"
+                ? "演示路线正在同步到方屏 · 道路 © OpenStreetMap contributors"
+                : "演示路线沿真实路网行驶 · 道路 © OpenStreetMap contributors"
         }
         switch navigation.stateName {
         case "acquiring": return "请保持精确定位开启"
@@ -813,7 +715,7 @@ final class AppModel: ObservableObject {
     }
 
     var activeDestinationName: String {
-        isDemoActive ? "roundDisplay 演示路线" : (selectedPlace?.name ?? "目的地")
+        isDemoActive ? "小方屏演示路线" : (selectedPlace?.name ?? "目的地")
     }
 
     var searchScopeText: String {
@@ -959,7 +861,7 @@ final class AppModel: ObservableObject {
             destinationQuery = ""
             placeResults = []
             isSearchingPlaces = false
-            // Live rides rotate both the phone map and the round display with
+            // Live rides rotate both the phone map and the square display with
             // the device orientation, so turning responds immediately even
             // while the bike is stationary.
             deviceHeading.start()
@@ -976,9 +878,21 @@ final class AppModel: ObservableObject {
         surroundingMap.reset()
         runtime?.stop()
         let demoSession = DemoNavigationSession()
+        // 演示起终点跟骑手的真实位置走；一次定位都没有时才退回标注好的西安路径。
+        let demoOrigin = searchLocation.freshPoint(maxAge: 60) ?? searchLocation.latestPoint
+        let demoDestination: WGS84Point
+        if let demoOrigin {
+            demoDestination = WGS84Point(
+                longitudeDeg: demoOrigin.longitudeDeg + 0.0173,
+                latitudeDeg: demoOrigin.latitudeDeg + 0.0108
+            )
+        } else {
+            demoDestination = XianDemoFixture.requestedDestinationWGS84
+        }
         let demoSource = DemoNavigationLocationSource(
             session: demoSession,
-            speedKPH: demoSpeedKPH
+            speedKPH: demoSpeedKPH,
+            origin: demoOrigin
         )
         demoLocationSource = demoSource
         let runtime = SharedNavigationRuntime(
@@ -994,7 +908,7 @@ final class AppModel: ObservableObject {
         isDemoActive = true
         resetZoneAverage()
         let started = runtime.start(
-            destination: XianDemoFixture.requestedDestinationWGS84,
+            destination: demoDestination,
             destinationPOIID: XianDemoFixture.destinationPOIID
         )
         isNavigationActive = started
@@ -1090,43 +1004,20 @@ final class AppModel: ObservableObject {
         beginRoutePreviewRequestIfPossible()
     }
 
-    /// 表情勾选：至少保留一种，改为空时忽略。
-    func setFaceExpression(_ index: Int, enabled: Bool) {
-        guard AppModel.faceExpressionNames.indices.contains(index) else { return }
-        var mask = faceExpressionMask
-        if enabled {
-            mask |= 1 << index
-        } else {
-            mask &= ~(1 << index)
-        }
-        guard mask != 0 else { return }
-        faceExpressionMask = mask
-        UserDefaults.standard.set(mask, forKey: "rounddisplay.FaceMask")
-        bluetooth.updateFaceSettings(mask: UInt16(mask & 0x1FF))
-    }
-
     private static func restoredFaceMask() -> Int {
-        let stored = UserDefaults.standard.object(forKey: "rounddisplay.FaceMask") as? Int ?? 0x1FF
+        let stored = UserDefaults.standard.object(forKey: "squaredisplay.FaceMask") as? Int ?? 0x1FF
         let masked = stored & 0x1FF
         return masked != 0 ? masked : 0x1FF
     }
 
-    func setDisplayPage(_ page: RoundDisplayPage, visible: Bool) {
+    func setDisplayPage(_ page: SquareDisplayPage, visible: Bool) {
         var pages = displayPages
         if visible { pages.hidden.remove(page) } else { pages.hidden.insert(page) }
         // 至少保留一个可见页，否则方屏没有任何页面可显示。
         let remaining = pages.order.filter {
-            !pages.hidden.contains($0) && !RoundDisplayPages.retiredPages.contains($0)
+            !pages.hidden.contains($0) && !SquareDisplayPages.retiredPages.contains($0)
         }
         guard !remaining.isEmpty else { return }
-        saveDisplayPages(pages)
-    }
-
-    func moveDisplayPage(_ page: RoundDisplayPage, by offset: Int) {
-        var pages = displayPages
-        guard let index = pages.order.firstIndex(of: page),
-              pages.order.indices.contains(index + offset) else { return }
-        pages.order.swapAt(index, index + offset)
         saveDisplayPages(pages)
     }
 
@@ -1134,14 +1025,14 @@ final class AppModel: ObservableObject {
         var pages = displayPages
         // 列表里不显示已下线页面，拖动索引只覆盖可见页；先把可见页摘出来
         // 排序，再把退役页追加回末尾，避免 IndexSet 和完整页序错位。
-        var visible = pages.order.filter { !RoundDisplayPages.retiredPages.contains($0) }
+        var visible = pages.order.filter { !SquareDisplayPages.retiredPages.contains($0) }
         visible.move(fromOffsets: source, toOffset: destination)
-        let retired = pages.order.filter { RoundDisplayPages.retiredPages.contains($0) }
+        let retired = pages.order.filter { SquareDisplayPages.retiredPages.contains($0) }
         pages.order = visible + retired
         saveDisplayPages(pages)
     }
 
-    private func saveDisplayPages(_ pages: RoundDisplayPages) {
+    private func saveDisplayPages(_ pages: SquareDisplayPages) {
         displayPages = pages
         pages.save(to: .standard)
         synchronizeDisplaySettings()
@@ -1154,56 +1045,6 @@ final class AppModel: ObservableObject {
         if case .connected = snapshot.connection {
         } else {
             carouselAutoSynced = false
-        }
-    }
-
-    /// 把本地保存的轮播槽位依次推给方屏；force 会在同步中重启一次任务。
-    func syncCarouselToDisplay(force: Bool = false) {
-        synchronizeDisplaySettings()
-        if isSyncingCarousel {
-            guard force else { return }
-        }
-        carouselSyncTask?.cancel()
-        guard deviceReady, device.supportsCarousel else { return }
-        carouselSyncTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.isSyncingCarousel = true
-            self.carouselSyncError = nil
-            self.carouselSyncProgress = 0
-            let transition = CarouselStore.transition.bleValue
-            for slot in 0 ..< CarouselStore.count {
-                guard !Task.isCancelled,
-                      let info = CarouselStore.info(slot),
-                      let frames = CarouselStore.frames(slot) else { continue }
-                do {
-                    try await withCheckedThrowingContinuation {
-                        (cont: CheckedContinuation<Void, Error>) in
-                        self.bluetooth.uploadCarouselAsset(
-                            slot: slot,
-                            kind: info.isVideo ? .video : .photo,
-                            transition: transition,
-                            frameCount: info.frameCount,
-                            frameMs: info.frameMs,
-                            data: frames,
-                            progress: { [weak self] fraction in
-                                Task { @MainActor [weak self] in
-                                    self?.carouselSyncProgress =
-                                        (Double(slot) + fraction) / Double(CarouselStore.count)
-                                }
-                            },
-                            completion: { cont.resume(with: $0) }
-                        )
-                    }
-                } catch is CancellationError {
-                } catch BLECarouselError.cancelled {
-                } catch {
-                    if !Task.isCancelled {
-                        self.carouselSyncError = error.localizedDescription
-                    }
-                }
-            }
-            self.isSyncingCarousel = false
-            self.carouselSyncProgress = 0
         }
     }
 
@@ -1300,7 +1141,7 @@ final class AppModel: ObservableObject {
         let value = min(100, max(1, value))
         guard value != displayBrightness else { return }
         displayBrightness = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayBrightness")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.DisplayBrightness")
         synchronizeDisplaySettings()
     }
 
@@ -1321,14 +1162,6 @@ final class AppModel: ObservableObject {
         } else {
             themeBackgroundAutoSynced = false
         }
-    }
-
-    /// 设置页摘要：有任一主题自定义过背景时显示「已自定义」。
-    var themeBackgroundsSummary: String {
-        let customized = ThemeBackgroundStore.themes.contains {
-            (themeBackgroundOptions[$0]?.mode ?? .system) != .system
-        }
-        return customized ? "已自定义" : "跟随主题"
     }
 
     // MARK: - 主题编辑会话（12-25 需求 2：确认后才推送）
@@ -1585,7 +1418,7 @@ final class AppModel: ObservableObject {
         let logo = min(5, max(0, logo))
         guard logo != displayBootLogo else { return }
         displayBootLogo = logo
-        UserDefaults.standard.set(logo, forKey: "rounddisplay.DisplayBootLogo")
+        UserDefaults.standard.set(logo, forKey: "squaredisplay.DisplayBootLogo")
         synchronizeDisplaySettings()
     }
 
@@ -1604,37 +1437,6 @@ final class AppModel: ObservableObject {
         switch displayTheme {
         case 20: return "MotoNav"
         default: return "墨黑"
-        }
-    }
-
-    var displaySupportsNotificationPage: Bool { false }
-    // GTA 主题已下线，旧设备即使仍声明该能力也不再提供入口。
-    var displaySupportsGtaTheme: Bool { false }
-
-    /// 手机端通知链路自测：直接按协议发一条假消息，不经过越狱插件。
-    func sendTestNotification() {
-        let now = UInt32(Date().timeIntervalSince1970)
-        forward(kind: .message, token: now, eventUnixS: now,
-                app: "通知测试", title: "来自手机的测试消息",
-                body: "方屏能显示这张卡片，说明 App → 蓝牙 → 固件链路正常。",
-                iconPNG: nil, iconCRC: 0, date: Date())
-    }
-
-    /// 模拟一通来电：响铃 → 通话中 → 通话结束。
-    func sendTestIncomingCall() {
-        let now = UInt32(Date().timeIntervalSince1970)
-        forward(kind: .callRinging, token: now, eventUnixS: now,
-                app: "电话", title: "来电", body: "",
-                iconPNG: nil, iconCRC: 0, date: Date())
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            self?.forward(kind: .callAnswered, token: now, eventUnixS: now,
-                          app: "电话", title: "通话中", body: "",
-                          iconPNG: nil, iconCRC: 0, date: Date())
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self] in
-            self?.forward(kind: .callEnded, token: now, eventUnixS: now,
-                          app: "电话", title: "通话结束", body: "",
-                          iconPNG: nil, iconCRC: 0, date: Date())
         }
     }
 
@@ -1695,119 +1497,7 @@ final class AppModel: ObservableObject {
         }
         syncAmapMirrorToPlugin()
         wifiMirrorStatus = enabled ? "正在查找方屏…" : "未启用"
-        // 主屏小组件读这个标记显示当前通道。
-        UserDefaults(suiteName: "group.org.example.motogps")?
-            .set(enabled, forKey: "rounddisplay.channelWiFi")
         WidgetCenter.shared.reloadAllTimelines()
-    }
-
-    /// 主屏小组件点「画面通道」：按当前状态反向切换。热点凭据沿用设置页
-    /// 里保存的那份，没有凭据时只在界面上提示，不会静默失败。
-    func toggleTransportFromWidget() {
-        if wifiMirrorEnabled {
-            switchTransportToBluetooth()
-            return
-        }
-        let defaults = UserDefaults.standard
-        let ssid = defaults.string(forKey: "rounddisplay.HotspotSSID") ?? ""
-        let password = defaults.string(forKey: "rounddisplay.HotspotPassword") ?? ""
-        guard !ssid.isEmpty, password.count >= 8 else {
-            wifiMirrorStatus = "请先在设备页填写热点名称和密码"
-            return
-        }
-        switchTransportToWiFi(ssid: ssid, password: password)
-    }
-
-    /// 把方屏切到 Wi-Fi 通道：经蓝牙下发手机个人热点凭据，方屏存进 NVS
-    /// 后改写启动分区并重启到 Wi-Fi 固件，随后自动加入这个热点，画面走
-    /// TCP。手机自己仍留在蜂窝网络，导航和其它联网都不受影响。
-    func switchTransportToWiFi(ssid: String, password: String) {
-        let trimmed = ssid.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else {
-            wifiMirrorStatus = "请先填写手机个人热点名称"
-            return
-        }
-        guard password.count >= 8 else {
-            wifiMirrorStatus = "热点密码至少 8 位"
-            return
-        }
-        // 切换前必须先停画面流：投屏帧会把蓝牙带宽占满，切换指令排在后面
-        // 永远发不出去，表现就是「点了切 Wi-Fi，方屏毫无反应」。
-        if amapMirrorEnabled {
-            setAmapMirrorEnabled(false)
-        }
-        // 蓝牙结构化导航监听同样属于 BLE 通道，切到 Wi-Fi 后一并关掉。
-        if bluetoothAmapNavigationEnabled {
-            setBluetoothAmapNavigationEnabled(false)
-        }
-        UserDefaults.standard.set(trimmed, forKey: "rounddisplay.HotspotSSID")
-        UserDefaults.standard.set(password, forKey: "rounddisplay.HotspotPassword")
-        // iOS 不允许 App 静默开启个人热点，也打不开控制中心；这里让插件在
-        // SpringBoard 里把控制中心拉下来，用户点一下「个人热点」即可广播。
-        navFrameReceiver.broadcastControl(
-            enabled: true, wifiHighQuality: true, openControlCenter: true
-        )
-        // 插件没装 / 没连上时退回系统热点设置页，避免点了切换毫无反应。
-        if !mirrorPluginConnected,
-           let url = URL(string: "App-Prefs:root=PersonalHotspot") {
-            UIApplication.shared.open(url)
-        }
-        wifiMirrorStatus = "正在等蓝牙握手…"
-        // 刚启动或刚重连时 BLE 还没完成握手（日志里握手要等上百秒才 ready），
-        // 这时直接判定「不在链路」会让人以为蓝牙坏了。这里最多等 6 秒，
-        // 握手一就绪就立刻下发切换指令。
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            for attempt in 0 ..< 12 {
-                if self.bluetooth.requestTransportMode(
-                    wifi: true, ssid: trimmed, password: password
-                ) {
-                    self.setWiFiMirrorEnabled(true)
-                    // 切 Wi-Fi 的目的就是投屏，顺手把高德投屏开关一起打开，
-                    // 省掉用户切完通道再手动点一次。
-                    self.setAmapMirrorEnabled(true)
-                    self.wifiMirrorStatus =
-                        "方屏正在切到 Wi-Fi 通道，约 10 秒后画面回来…"
-                    self.scheduleWiFiSwitchFallback()
-                    return
-                }
-                if attempt == 0 {
-                    self.wifiMirrorStatus = "正在等蓝牙握手…"
-                }
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-            self.wifiMirrorStatus =
-                "蓝牙尚未握手完成，请确认方屏在蓝牙通道后重试"
-        }
-    }
-
-    /// 12 秒后仍停在蓝牙会话上就回滚界面状态：说明方屏根本没切过去（多为
-    /// 另一个固件槽是空的）。
-    private func scheduleWiFiSwitchFallback() {
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(12))
-            guard let self, self.wifiMirrorEnabled,
-                  self.bluetooth.isBLEProtocolReady,
-                  !self.bluetooth.isWiFiLinkConnected else { return }
-            self.setWiFiMirrorEnabled(false)
-            self.wifiMirrorStatus =
-                "切换失败：方屏仍在蓝牙通道，请确认已刷入整包固件（含 Wi-Fi 槽）"
-        }
-    }
-
-    /// 切回蓝牙通道：Wi-Fi 链路上直接下发指令，方屏重启回蓝牙固件；
-    /// 方屏本来就在蓝牙固件上时只把 App 侧的发送通道切回来。
-    func switchTransportToBluetooth() {
-        if bluetooth.requestBluetoothTransport() {
-            wifiMirrorStatus = "方屏正在切回蓝牙通道，约 10 秒后重连…"
-            return
-        }
-        if bluetooth.requestTransportMode(wifi: false, ssid: "", password: "") {
-            setWiFiMirrorEnabled(false)
-            wifiMirrorStatus = "已切回蓝牙通道"
-            return
-        }
-        wifiMirrorStatus = "方屏当前既不在蓝牙也不在 Wi-Fi 链路上，请重启方屏"
     }
 
     /// 启动期结束后：把缓冲的蓝牙快照一次性 commit 出去，之后回到正常
@@ -1867,19 +1557,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 蓝牙导航开关下的实时状态，用来区分「插件没数据」和「App 没监听」。
-    var bluetoothAmapStatusText: String {
-        if let last = mirrorLastEventAt {
-            let seconds = max(0, Int(Date().timeIntervalSince(last)))
-            if seconds < 5 { return "正在接收高德导航数据" }
-            if seconds < 60 { return "\(seconds) 秒前收到高德导航数据" }
-            return "\(seconds / 60) 分钟前收到高德导航数据"
-        }
-        if mirrorPluginConnected { return "插件已连接，等待高德开始导航" }
-        if mirrorListenerReady { return "App 监听正常，等待插件上报（respring 后重启高德）" }
-        return "App 监听未启动"
-    }
-
     func setAmapMirrorEnabled(_ enabled: Bool) {
         // 高德投屏只在 Wi-Fi 通道可用：蓝牙链路约 50KB/s，塞不下画面帧，
         // 强开会把导航数据一起挤掉，所以这里直接拒绝。
@@ -1898,26 +1575,6 @@ final class AppModel: ObservableObject {
             if !isAmapNavigationListenerActive {
                 bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
             }
-        }
-        syncMirrorKeepAlive()
-    }
-
-    func setBluetoothAmapNavigationEnabled(_ enabled: Bool) {
-        // 蓝牙结构化导航只在 BLE 通道有意义：Wi-Fi 固件不开 BLE，开了也送不到。
-        guard !enabled || !wifiMirrorEnabled else { return }
-        guard enabled != bluetoothAmapNavigationEnabled else { return }
-        bluetoothAmapNavigationEnabled = enabled
-        UserDefaults.standard.set(
-            enabled, forKey: "rounddisplay.BluetoothAmapNavigation"
-        )
-        if enabled {
-            naviMirror.start()
-            mirrorWelcomeHoldUntil = Date().addingTimeInterval(Self.mirrorWelcomeHoldSeconds)
-        } else if !isAmapNavigationListenerActive {
-            mirrorLastEventAt = nil
-            mirrorLastActiveEvent = false
-            mirrorPlaceholderShown = false
-            bluetooth.sendMirrorNavigationState(Self.mirrorInactiveState)
         }
         syncMirrorKeepAlive()
     }
@@ -2053,8 +1710,62 @@ final class AppModel: ObservableObject {
         let value = AppModel.normalizedTheme(theme)
         guard value != displayTheme else { return }
         displayTheme = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplayTheme")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.DisplayTheme")
+        // 小组件的主题键名读 App Group，不跟着写就会一直显示旧主题。
+        if let shared = UserDefaults(suiteName: AppModel.widgetSuite) {
+            shared.set(value, forKey: AppModel.widgetThemeKey)
+        }
+        WidgetCenter.shared.reloadAllTimelines()
         synchronizeDisplaySettings()
+    }
+
+    // MARK: 小组件主题交接
+
+    /// 主屏小组件和 App 共用的 App Group / 主题键 / 交接通知名。
+    static let widgetSuite = "group.org.example.squaremini"
+    static let widgetThemeKey = "squaredisplay.DisplayTheme"
+    /// 小组件的 AppIntent 在扩展进程里改完主题后 notify 一次；扩展没有 BLE，
+    /// 真正把 nav_style 推给方屏的还是 App。
+    static let widgetThemeDarwinEvent = "org.example.squaremini.theme"
+
+    /// App 被挂起时收不到 Darwin 通知，启动时补一次小组件切过去的主题。
+    /// App Group 里没写过这个键就不动，免得把用户的其他主题选择顶掉。
+    private func adoptWidgetTheme(atLaunch launch: Bool) {
+        guard let stored = UserDefaults(suiteName: Self.widgetSuite)?
+            .object(forKey: Self.widgetThemeKey) as? Int else { return }
+        let value = AppModel.normalizedTheme(stored)
+        guard value != displayTheme else { return }
+        if launch {
+            displayTheme = value
+            UserDefaults.standard.set(value, forKey: "squaredisplay.DisplayTheme")
+        } else {
+            setDisplayTheme(value)
+        }
+    }
+
+    private func installWidgetThemeListener() {
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let model = Unmanaged<AppModel>.fromOpaque(observer).takeUnretainedValue()
+                DispatchQueue.main.async { model.adoptWidgetTheme(atLaunch: false) }
+            },
+            Self.widgetThemeDarwinEvent as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    /// 主屏小组件点「主题」时循环切换：墨黑 → MotoNav → 墨黑。
+    func cycleDisplayTheme() {
+        let slots = AppModel.displayThemeSlots
+        guard slots.count > 1, let at = slots.firstIndex(of: displayTheme) else {
+            setDisplayTheme(0)
+            return
+        }
+        setDisplayTheme(slots[(at + 1) % slots.count])
     }
 
     /// 按卡片槽位切主题：0 → 墨黑、1 → MotoNav；越界落到墨黑。
@@ -2087,19 +1798,19 @@ final class AppModel: ObservableObject {
 
     func setNightDimEnabled(_ enabled: Bool) {
         nightDimEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "rounddisplay.NightDimEnabled")
+        UserDefaults.standard.set(enabled, forKey: "squaredisplay.NightDimEnabled")
         synchronizeDisplaySettings()
     }
 
     func setNightStartMinutes(_ minutes: Int) {
         nightStartMinutes = min(1_439, max(0, minutes))
-        UserDefaults.standard.set(nightStartMinutes, forKey: "rounddisplay.NightStart")
+        UserDefaults.standard.set(nightStartMinutes, forKey: "squaredisplay.NightStart")
         synchronizeDisplaySettings()
     }
 
     func setNightEndMinutes(_ minutes: Int) {
         nightEndMinutes = min(1_439, max(0, minutes))
-        UserDefaults.standard.set(nightEndMinutes, forKey: "rounddisplay.NightEnd")
+        UserDefaults.standard.set(nightEndMinutes, forKey: "squaredisplay.NightEnd")
         synchronizeDisplaySettings()
     }
 
@@ -2107,7 +1818,7 @@ final class AppModel: ObservableObject {
         let value = min(100, max(1, value))
         guard value != nightBrightness else { return }
         nightBrightness = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.NightBrightness")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.NightBrightness")
         synchronizeDisplaySettings()
     }
 
@@ -2132,7 +1843,7 @@ final class AppModel: ObservableObject {
         let value = min(199, max(1, value))
         guard value != speedShowThreshold else { return }
         speedShowThreshold = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplaySpeedShow")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.DisplaySpeedShow")
         synchronizeDisplaySettings()
     }
 
@@ -2140,7 +1851,7 @@ final class AppModel: ObservableObject {
         let value = min(199, max(1, value))
         guard value != speedColorThreshold else { return }
         speedColorThreshold = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplaySpeedColorAt")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.DisplaySpeedColorAt")
         synchronizeDisplaySettings()
     }
 
@@ -2148,7 +1859,7 @@ final class AppModel: ObservableObject {
         let value = min(0xFF_FFFF, max(1, hex))
         guard value != speedColorHex else { return }
         speedColorHex = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.DisplaySpeedColor")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.DisplaySpeedColor")
         synchronizeDisplaySettings()
     }
 
@@ -2156,7 +1867,7 @@ final class AppModel: ObservableObject {
         let clamped = min(30, max(1, value))
         guard clamped != noticeHoldSeconds else { return }
         noticeHoldSeconds = clamped
-        UserDefaults.standard.set(clamped, forKey: "rounddisplay.NoticeHoldSeconds")
+        UserDefaults.standard.set(clamped, forKey: "squaredisplay.NoticeHoldSeconds")
         synchronizeDisplaySettings()
     }
 
@@ -2164,7 +1875,7 @@ final class AppModel: ObservableObject {
         let value = min(1, max(0, mode))
         guard value != pageSwipeMode else { return }
         pageSwipeMode = value
-        UserDefaults.standard.set(value, forKey: "rounddisplay.PageSwipeMode")
+        UserDefaults.standard.set(value, forKey: "squaredisplay.PageSwipeMode")
         synchronizeDisplaySettings()
     }
 
@@ -2172,7 +1883,7 @@ final class AppModel: ObservableObject {
     func setDisplaySettingsPageEnabled(_ enabled: Bool) {
         guard enabled != displaySettingsPageEnabled else { return }
         displaySettingsPageEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "rounddisplay.SettingsPageEnabled")
+        UserDefaults.standard.set(enabled, forKey: "squaredisplay.SettingsPageEnabled")
         synchronizeDisplaySettings()
     }
 
@@ -2181,7 +1892,7 @@ final class AppModel: ObservableObject {
     func setWeatherPageEnabled(_ enabled: Bool) {
         guard enabled != weatherPageEnabled else { return }
         weatherPageEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "rounddisplay.WeatherPageEnabled")
+        UserDefaults.standard.set(enabled, forKey: "squaredisplay.WeatherPageEnabled")
         if enabled, weatherSnapshot == nil { refreshWeather() }
         pushWeather()
     }
@@ -2238,18 +1949,6 @@ final class AppModel: ObservableObject {
 
     // MARK: - 车辆信息（OBD）
 
-    /// 方屏「车辆信息」页开关。
-    ///
-    /// 12-25（需求 2）起显隐统一由「首页展示项」的 displayPages.hidden 派生，
-    /// 这里保留一个入口给旧调用点：内部转成 displayPages.hidden 的增删，
-    /// 这样不会出现两个开关各说各话、方屏和手机显示不一致的情况。
-    func setObdRoundPageEnabled(_ enabled: Bool) {
-        guard enabled != obdRoundPageEnabled else { return }
-        obdStore.roundPageEnabled = enabled
-        setDisplayPage(.vehicle, visible: enabled)
-        pushObdToDisplay()
-    }
-
     /// 12-25（需求 5）：方屏「车辆信息」详情页显示哪些字段。
     @Published private(set) var obdFieldMask: UInt16 = OBDStore().fieldMask
 
@@ -2280,21 +1979,6 @@ final class AppModel: ObservableObject {
         vehicleProfile = profile
         obdStore.profile = profile
         pushObdToDisplay()
-    }
-
-    /// 把 OBD 盒协商出来的协议名 / 适配器版本回填进档案，不覆盖用户手填的其它项。
-    func syncObdAdapterInfo() {
-        var profile = vehicleProfile
-        var changed = false
-        if !obd.protocolName.isEmpty, profile.protocolName != obd.protocolName {
-            profile.protocolName = obd.protocolName
-            changed = true
-        }
-        if !obd.adapterVersion.isEmpty, profile.adapterVersion != obd.adapterVersion {
-            profile.adapterVersion = obd.adapterVersion
-            changed = true
-        }
-        if changed { updateVehicleProfile(profile) }
     }
 
     /// 读某个 PID 的数值；不支持或还没读到时返回 nil。
@@ -2503,7 +2187,7 @@ final class AppModel: ObservableObject {
         deviceReady && device.supportsDeviceReboot
     }
 
-    /// Asks the round display to restart; it reconnects automatically.
+    /// Asks the square display to restart; it reconnects automatically.
     func rebootDisplay() {
         bluetooth.rebootDisplay()
     }
@@ -2512,6 +2196,14 @@ final class AppModel: ObservableObject {
         zoneAvgDistanceM = 0
         zoneAvgSeconds = 0
         zoneAvgLastMs = 0
+    }
+
+    /// 方屏预览用的区间均速：和 `pushDemoZoneState` 推给设备的那一份同源，
+    /// 免得手机上的区间卡和方屏上的显示各说各话。
+    var demoZoneAverageKPH: Double {
+        zoneAvgSeconds > 1
+            ? zoneAvgDistanceM / zoneAvgSeconds * 3.6
+            : navigation.speedMPS * 3.6
     }
 
     /// Builds the ZoneState frame for the demo zone: a time-weighted average
@@ -2601,7 +2293,7 @@ final class AppModel: ObservableObject {
     }
 
     /// AMap sometimes returns an empty `road_name` for a step. Fall back to the
-    /// nearest named street in the bundled/offline scene so the round display
+    /// nearest named street in the bundled/offline scene so the square display
     /// keeps showing the road the rider is actually on.
     private func roadNameFallback(for snapshot: MotoNavCoreSnapshot) -> String? {
         guard snapshot.roadName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -2909,7 +2601,7 @@ final class AppModel: ObservableObject {
     /// App group shared with the home-screen widget. Falls back silently when
     /// the container is unavailable (for example without a provisioning profile).
     private static var recentDefaults: UserDefaults {
-        UserDefaults(suiteName: "group.org.example.motogps") ?? .standard
+        UserDefaults(suiteName: "group.org.example.squaremini") ?? .standard
     }
 
     private static func loadRecentPlaces() -> [PlaceSearchResult] {
@@ -3000,17 +2692,17 @@ private enum AmapKeySettingsError: LocalizedError {
 
 /// 轻量落盘诊断：App 崩溃或被系统杀掉后仍能留下最后的运行状态，用于定位
 /// 「切到高德后 App 重开」这类在分析数据里查不到崩溃日志的问题。
-/// 文件：App 沙盒 Documents/motogps_diag.log（Filza 可直接打开）。
+/// 文件：App 沙盒 Documents/squaremini_diag.log（Filza 可直接打开）。
 enum Diag {
     /// 诊断文件路径：Documents 目录对 Filza 可见。
     static let path: String = {
         let dir = NSSearchPathForDirectoriesInDomains(
             .documentDirectory, .userDomainMask, true
         ).first ?? NSTemporaryDirectory()
-        return (dir as NSString).appendingPathComponent("motogps_diag.log")
+        return (dir as NSString).appendingPathComponent("squaremini_diag.log")
     }()
 
-    private static let queue = DispatchQueue(label: "motogps.diag")
+    private static let queue = DispatchQueue(label: "squaremini.diag")
     /// 累计收到的投屏事件条数（诊断节流用）。
     static var mirrorEvents = 0
     /// 超过这个大小就整体清空重写，避免长期运行把沙盒撑大。

@@ -5,9 +5,9 @@ THEOS_PACKAGE_SCHEME = rootless
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = MotoNotifyBridge
-MotoNotifyBridge_FILES = Tweak.xm
-MotoNotifyBridge_CFLAGS = -fobjc-arc
-MotoNotifyBridge_FRAMEWORKS = Foundation CoreFoundation CallKit UIKit CoreLocation CoreImage CoreVideo CoreMedia Metal QuartzCore IOKit
+TWEAK_NAME = SquareMiniNotifyBridge
+SquareMiniNotifyBridge_FILES = Tweak.xm
+SquareMiniNotifyBridge_CFLAGS = -fobjc-arc
+SquareMiniNotifyBridge_FRAMEWORKS = Foundation CoreFoundation CallKit UIKit CoreLocation CoreImage CoreVideo CoreMedia Metal QuartzCore IOKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk

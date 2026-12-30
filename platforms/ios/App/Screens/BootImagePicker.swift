@@ -45,11 +45,6 @@ enum BootSlotStore {
         return UIImage(contentsOfFile: directory.appendingPathComponent("preview.jpg").path)
     }
 
-    static func rgbData(_ slot: Int) -> Data? {
-        guard let directory = directory(slot) else { return nil }
-        return try? Data(contentsOf: directory.appendingPathComponent("boot.rgb565"))
-    }
-
     static func videoURL(_ slot: Int) -> URL? {
         guard let directory = directory(slot), kind(slot) == .video else { return nil }
         let url = directory.appendingPathComponent("preview.mov")
@@ -137,7 +132,7 @@ struct BootImagePicker: View {
                                 .font(.footnote)
                                 .foregroundStyle(Moto.critical)
                         }
-                        Text("视频会在 App 内循环预览；方屏固件只能显示静态画面，写入的是视频中段的一帧。")
+                        Text("方屏只显示静态画面，写入视频中段的一帧。")
                             .font(.caption2)
                             .foregroundStyle(Moto.inkTertiary)
                             .multilineTextAlignment(.center)

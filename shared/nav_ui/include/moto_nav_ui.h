@@ -201,7 +201,7 @@ typedef enum {
     MOTO_UI_SETTING_AMAP_MIRROR = 0,
     MOTO_UI_SETTING_THEME = 1,
     MOTO_UI_SETTING_PAGE_SWIPE = 2,
-    /* 圆屏设置页新增项，编号保持稳定供手机端解析。 */
+    /* 方屏设置页新增项，编号保持稳定供手机端解析。 */
     MOTO_UI_SETTING_BRIGHTNESS = 3,
     MOTO_UI_SETTING_NOTICE_HOLD = 4,
     MOTO_UI_SETTING_BOOT_LOGO = 5,
@@ -209,7 +209,7 @@ typedef enum {
     MOTO_UI_SETTING_TRAVEL_MODE = 7,
     /* 首页「设置」入口开关，与手机端 DisplaySettings.settings_page_enabled 同义。 */
     MOTO_UI_SETTING_SETTINGS_PAGE = 8,
-    /* 画面通道（蓝牙 / Wi-Fi）。由圆屏本地直接切槽重启，不上报手机。 */
+    /* 画面通道（蓝牙 / Wi-Fi）。由方屏本地直接切槽重启，不上报手机。 */
     MOTO_UI_SETTING_CHANNEL = 9,
 } moto_ui_setting_t;
 
@@ -405,7 +405,7 @@ void moto_nav_ui_set_theme_style(uint8_t theme,
 
 /**
  * 车道级实时画面：把一张 JPEG 解码后直接铺满 466x466 面板，绕过合成器。
- * width/height 为 JPEG 实际尺寸（1..512），固件按最近邻缩放到圆屏。
+ * width/height 为 JPEG 实际尺寸（1..512），固件按最近邻缩放到方屏。
  * 连续 3 秒没有新帧会自动退回正常导航页。必须在 UI 任务持锁调用。
  */
 bool moto_nav_ui_set_mirror_jpeg(const uint8_t *data, size_t size,
@@ -448,7 +448,7 @@ void moto_nav_ui_set_page_order(uint8_t packed_order);
 void moto_nav_ui_set_device_settings(uint8_t amap_mirror_enabled,
                                      uint8_t theme, uint8_t page_swipe_mode);
 /**
- * 同步手机端设置（含圆屏设置页扩展项）。
+ * 同步手机端设置（含方屏设置页扩展项）。
  * brightness_percent: 5..100；notice_hold_ms: 1000..30000；
  * travel_mode: 0 驾车 / 1 步行 / 2 骑行；settings_page_enabled: 0/1。
  */
@@ -459,7 +459,7 @@ void moto_nav_ui_set_device_settings_ex(uint8_t amap_mirror_enabled,
                                         uint16_t notice_hold_ms,
                                         uint8_t travel_mode,
                                         uint8_t settings_page_enabled);
-/** 控制圆屏设置页是否进入页序；关闭时若停留该页会退回导航页。 */
+/** 控制方屏设置页是否进入页序；关闭时若停留该页会退回导航页。 */
 void moto_nav_ui_set_settings_page_enabled(uint8_t enabled);
 void moto_nav_ui_set_setting_change_callback(
     moto_setting_change_callback_t callback, void *context);

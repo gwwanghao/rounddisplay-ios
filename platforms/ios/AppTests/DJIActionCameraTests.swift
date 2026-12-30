@@ -1,5 +1,5 @@
 import XCTest
-@testable import MOTO_GPS
+@testable import SquareMini
 
 final class DJIActionCameraTests: XCTestCase {
     func testPublishedFrameUsesBothChecksumsAndHandlesFragmentation() throws {
@@ -80,8 +80,8 @@ final class DJIActionCameraTests: XCTestCase {
         let suite = "Glimpse.DisplayTest." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(Data(#"{"order":[3,1,2],"hidden":[1]}"#.utf8), forKey: "MotoGPS.RoundDisplayPages.v1")
-        let pages = RoundDisplayPages.load(from: defaults)
+        defaults.set(Data(#"{"order":[3,1,2],"hidden":[1]}"#.utf8), forKey: "SquareMini.SquareDisplayPages.v1")
+        let pages = SquareDisplayPages.load(from: defaults)
         XCTAssertEqual(pages.order, [.music, .speed, .compass, .camera])
         XCTAssertEqual(pages.hidden, [.speed])
         XCTAssertEqual(pages.packed, 3 | (2 << 2))

@@ -1,7 +1,7 @@
 import UIKit
 
 /// Center-cropped album artwork, top row first, RGB565 in little-endian order.
-enum RoundDisplayArtwork {
+enum SquareDisplayArtwork {
     static let side = 40
 
     static func pixels(from image: UIImage) -> Data? {

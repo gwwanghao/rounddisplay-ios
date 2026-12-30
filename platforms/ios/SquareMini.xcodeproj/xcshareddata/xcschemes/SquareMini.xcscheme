@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "6C3699E918C19EDD29B3341F"
-               BuildableName = "MotoGPS.app"
-               BlueprintName = "MotoGPS"
-               ReferencedContainer = "container:MotoGPS.xcodeproj">
+               BuildableName = "SquareMini.app"
+               BlueprintName = "SquareMini"
+               ReferencedContainer = "container:SquareMini.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -33,9 +33,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "6C3699E918C19EDD29B3341F"
-            BuildableName = "MotoGPS.app"
-            BlueprintName = "MotoGPS"
-            ReferencedContainer = "container:MotoGPS.xcodeproj">
+            BuildableName = "SquareMini.app"
+            BlueprintName = "SquareMini"
+            ReferencedContainer = "container:SquareMini.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -44,9 +44,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "B557BCBD4EE1ED28CBED1106"
-               BuildableName = "MotoGPSUnitTests.xctest"
-               BlueprintName = "MotoGPSUnitTests"
-               ReferencedContainer = "container:MotoGPS.xcodeproj">
+               BuildableName = "SquareMiniUnitTests.xctest"
+               BlueprintName = "SquareMiniUnitTests"
+               ReferencedContainer = "container:SquareMini.xcodeproj">
             </BuildableReference>
          </TestableReference>
          <TestableReference
@@ -54,9 +54,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "BE90135D8892001600BA7C83"
-               BuildableName = "MotoGPSUITests.xctest"
-               BlueprintName = "MotoGPSUITests"
-               ReferencedContainer = "container:MotoGPS.xcodeproj">
+               BuildableName = "SquareMiniUITests.xctest"
+               BlueprintName = "SquareMiniUITests"
+               ReferencedContainer = "container:SquareMini.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -78,9 +78,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "6C3699E918C19EDD29B3341F"
-            BuildableName = "MotoGPS.app"
-            BlueprintName = "MotoGPS"
-            ReferencedContainer = "container:MotoGPS.xcodeproj">
+            BuildableName = "SquareMini.app"
+            BlueprintName = "SquareMini"
+            ReferencedContainer = "container:SquareMini.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -97,9 +97,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "6C3699E918C19EDD29B3341F"
-            BuildableName = "MotoGPS.app"
-            BlueprintName = "MotoGPS"
-            ReferencedContainer = "container:MotoGPS.xcodeproj">
+            BuildableName = "SquareMini.app"
+            BlueprintName = "SquareMini"
+            ReferencedContainer = "container:SquareMini.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

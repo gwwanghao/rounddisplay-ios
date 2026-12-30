@@ -1,7 +1,7 @@
 import Foundation
 import os
 import XCTest
-@testable import MOTO_GPS
+@testable import SquareMini
 
 final class Insta360OSCClientTests: XCTestCase {
     func testCameraIdentityAndBatteryComeFromCamera() async throws {

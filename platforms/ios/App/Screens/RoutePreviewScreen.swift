@@ -97,7 +97,6 @@ struct RoutePreviewScreen: View {
                         .foregroundStyle(Moto.inkSecondary)
                         .padding(.horizontal, 4)
                 }
-                offlineRow
             } else if let failure = model.routePreviewFailure {
                 failureState(failure)
             }
@@ -208,31 +207,6 @@ struct RoutePreviewScreen: View {
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .motoCard()
-    }
-
-    private var offlineRow: some View {
-        Button { present(.maps) } label: {
-            HStack(spacing: 14) {
-                MotoRowIcon(systemImage: "arrow.down.to.line")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("保存沿途地图")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Moto.ink)
-                    Text("信号不好的路段，方屏也有道路参照")
-                        .font(.footnote)
-                        .foregroundStyle(Moto.inkSecondary)
-                }
-                .multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(Moto.inkTertiary)
-            }
-            .padding(14)
-            .motoCard()
-        }
-        .buttonStyle(MotoPressableStyle())
-        .accessibilityIdentifier("map-downloads-button")
     }
 
     // MARK: Action
