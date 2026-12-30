@@ -45,6 +45,28 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
       大小仍是 1,448,968、哈希不同，还是 actool 的不确定性。组件二进制里查得到
       squaremini://gateway / device / demo 和「演示 设备 网关」三个标题，而 1230n 的
       组件二进制里查不到 gateway/device —— 六个入口确实进了包，不是复用旧产物。
+   6) 2026-12-30 晚 carswitch-1230p（四轮四件事，见文末章节）：BUILD SUCCEEDED。
+      run 52714557443 / 远端头 a7992a5c2c80 / 同一台 macos-26-intel，同样 arm64 无签名。
+      出包 56,595,142 字节，SHA-256 bce708b2e3fc387bb3e2357c26f02c4fc822ce0316d46956bc332e6ab36cd72b，
+      交付名 squaredisplay-0.4.6-1230四轮-车道上移与进度条方向.ipa。与 1230o 对比：主二进制
+      8,825,032→8,827,064（圆点删除 + progress_dir 一整套都在里面），组件二进制仍是 282,504
+      （四轮没动小组件），usdz 仍是 33,012,817（四轮只改运行时打光，没动模型文件）。
+   7) 2026-12-30 深夜 carswitch-1230r（五轮最终版，见文末章节）：BUILD SUCCEEDED。
+      run 52726649885 / 远端头 2bbc77cb76b1 / 同一台 macos-26-intel，同样 arm64 无签名。
+      （第一次 attempt 排队满 15 分钟没排到机器、build job 被 GitHub 取消，rerun-failed-jobs
+      之后 attempt 2 一次跑通，Build IPA 步骤约 6 分钟。）
+      出包 56,595,179 字节，SHA-256 8d480c7bb929e7a2a21c202c01776f4406760dc2a3d42a6c41bd1f1ce563fa56，
+      交付名 squaredisplay-0.4.6-1230五轮-进度条锚点与墨彩改名.ipa。
+      与 1230p 对比：主二进制 8,827,064→8,827,224；组件二进制仍是 282,504 但 CRC 变了 —— 五轮在组件里
+      只有「MotoNav → 墨彩」这一处展示文案，两个词等长，所以体积不动、内容动；
+      Assets.car 仍是 1,448,968、CRC 也变了（重编译的非确定性，五轮没动任何图片资源）；
+      usdz 33,012,817→33,012,837，多的 20 字节全在 default.usda 里 Object_34 那一行矩阵（前牌加长）。
+      本轮更早还有一次 carswitch-1230q（run 52723331706，提交 1cbf462fbeca，56,595,182 字节，
+      SHA-256 12a8b40381d0965c2fc8c83fe4dc718e521873c236f701cc550391e4d6621371）：与 1230r
+      逐条目比过 CRC，除主二进制之外全部相同（组件 / Assets.car / usdz / Info.plist 都一样），
+      差别就是「墨彩主题的车道 y」那一处 —— 那处上移推上去之后逐像素复查发现会与测速牌打架
+      （详见文末第五轮第 4 条），已撤回，所以 1230r 才是最终版，1230q 只在桌面留作预览
+      （文件名带「预览」）。
 - 构建配置：Release、真机 arm64、无签名（适合 TrollStore 直接安装）。
 - 构建脚本自检通过：二进制内不含「暗夜象牙」字符串。
 
@@ -529,3 +551,76 @@ README）→ 3bd93208aede（第二轮三处微调，触发 carswitch-1230n）。
 设备侧还要你判定：#B4B3B6 这个银和实车对不对、现在这个亮度和大小够不够、六个键的 3×2 在小号
 下会不会挤、进度条默认位置和距边顺不顺眼（这些都留了可调旋钮，不用重新出包）、车道块加宽之后
 跟车速数字会不会贴太近。
+
+
+【12-30 晚 第四轮 UI 改动（carswitch-1230p）】
+
+1. 进度条去掉端点圆点 —— RoundFace.swift / MotoNavFaceCanvas.swift / SettingsSheet.swift
+   ArcStyle 不再带 dotPx / dotHex 两个字段，画条时那枚「实心段头部圆点」连同一个
+   canvas_capsule 调用一起删；设置页删掉「端点圆点大小 / 端点圆点颜色」两行。
+   协议字段 arc_dot_px / arc_dot_color 原样保留、恒发 0，包结构不动，旧固件解同一帧不受影响。
+
+2. 进度条新增「填充方向」 —— 三端一起加
+   ThemeStyle(0x25) 尾部追加 1 字节 progress_dir（0 = 由少变满，1 = 由满变少），
+   validate 限 0/1、writer 追加、reader 在 require_end() 之前按 remaining() >= 1 可选读，
+   旧手机包缺这个字节就走默认 0。设置页加分段选择器，UserDefaults 键 progressDir。
+   由满变少时整条打底、实心段表示剩余里程；不过那一版把实心段钉在了条带的另一端
+   （竖条挂顶边、横条挂右端），退的是靠近填充端那头的边 —— 方向不对，五轮已修正，
+   见下一节第 1 条。
+
+3. 墨黑主题车道信息块上移 12 —— RoundFace.swift FaceMetrics.ink 的 laneY 88 → 76。
+
+4. MotoNav 主题同步 —— MotoNavFaceCanvas.swift
+   进度条共用 FaceProgressBar，所以第 1、2 条自动跟过去；车道块上移（103→90、带测速牌
+   117→100）、单格上限 36 → 46、总宽 210 → 260；限速牌半径 27/25/19 → 31/29/23、数字 22 → 26。
+
+5. 车模删掉那盏定向光 —— CarStage.swift
+   用户说的「太阳光」是 SCNLight 的 .directional key，整盏删掉，改成环境光 320 lm +
+   环境贴图强度 1.0 → 1.45；同时把立方体贴图的基础天光从 0.012 抬到 0.09（原值折成
+   8bit 只有 7/255，车身下半身死黑）。HDR 自动曝光仍关闭，不会复现「越转越亮」。
+
+
+【12-30 深夜 第五轮 UI 改动（carswitch-1230q → 1230r）】
+
+1. 「由满变少」改成从上面开始减少 —— RoundFace.swift FaceProgressBar.body
+   四轮那版 dir=1 时实心段是钉在条带的「另一端」：竖条 y = band.minY（挂顶边、往下退），
+   横条 x = band.minX + band.width * p（挂右端、往左退）—— 所以竖条看起来是从底下开始空，
+   和用户要的相反。五轮改成两档都从填充端那头起画、往增长方向收：keep = (dir == 1 ? 1 - p : p)，
+   竖条矩形 y = band.maxY - band.height * keep、横条 x = band.minX 起算宽 band.width * keep。
+   效果：竖条永远贴底、横条永远贴左，由满变少退的是自由端（竖条顶边 / 横条右端），
+   正是「从上面开始减少」。墨黑、墨彩共用这个视图，一起生效。
+
+2. 车模银色再压暗 —— CarStage.swift retintBodyPaint
+   认色打出的太空银从 #B4B3B6 换成 #9C9B9E（156/155/158），识别阈值不动
+   （metal ≥ 0.9、rough ≤ 0.20、0.40 < bright < 0.85、max-min ≤ 0.06），所以还是只命中车漆。
+
+3. MotoNav 主题进度条由圆弧改直条 —— MotoNavFaceCanvas.swift
+   行程条直接复用 FaceProgressBar（和墨黑同一条），原来的 r229 倒计时环删掉，换成
+   countBar：同一条 FaceProgressBar，position 取行程条的对边（行程条贴左它贴右，永不同边），
+   不吃手机端给的条身/边框颜色，近路口 100 m 内橙 #FF7D18、否则黄 #F6C618，底轨 #292829。
+   K 表里的 ringMid / ringTrackW / ringProgFarW / ringProgNearW 四个常量连同那两段画环代码
+   一起删掉；只有超速时那圈红环保留（那不是进度指示）。
+
+4. 墨黑主题车道信息继续上移 12 —— RoundFace.swift laneY 76 → 64（固件端见固件包说明）。
+   本轮一度让墨彩也跟着上移（K.laneY 90 → 78、K.laneYWithCam 100 → 88，对应 f25 的
+   87/97 → 75/85），推上去之后逐像素复查发现不行，已撤回四轮定稿：
+     · 手机端：测速牌圆心 camY 62、外环 r31 → 底边 93，而 ZStack 里 laneStrip 排在
+       limitDisc 之后（条压牌），88 起算的车道底板会盖掉红环下缘 5 px；无牌档 78 又只
+       比 48 号 heavy 车速字的墨迹底（约 74）留 4 px。
+     · 设备端（f25 圆屏）：层序正好相反 —— 测速牌是 g_hud.root 上后建的对象，压在承载
+       车道的画布 g_hud.art 之上（牌压条），85 起算会让黑牌吃掉车道箭头上缘 6 px。
+     两端表现不一致，而用户这轮只要求墨黑上移，所以墨彩在手机端和 f25 固件里都回到
+     90/100 与 87/97，f25 那边本轮只落注释。
+
+5. MotoNav 主题的显示名改成「墨彩」 —— 5 个文件的展示文案
+   RoundFace.swift 的 Theme.title、SettingsSheet.swift（主题卡片标题、case 20、
+   「墨彩地图配色」及说明行）、AppModel.swift、ActiveNavigationScreen.swift、
+   GlimpseWidget.swift 各一处。协议枚举名 MotoNav、nav_style = 20 这个数值、UserDefaults
+   里的历史键一律没动，所以老设置不会掉。
+
+6. 车模前面牌加长 —— platforms/ios/App/Models/Versailles_C5X_silver.usdz
+   前后牌共用同一份 Geometry_27（都是 0.346 m 见方的片），前牌显短是因为它下面那块
+   ~0.606 m 的黑色进气口，所以只改 Object_34 的变换矩阵：世界尺寸 0.3462×0.1242 →
+   0.4400×0.1400（与后牌 Object_35 的量级一致），中心点保持不动。网格、贴图、其余
+   Xform 一行没改；仍然是 ZIP_STORED、default.usda 在首位、30 个条目顺序不变，
+   整包只大 20 字节。用自写的 z-buffer 光栅器渲了正/背两视图核对过比例。
