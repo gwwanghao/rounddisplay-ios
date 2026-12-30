@@ -5,7 +5,7 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
 - 基于用户提供的原始压缩包：
   ESP-Mosaico方屏改造_IPA侧源码_480x480_黑壳橙键白字_20261228.zip
   解压并修复后重新打包（原始压缩包未做任何修改）。
-- 编译验证分两次，都过了：
+- 编译验证共四次，都过了：
   1) 本机 macOS + Xcode 14.2（Swift 5.7，iOS 16.2 SDK）：当时那份树 BUILD SUCCEEDED，
      出包 ESP-Mosaico-480x480-方屏改造-SquareMini.ipa（约 42 MB），
      包内 Payload/rounddisplay.app，SHA-256 1cc6b594bd548afc341122853f4d94266b0a6f1cd9ae22599637debbe4a6aca9。
@@ -19,6 +19,22 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
      包内 Payload/squaredisplay.app（可执行 squaredisplay 8.4MB）+ PlugIns/SquareMiniWidgets.appex，
      Versailles_C5X_silver.usdz 31.5MB 已在 .app 内，CFBundleIdentifier = org.example.squaremini，
      版本 0.4.6 (138)，MinimumOSVersion 16.0，URL scheme squaremini。已放桌面「最终源码」。
+   3) 2026-12-30 下午 carswitch-1230m（首页 UI 五项，见文末同名章节）：BUILD SUCCEEDED。
+      run 52696255690 / 提交 81e200caf40c / macos-26-intel（Xcode 26.6，iPhoneOS 26.5 SDK），
+      Release、真机 arm64 单切片、无签名。出包 carswitch-1230m.ipa，53.97 MB（56,592,367 字节），
+      SHA-256 4c500dd180252f3519616f6fd9607312875e49f02244f6ab7410e3f8440fc943，
+      主 App org.example.squaremini / 小方屏 / 0.4.6(138) / minOS 16.0 / scheme squaremini，
+      组件 org.example.squaremini.widgets，usdz 在位，cputype 0x100000c（arm64）+ MH_EXECUTE。
+      与 1230l 对比：Assets.car 1,449,160→1,448,968、主二进制 8,812,832→8,820,856、
+      组件二进制 254,376→271,112，三处都变，排除了缓存复用旧包。
+   4) 2026-12-30 傍晚 carswitch-1230n（第二轮三处微调，见文末章节）：BUILD SUCCEEDED。
+      run 52700037444 / 提交 3bd93208aede / 同一台 macos-26-intel，同样 arm64 无签名。
+      出包 carswitch-1230n.ipa，53.97 MB（56,593,014 字节），
+      SHA-256 16837c3c76a24b57ff4824957c6e49d7f1b6e393d61ed412dc045c3127015087，
+      bundle / 版本 / minOS / scheme 与上一包一致。与 1230m 对比：主二进制
+      8,820,856→8,821,224、组件二进制 271,112→269,608（本轮动的两个 swift 都在里面），
+      usdz 33,012,817 字节逐字节未变（本轮没碰资源）；Assets.car 大小相同但哈希不同，
+      那是 actool 输出的不确定性，不是图标又改了 —— 图标本轮没动。
 - 构建配置：Release、真机 arm64、无签名（适合 TrollStore 直接安装）。
 - 构建脚本自检通过：二进制内不含「暗夜象牙」字符串。
 
@@ -362,9 +378,11 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
 platforms/ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png、
 platforms/ios/App/Screens/HomeScreen.swift、platforms/ios/App/Design/CarStage.swift、
 platforms/ios/App/Design/DeviceStage.swift、platforms/ios/Widgets/GlimpseWidget.swift。
-推送后远端树仍是 206 个 blob，与本地逐 blob 对齐、失配 0。这五项进去的构建对应提交 81e200caf40c；构建成功后这份说明文档又单独提交了一次
-（远端头 081c8fba09e4，只动 README、不打 ios-build 标签，所以不会白烧 macOS 分钟数），
-也就是说本包的说明比那个构建提交新，代码文件与 81e200caf40c 逐 blob 相同。
+推送后远端树仍是 206 个 blob，与本地逐 blob 对齐、失配 0。
+远端分支的提交链是：81e200caf40c（这五项，触发 carswitch-1230m 构建）→ 081c8fba09e4
+（只改 README，不打 ios-build 标签，免得白烧 macOS 分钟数）→ abf2d3202c26（又是只改
+README）→ 3bd93208aede（第二轮三处微调，触发 carswitch-1230n）。所以本包的说明比
+1230m 那个构建提交新，代码文件则与 3bd93208aede 逐 blob 相同。
 
 1. 软件图标换黑底白标
    - 做法：把 AppIcon.png 整份替换成包内已有的 AppIcon-Dark.png 内容（34,540 字节，同一张
@@ -425,3 +443,29 @@ platforms/ios/App/Design/DeviceStage.swift、platforms/ios/Widgets/GlimpseWidget
 
 仍需你在设备上判定的（构建只能证明编得过，证明不了好看）：车模下移的量够不够、#B8BDC2 这个银
 和你的实车是否对得上、方屏自转 0.13 rad/s 是快是慢、小组件在小号尺寸下文字有没有挤。
+
+【12-30 傍晚 第二轮 UI 微调（carswitch-1230n）】
+真机看过 1230m 之后又提了三条，只动 3 个文件，远端树仍是 206 blob、与本地逐 blob 失配 0。
+
+1. 车模再大一点、颜色太深看不清细节 —— platforms/ios/App/Design/CarStage.swift
+   - 大小：机位系数 1.06 → 0.94（画面里大约 13%）。同时把视点抬高量 lift 从
+     distance*tan(fov/2)*0.20 收到 *0.16：放大之后下沿本来会被画幅裁掉，收一点才留得住
+     车底；接地阴影跟着车放大（宽 0.38 → 0.42、下移 0.42 → 0.44）。
+   - 太深：车漆重写值 sRGB #B8BDC2 → #CCD2D7。上一档是我按 USDZ 自身明度区间推的，
+     关掉 HDR 自动曝光之后没有原来的「加亮」补偿，就显得发灰偏深，钣金转折和型线读不出。
+     仍然没有官方色卡数值可依据，这一版同样是推断值，改的只有 retintBodyPaint 里那一个 UIColor。
+   - 补光：lightingEnvironment.intensity 0.62 → 0.85、平行光 key.intensity 300 → 400。
+     这两项和「越转越亮」无关 —— 那个根因是 SCNCamera.wantsHDR 的自动曝光，1230m 已经关掉，
+     现在抬的是固定强度，画面不会随角度累积变亮。材质 metalness/roughness 一律没动。
+2. 状态胶囊与建模切换按钮 —— platforms/ios/App/Screens/HomeScreen.swift
+   原来是 HStack(spacing: 10){ 胶囊; Spacer(minLength: 8); 开关 }，一个贴左一个贴右，看着像
+   各管各的。现在是 HStack(spacing: 14){ Spacer(minLength: 0); 胶囊; 开关; Spacer(minLength: 0) }，
+   两个控件作为一整组水平居中、中间固定 14pt。hero 高度、搜索态收起、UserDefaults 键都没动。
+3. 小组件内容高度降 20% —— platforms/ios/Widgets/GlimpseWidget.swift
+   新增 band：GeometryReader 量到整块高度后 .frame(height: geo.size.height * 0.8)，再
+   .frame(maxWidth: .infinity, maxHeight: .infinity) 垂直居中；body 的三条分支从 tiles 换成
+   band。白底板仍走 containerBackground / background 铺满整块，所以缩的是内容带，上下露出来的是
+   白底而不是系统底色；小号和中号同一比例，tile 内部字号与圆角没动。
+
+设备侧仍需你判定：车模这个大小和 #CCD2D7 这个银对不对、暗部细节够不够、hero 两个控件居中之后的
+间距顺不顺眼、小组件 80% 内容带是不是你想要的留白比例。
