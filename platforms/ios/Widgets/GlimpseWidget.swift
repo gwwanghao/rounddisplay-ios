@@ -96,6 +96,7 @@ struct MiniSquareDisplayWidgetView: View {
 
     /// 主题键：iOS 17 走 AppIntent，在小组件里就地切换、不唤起 App；旧编译器仍用
     /// Link，点了必然打开 App（iOS 16 小组件唯一的交互就是 Link）。
+    @ViewBuilder
     private func themeTile(height: CGFloat) -> some View {
         #if compiler(>=5.9)
         if #available(iOS 17.0, *) {
