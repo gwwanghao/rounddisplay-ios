@@ -38,13 +38,15 @@ struct MotoNavFaceCanvas: View {
         static let speedShiftWhenCam: CGFloat = -40
         static let camX: CGFloat = K.cx + 52
         static let camY: CGFloat = 62
-        static let camRingR: CGFloat = 27
-        static let camRedR: CGFloat = 25
-        static let camWhiteR: CGFloat = 19
-        static let laneY: CGFloat = 103
-        static let laneYWithCam: CGFloat = 117
+        static let camRingR: CGFloat = 31
+        static let camRedR: CGFloat = 29
+        static let camWhiteR: CGFloat = 23
+        // 12-30 四轮：车道块整块上移（与墨黑同一诉求），并按墨黑的 60px 间距比例
+        // 放宽单格上限，五车道不再挤在 210 里。
+        static let laneY: CGFloat = 90
+        static let laneYWithCam: CGFloat = 100
         static let laneH: CGFloat = 30
-        static let laneMaxW: CGFloat = 210
+        static let laneMaxW: CGFloat = 260
         static let roadY: CGFloat = 344
         // 方屏时代这个值被圆边压着反复上移（404→388→368→392）。方屏底部是平的，
         // 卡片只要避开 44px 圆角即可，因此直接按 480 栅格重新落位：392 × 480/466。
@@ -321,7 +323,7 @@ struct MotoNavFaceCanvas: View {
             Circle().fill(col(0xE62021)).frame(width: K.camRedR * 2, height: K.camRedR * 2)
             Circle().fill(col(C.white)).frame(width: K.camWhiteR * 2, height: K.camWhiteR * 2)
             Text("\(ride.speedLimitKPH)")
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                .font(.system(size: 26, weight: .heavy, design: .rounded))
                 .foregroundStyle(col(C.black))
         }
         .position(x: K.camX, y: K.camY)
@@ -330,7 +332,7 @@ struct MotoNavFaceCanvas: View {
     private var laneStrip: some View {
         let lanes = ride.lanes
         guard !lanes.isEmpty else { return AnyView(EmptyView()) }
-        let laneW = min(36 * K.laneH / 32, K.laneMaxW / CGFloat(lanes.count))
+        let laneW = min(46 * K.laneH / 32, K.laneMaxW / CGFloat(lanes.count))
         let total = laneW * CGFloat(lanes.count)
         let y = hasCam ? K.laneYWithCam : K.laneY
         return AnyView(

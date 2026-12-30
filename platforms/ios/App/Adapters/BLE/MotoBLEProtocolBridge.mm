@@ -1167,9 +1167,9 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   style.speed_size = input.speedSize;
   style.road_name_size = input.roadNameSize;
   style.hide_mask = input.hideMask;
-  style.arc_dot_px = input.arcDotPx;
+  style.arc_dot_px = 0;  // 12-30 四轮：圆点已去掉，恒发 0
   style.arc_margin_px = input.arcMarginPx;
-  style.arc_dot_color = input.arcDotColor & 0xFFFFFFU;
+  style.arc_dot_color = 0;
   style.map_block = input.mapBlock & 0xFFFFFFU;
   style.map_park = input.mapPark & 0xFFFFFFU;
   style.map_water = input.mapWater & 0xFFFFFFU;
@@ -1180,6 +1180,7 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
   style.buildings_mode = input.buildingsMode;
   style.branch_road_pct = input.branchRoadPct;
   style.map_minimal = input.mapMinimal;
+  style.progress_dir = input.progressDir;
   return EncodeMessage(static_cast<CodecStorage *>(_storage),
                        moto::ble::Message{style},
                        0, error);

@@ -489,14 +489,14 @@ struct ThemeStyleValues: Equatable {
     var timeColor = 0   // 0xRRGGBB
     // v4 扩展：进度条方位 + MotoNav 字号/元素显隐。
     var progressArcPos = 0   // 0 默认 / 1 上 / 2 下 / 3 左 / 4 右
+    var progressDir = 0      // 0 由少变满 / 1 由满变少
     var speedSize = 0        // 车速字号缩放 50..200（0 = 默认）
     var roadNameSize = 0     // 路名字号缩放 50..200（0 = 默认）
     var hideMask = 0         // bit0 车速 bit1 路名 bit2 转向箭头 bit3 剩余里程与红绿灯
                              // bit4 车道条 bit5 边缘环 bit6 测速牌
-    // v5 扩展：进度条端点圆点、距屏幕边缘、MotoNav 地图配色。
-    var arcDotPx = 0         // 端点圆点直径 1..24，0 = 固件默认（墨黑 10 / MotoNav 12）
+    // v5 扩展：进度条距屏幕边缘、MotoNav 地图配色。12-30 四轮起端点圆点已从进度条
+    // 上去掉，协议字段保留但恒发 0。
     var arcMarginPx = 0      // 弧距屏幕边缘 0..40，0 = 固件默认
-    var arcDotColor = 0      // 0xRRGGBB，0 = 跟随弧身色
     var mapBlock = 0         // MotoNav 地图底色
     var mapPark = 0          // MotoNav 绿地
     var mapWater = 0         // MotoNav 水面
@@ -601,12 +601,11 @@ enum ThemeStyleStore {
         value.timeSize = raw["timeSize"] as? Int ?? 0
         value.timeColor = raw["timeColor"] as? Int ?? 0
         value.progressArcPos = raw["arcPos"] as? Int ?? 0
+        value.progressDir = raw["progressDir"] as? Int ?? 0
         value.speedSize = raw["speedSize"] as? Int ?? 0
         value.roadNameSize = raw["roadNameSize"] as? Int ?? 0
         value.hideMask = raw["hideMask"] as? Int ?? 0
-        value.arcDotPx = raw["arcDotPx"] as? Int ?? 0
         value.arcMarginPx = raw["arcMarginPx"] as? Int ?? 0
-        value.arcDotColor = raw["arcDotColor"] as? Int ?? 0
         value.mapBlock = raw["mapBlock"] as? Int ?? 0
         value.mapPark = raw["mapPark"] as? Int ?? 0
         value.mapWater = raw["mapWater"] as? Int ?? 0
@@ -643,12 +642,11 @@ enum ThemeStyleStore {
             "timeSize": value.timeSize,
             "timeColor": value.timeColor,
             "arcPos": value.progressArcPos,
+            "progressDir": value.progressDir,
             "speedSize": value.speedSize,
             "roadNameSize": value.roadNameSize,
             "hideMask": value.hideMask,
-            "arcDotPx": value.arcDotPx,
             "arcMarginPx": value.arcMarginPx,
-            "arcDotColor": value.arcDotColor,
             "mapBlock": value.mapBlock,
             "mapPark": value.mapPark,
             "mapWater": value.mapWater,
@@ -1155,6 +1153,19 @@ struct ThemeStyleRowsView: View {
             }
             .pickerStyle(.segmented)
             .font(.caption)
+            // 12-30 四轮：进度条可选「由少变满」（实心段＝已完成）或
+            // 「由满变少」（整条打底，实心段＝剩余里程）。
+            Picker("进度条方向", selection: Binding(
+                get: { style.progressDir },
+                set: { value in
+                    model.updateThemeStyle(theme: theme, draft: true) { $0.progressDir = value }
+                }
+            )) {
+                Text("由少变满").tag(0)
+                Text("由满变少").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .font(.caption)
             pxRow("距屏幕边缘", theme: theme, value: style.arcMarginPx, range: 0 ... 40) { value in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.arcMarginPx = value }
             }
@@ -1165,12 +1176,6 @@ struct ThemeStyleRowsView: View {
             }
             colorRow("进度条颜色", theme: theme, hex: style.progressArc) { hex in
                 model.updateThemeStyle(theme: theme, draft: true) { $0.progressArc = hex }
-            }
-            pxRow("端点圆点大小", theme: theme, value: style.arcDotPx, range: 0 ... 24) { value in
-                model.updateThemeStyle(theme: theme, draft: true) { $0.arcDotPx = value }
-            }
-            colorRow("端点圆点颜色", theme: theme, hex: style.arcDotColor) { hex in
-                model.updateThemeStyle(theme: theme, draft: true) { $0.arcDotColor = hex }
             }
             pxRow("进度条边框粗细", theme: theme,
                   value: style.progressBorderPx, defaultText: "默认",
@@ -1311,7 +1316,7 @@ struct ThemeStyleRowsView: View {
         }
     }
 
-    /// 像素量步进器（圆点直径、条身粗细、距屏幕边缘等）。
+    /// 像素量步进器（条身粗细、距屏幕边缘等）。
     private func pxRow(_ title: String, theme: Int, value: Int, range: ClosedRange<Int>,
                        set: @escaping (Int) -> Void) -> some View {
         Stepper(value: Binding(

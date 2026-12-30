@@ -95,7 +95,7 @@ struct RoundFace: Equatable {
     /// 方屏导航主题：只剩墨黑（0），与固件连线的 style 数值一致；线值 17 已归一为 0。
     var theme: FaceTheme = .ink
 
-    /// 进度条的手机端主题设置（方位 / 粗细 / 边距 / 端点圆点 / 配色）。
+    /// 进度条的手机端主题设置（方位 / 粗细 / 边距 / 填充方向 / 配色）。
     /// 12-24：预览必须和固件一致，这些值全部来自「主题设置」，这里原样带进来。
     /// 12-30：进度改成直线条之后字段名沿用协议里的 `progress_arc_*`，语义见
     /// `FaceProgressBar`。声明必须放在 theme 之后，memberwise init 才
@@ -107,10 +107,10 @@ struct RoundFace: Equatable {
         var linePx: CGFloat = 0  // 条身粗细，0 = 跟随主题默认（10）
         var borderPx: CGFloat = 0
         var marginPx: CGFloat = 0
-        var dotPx: CGFloat = 10  // 端点圆点直径
+        /// 0 = 由少变满（实心段表示已完成），1 = 由满变少（实心段表示剩余里程）。
+        var dir = 0
         var solidHex: Int?       // nil = 跟随主题默认
         var borderHex: Int?      // nil = 跟随主题默认
-        var dotHex = 0           // 0 = 跟随条身色
     }
 
     /// ESP-Mosaico panel: 480 × 480 CO5300 at 2.16", square with rounded
@@ -198,10 +198,9 @@ extension RoundFace {
         if values.progressArcPx > 0 { arc.linePx = CGFloat(values.progressArcPx) }
         if values.progressBorderPx > 0 { arc.borderPx = CGFloat(values.progressBorderPx) }
         arc.marginPx = CGFloat(values.arcMarginPx)
-        if values.arcDotPx > 0 { arc.dotPx = CGFloat(values.arcDotPx) }
+        arc.dir = values.progressDir
         if values.progressArc != 0 { arc.solidHex = values.progressArc }
         if values.progressBorder != 0 { arc.borderHex = values.progressBorder }
-        arc.dotHex = values.arcDotColor
         return arc
     }
 
@@ -476,11 +475,12 @@ struct RoundFaceView: View {
 /// 选边居中。
 ///
 /// · `position`：0 默认 / 4 右 = 贴右缘竖条，3 左 = 贴左缘竖条，1 上 / 2 下 = 横条。
-///   竖条自下而上填充、横条自左向右填充，表示*已完成*里程。
+///   竖条自下而上填充、横条自左向右填充。
 /// · `marginPx`：条带外缘距屏幕边缘的像素（0 = 默认边距，见 `defaultMargin`）。
 /// · `linePx`：条身粗细（0 = 默认 10）；`borderPx`：条外面那圈轨道的宽度。
 /// · `solidHex` / `borderHex`：条身色 / 轨道色，nil = 跟随调用方给的主题默认色。
-/// · `dotPx` / `dotHex`：跟着头部走的端点圆点。
+/// · `dir`：0 = 由少变满（实心段表示*已完成*里程）；1 = 由满变少（整条打底，
+///   实心段表示*剩余*里程，随进度从填充端收掉）。
 struct FaceProgressBar: View {
     let style: RoundFace.ArcStyle
     /// 0…1，已完成比例。
@@ -514,27 +514,21 @@ struct FaceProgressBar: View {
                 : CGRect(x: cross - outer, y: mid - Self.length / 2,
                          width: outer * 2, height: Self.length)
             let p = min(1, max(0, progress))
-            let fill = horizontal
-                ? CGRect(x: band.minX, y: band.minY,
-                         width: band.width * p, height: band.height)
-                : CGRect(x: band.minX, y: band.maxY - band.height * p,
-                         width: band.width, height: band.height * p)
+            // 由满变少时实心段画的是剩余量：从另一端铺满，随进度收掉。
+            let keep = style.dir == 1 ? 1 - p : p
             let track = rgb(style.borderHex ?? fallbackTrack, borderSet ? 1 : 0.34)
             context.fill(Path(roundedRect: band, cornerRadius: outer), with: .color(track))
-            guard p > 0.001 else { return }
+            guard keep > 0.001 else { return }
+            let fill = horizontal
+                ? CGRect(x: style.dir == 1 ? band.minX + band.width * p : band.minX,
+                         y: band.minY, width: band.width * keep, height: band.height)
+                : CGRect(x: band.minX,
+                         y: style.dir == 1 ? band.minY : band.maxY - band.height * keep,
+                         width: band.width, height: band.height * keep)
             let solidHex = style.solidHex ?? fallbackSolid
             context.fill(Path(roundedRect: fill, cornerRadius: min(line / 2, fill.width / 2,
                                                                   fill.height / 2)),
                          with: .color(rgb(solidHex, 1)))
-            // 端点圆点：贴在实心段的头部（竖条朝上、横条朝右）。
-            if style.dotPx > 0.5 {
-                let r = style.dotPx / 2
-                let cx = horizontal ? fill.maxX : cross
-                let cy = horizontal ? cross : fill.minY
-                context.fill(Path(ellipseIn: CGRect(x: cx - r, y: cy - r,
-                                                    width: r * 2, height: r * 2)),
-                             with: .color(rgb(style.dotHex != 0 ? style.dotHex : solidHex, 1)))
-            }
         }
         .frame(width: RoundFace.canvas, height: RoundFace.canvas)
     }
@@ -597,7 +591,8 @@ struct FaceMetrics {
         distanceBaseline: 199, glyphCenterY: 154,
         // 12-30：车道块加宽（间距 48 → 60），五车道整块从 242 撑到 306，
         // 箭头之间不再挤成一团；亮起的格子底板同步 58 → 70，留白关系不变。
-        laneY: 88, laneSpacing: 60, laneCells: true,
+        // 12-30 四轮：整块往上挪 12（88 → 76），底板顶边落在状态胶囊下方 8 px。
+        laneY: 76, laneSpacing: 60, laneCells: true,
         laneGlyphScale: 1, laneGlyphStroke: 6,
         signalY: 183, discY: 276, camera: CGPoint(x: 337, y: 247),
         zoneY: 404, vehicleY: 316,
@@ -647,7 +642,6 @@ struct FacePalette {
     var speedRing: Color
     var arcTrack: Color
     var arcSolid: Color
-    var arcDot: Color?
     var zoneFill: Color
     var zoneEdge: Color
     var zoneDivider: Color
@@ -685,7 +679,6 @@ struct FacePalette {
         speedRing: Color.white.opacity(0.16),
         arcTrack: Color.white.opacity(0.18),
         arcSolid: Color(red: 0xF5 / 255, green: 0xF7 / 255, blue: 0xFA / 255),
-        arcDot: nil,
         zoneFill: Color.white.opacity(0.08),
         zoneEdge: Color.white.opacity(0.14),
         zoneDivider: Color.white.opacity(0.20),
@@ -1603,7 +1596,7 @@ struct RoundFaceCanvas: View {
     // MARK: 进度条（与固件 canvas_progress_bar 逐项对应）
 
     /// 12-30：方屏 480 边长够长、底部又是平的，原来那条 84° 的弧读不出「还剩多少」，
-    /// 按用户要求改成一条直的进度条。几何、方位、配色和端点圆点全部走共用的
+    /// 按用户要求改成一条直的进度条。几何、方位、配色和填充方向全部走共用的
     /// `FaceProgressBar`，墨黑这边只负责给出主题默认色（象牙白条身 + 纯白轨道）。
     @ViewBuilder
     private func progressBar(_ ride: RoundFace.Ride) -> some View {

@@ -96,10 +96,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) uint8_t speedSize;       // 车速字号缩放 50..200
 @property(nonatomic) uint8_t roadNameSize;    // 路名字号缩放 50..200
 @property(nonatomic) uint8_t hideMask;        // MotoNav 元素隐藏位
-/// v5 扩展：进度弧端点圆点、弧距边距离、MotoNav 地图配色。
-@property(nonatomic) uint8_t arcDotPx;        // 圆点直径 1..24，0 = 固件默认
+/// v5 扩展：弧距边距离、MotoNav 地图配色。12-30 四轮起进度条端点圆点已去掉，
+/// 协议里的 arc_dot_px / arc_dot_color 恒发 0（保留字节是为了旧固件包结构不变）。
 @property(nonatomic) uint8_t arcMarginPx;     // 弧距边缘 0..40，0 = 固件默认
-@property(nonatomic) uint32_t arcDotColor;    // 0xRRGGBB
 @property(nonatomic) uint32_t mapBlock;       // MotoNav 地图底色
 @property(nonatomic) uint32_t mapPark;        // MotoNav 绿地
 @property(nonatomic) uint32_t mapWater;       // MotoNav 水面
@@ -114,6 +113,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL branchRoadExplicit;    // 是否显式设置支路网范围
 /// v8 扩展：极简地图（只画路线 + 沿途路口交叉带）。
 @property(nonatomic) uint8_t mapMinimal;         // 0 正常地图 / 1 极简地图
+/// v9 扩展：进度条填充方向。
+@property(nonatomic) uint8_t progressDir;        // 0 由少变满 / 1 由满变少
 @end
 
 @interface MotoBLEMediaLyricsInput : NSObject

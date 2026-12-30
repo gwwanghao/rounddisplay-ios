@@ -167,16 +167,16 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         scene.rootNode.addChildNode(cameraNode)
         scene.rootNode.addChildNode(turntable)
 
-        let key = SCNLight()
-        key.type = .directional
-        // 400 -> 560：漆色按官方 #B4B3B6 回落之后车身暗了一截，亮度改由光照补。
-        // HDR 自动曝光是关着的，加光不会让「越转越亮」复现，只会把钣金转折读出来。
-        key.intensity = 560
-        key.castsShadow = false
-        let keyNode = SCNNode()
-        keyNode.light = key
-        keyNode.eulerAngles = SCNVector3(-0.72, 0.62, 0)
-        scene.rootNode.addChildNode(keyNode)
+        // 12-30 四轮：按需求删掉那盏定向光（用户口中的「太阳光」）。金属漆面的亮度
+        // 本来就几乎全来自 lightingEnvironment，定向光只是在车身上甩出一条会随转动扫
+        // 过的高光带；去掉之后改由环境贴图 + 一盏无方向的环境光补够正常亮度。
+        let fill = SCNLight()
+        fill.type = .ambient
+        fill.intensity = 320
+        fill.castsShadow = false
+        let fillNode = SCNNode()
+        fillNode.light = fill
+        scene.rootNode.addChildNode(fillNode)
 
         view.scene = scene
         view.pointOfView = cameraNode
@@ -200,7 +200,9 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
             }
             if let faces = outcome.environment {
                 self.scene.lightingEnvironment.contents = faces
-                self.scene.lightingEnvironment.intensity = 1.0
+                // 定向光删掉后亮度全靠这张环境贴图：1.0 时金属漆面下半身接近死黑，
+                // 抬到 1.45 让钣金恢复成正常日光下的观感（HDR 仍关着，不会越转越亮）。
+                self.scene.lightingEnvironment.intensity = 1.45
             }
             self.mount(model)
             MainWatchdog.mark("car stage mounted")
@@ -355,8 +357,10 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
 
     // MARK: 程序化摄影棚环境（模型作者交付代码，原样保留）
 
-    /// 生成 6 面立方体贴图：暗地面 + 亮顶棚柔光箱 + 两侧竖条灯。
+    /// 生成 6 面立方体贴图：有层次的地面 + 亮顶棚柔光箱 + 两侧竖条灯。
     /// 车身 metallic=1.0，没有环境反射会渲染成黑色，所以宁可现算也不往包里塞 .hdr。
+    /// 12-30 四轮：底光从 0.012 抬到 0.09（原来的值折成 8bit 只有 7/255，车身下半身
+    /// 直接糊成黑），顶棚不动，所以高光依旧有层次。
     private static func studioCubeMap(size: Int) -> [UIImage] {
         // 面顺序必须是 +X -X +Y -Y +Z -Z
         let dirs: [(CGFloat, CGFloat) -> (CGFloat, CGFloat, CGFloat)] = [
@@ -400,16 +404,16 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     {
         // 基础：地面暗 -> 天顶渐亮
         let t = max(0, min(1, (dy + 1) * 0.5))
-        var r = 0.012 + 0.10 * t * t
-        var g = 0.013 + 0.11 * t * t
-        var b = 0.016 + 0.14 * t * t
+        var r = 0.090 + 0.16 * t * t
+        var g = 0.095 + 0.17 * t * t
+        var b = 0.105 + 0.20 * t * t
 
         // 顶棚主柔光箱
         let ceiling = smoothstep(0.55, 0.98, dy)
         r += 1.05 * ceiling; g += 1.10 * ceiling; b += 1.20 * ceiling
 
         // 地平线冷色反光带
-        let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.22
+        let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.30
         r += horizon * 0.8; g += horizon * 0.95; b += horizon * 1.15
 
         // 两侧竖条灯（车身长边的高光来源）
@@ -417,7 +421,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         for center in [CGFloat.pi * 0.33, -CGFloat.pi * 0.33] {
             var d = abs(az - center)
             d = min(d, 2 * .pi - d)
-            let strip = exp(-pow(d / 0.16, 2)) * smoothstep(-0.1, 0.7, dy) * 0.85
+            let strip = exp(-pow(d / 0.16, 2)) * smoothstep(-0.1, 0.7, dy) * 0.95
             r += strip; g += strip * 0.97; b += strip * 0.92
         }
         return (r, g, b)

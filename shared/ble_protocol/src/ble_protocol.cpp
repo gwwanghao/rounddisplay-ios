@@ -646,6 +646,7 @@ Error validate(const ThemeStyle& value) {
       value.branch_road_pct > 100U || value.map_minimal > 1U) {
     return Error::OutOfRange;
   }
+  if (value.progress_dir > 1U) return Error::OutOfRange;
   if (value.position_border_px > 12U || value.speed_border_px > 12U) {
     return Error::OutOfRange;
   }
@@ -1434,6 +1435,8 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.branch_road_pct);
     // v8 扩展尾部：极简地图开关。
     writer.u8(value.map_minimal);
+    // v9 扩展尾部：进度条填充方向。
+    writer.u8(value.progress_dir);
   } else if constexpr (std::is_same_v<T, MapScene>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.scene_revision);
@@ -2336,6 +2339,10 @@ MessageResult decode_theme_style(ByteView payload) {
     // v8 扩展尾部：可选，旧版手机缺这个字节按 0 = 正常地图处理。
     if (reader.ok() && reader.remaining() >= 1) {
       value.map_minimal = reader.u8();
+    }
+    // v9 扩展尾部：可选，旧版手机缺这个字节按 0 = 由少变满处理。
+    if (reader.ok() && reader.remaining() >= 1) {
+      value.progress_dir = reader.u8();
     }
     reader.require_end();
   }

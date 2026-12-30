@@ -1597,6 +1597,10 @@ struct ThemeStyle {
   // map_minimal: 0 = 正常地图（默认），1 = 只画路线与沿途路口交叉带，
   //              不画水面/绿地/建筑/背景路网与路名。
   std::uint8_t map_minimal = 0;
+  // v9 扩展（追加尾部）：进度条填充方向。
+  // progress_dir: 0 = 由少变满（默认，从起点按比例加长），
+  //               1 = 由满变少（整条打底，随进度从起点收掉）。
+  std::uint8_t progress_dir = 0;
   bool operator==(const ThemeStyle& rhs) const noexcept {
     return theme == rhs.theme && flags == rhs.flags &&
            position_border_px == rhs.position_border_px &&
@@ -1628,7 +1632,8 @@ struct ThemeStyle {
            network_mode == rhs.network_mode &&
            buildings_mode == rhs.buildings_mode &&
            branch_road_pct == rhs.branch_road_pct &&
-           map_minimal == rhs.map_minimal;
+           map_minimal == rhs.map_minimal &&
+           progress_dir == rhs.progress_dir;
   }
 };
 
