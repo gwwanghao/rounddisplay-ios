@@ -362,7 +362,9 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
 platforms/ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png、
 platforms/ios/App/Screens/HomeScreen.swift、platforms/ios/App/Design/CarStage.swift、
 platforms/ios/App/Design/DeviceStage.swift、platforms/ios/Widgets/GlimpseWidget.swift。
-推送后远端树仍是 206 个 blob，与本地逐 blob 对齐、失配 0。
+推送后远端树仍是 206 个 blob，与本地逐 blob 对齐、失配 0。这五项进去的构建对应提交 81e200caf40c；构建成功后这份说明文档又单独提交了一次
+（远端头 081c8fba09e4，只动 README、不打 ios-build 标签，所以不会白烧 macOS 分钟数），
+也就是说本包的说明比那个构建提交新，代码文件与 81e200caf40c 逐 blob 相同。
 
 1. 软件图标换黑底白标
    - 做法：把 AppIcon.png 整份替换成包内已有的 AppIcon-Dark.png 内容（34,540 字节，同一张
