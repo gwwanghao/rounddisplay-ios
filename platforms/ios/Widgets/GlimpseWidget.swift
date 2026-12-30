@@ -45,14 +45,24 @@ struct MiniSquareDisplayWidgetView: View {
         #if compiler(>=5.9)
         if #available(iOS 17.0, *) {
             // containerBackground 让白底板铺满整块小组件，不留系统那圈边。
-            tiles.containerBackground(for: .widget) { WidgetBlurBackdrop() }
+            band.containerBackground(for: .widget) { WidgetBlurBackdrop() }
         } else {
-            tiles.background(WidgetBlurBackdrop())
+            band.background(WidgetBlurBackdrop())
         }
         #else
         // Xcode 14.2：iOS 16 SDK 没有 containerBackground，只能自己铺满。
-        tiles.background(WidgetBlurBackdrop())
+        band.background(WidgetBlurBackdrop())
         #endif
+    }
+
+    /// 内容带：tile 只占整块高度的 80%（上下各留 10%）并垂直居中，不再顶到边缘。
+    /// 底板仍由 background/containerBackground 铺满整块，所以露出来的是白底、不是系统底色。
+    private var band: some View {
+        GeometryReader { geo in
+            tiles
+                .frame(height: geo.size.height * 0.8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     private var tiles: some View {

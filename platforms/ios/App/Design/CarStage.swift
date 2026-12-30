@@ -35,9 +35,9 @@ struct CarStage: View {
                 // 接地阴影仍是 2D 画的，和 DeviceStage 一致，比真实投影便宜。
                 RoundedRectangle(cornerRadius: proxy.size.width * 0.022, style: .continuous)
                     .fill(Color.black.opacity(colorScheme == .dark ? 0.75 : 0.22))
-                    .frame(width: proxy.size.width * 0.38, height: proxy.size.height * 0.05)
+                    .frame(width: proxy.size.width * 0.42, height: proxy.size.height * 0.05)
                     .blur(radius: proxy.size.height * 0.035)
-                    .offset(y: proxy.size.height * 0.42)
+                    .offset(y: proxy.size.height * 0.44)
 
                 if shows3D {
                     CarSceneView(animated: !reduceMotion, interactive: interactive) {
@@ -169,7 +169,9 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
 
         let key = SCNLight()
         key.type = .directional
-        key.intensity = 300
+        // 300 -> 400：HDR 已关、曝光恒定，加主光不会重现「越转越亮」，只会把
+        // 引擎盖和车顶的形体读出来。
+        key.intensity = 400
         key.castsShadow = false
         let keyNode = SCNNode()
         keyNode.light = key
@@ -198,7 +200,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
             }
             if let faces = outcome.environment {
                 self.scene.lightingEnvironment.contents = faces
-                self.scene.lightingEnvironment.intensity = 0.62
+                self.scene.lightingEnvironment.intensity = 0.85
             }
             self.mount(model)
             MainWatchdog.mark("car stage mounted")
@@ -249,12 +251,13 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         turntable.addChildNode(model)
     }
 
-    /// 官方「太空银」是中性偏冷的浅银灰，比模型自带的银白暗一档。车身漆材质
-    /// （metal=1、漆面粗糙度、近中性亮灰）统一重写成 sRGB #B8BDC2；金属度和粗糙度
-    /// 保留导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、红色尾灯、
-    /// 蓝色饰件和贴图材质都不会被命中。
+    /// 官方「太空银」是中性偏冷的浅银灰。车身漆材质（metal=1、漆面粗糙度、近中性
+    /// 亮灰）统一重写成 sRGB #CCD2D7；上一版 #B8BDC2 在关掉头上的 HDR 自动曝光之后
+    /// 显得偏深，钣金转折和型线读不出来，所以整档提到接近官方色卡的浅银。金属度与
+    /// 粗糙度保留导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、
+    /// 红色尾灯、蓝色饰件和贴图材质都不会被命中。
     private func retintBodyPaint(_ root: SCNNode) {
-        let silver = UIColor(red: 184.0 / 255, green: 189.0 / 255, blue: 194.0 / 255, alpha: 1)
+        let silver = UIColor(red: 204.0 / 255, green: 210.0 / 255, blue: 215.0 / 255, alpha: 1)
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {
@@ -282,10 +285,11 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         let halfH = halfV * max(width / height, 0.4)
         let lateral = (halfExtent.x * halfExtent.x + halfExtent.z * halfExtent.z).squareRoot()
         let vertical = halfExtent.y + lateral * abs(sin(pitch))
-        // 1.12 -> 1.06：车在画幅里大一点。这张宽画幅的约束轴是侧向，纵向只占
-        // 约六成半画幅，所以放大后再整体下移也不会裁掉车尾。
-        distance = max(lateral / max(halfH, 0.01), vertical / max(halfV, 0.01)) * 1.06
-        lift = distance * halfV * 0.20
+        // 1.06 -> 0.94：再放大一档（约 13%）。约束轴仍是侧向，纵向只占约六成半
+        // 画幅，所以车头车尾都还在画面里。
+        distance = max(lateral / max(halfH, 0.01), vertical / max(halfV, 0.01)) * 0.94
+        // 0.20 -> 0.16：放大之后视点抬高量收一点，不然车底下沿会被画面裁掉。
+        lift = distance * halfV * 0.16
 
         let cp = cos(pitch)
         let sp = sin(pitch)

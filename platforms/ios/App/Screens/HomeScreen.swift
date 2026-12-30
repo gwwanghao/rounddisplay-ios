@@ -124,12 +124,13 @@ struct HomeScreen: View {
         VStack(spacing: 4) {
             heroStage
                 .frame(height: heroHeight)
-            // 开关和状态胶囊同一行并排：胶囊占左侧，方屏/车模切换靠右。
-            // 建模区不再压浮层，hero 高度与搜索态收起逻辑都照旧。
-            HStack(spacing: 10) {
+            // 胶囊和切换开关作为一整组水平居中，中间固定留 14pt：靠两边贴边会让
+            // 两个控件像各管各的。建模区不压浮层、hero 高度与搜索态收起逻辑照旧。
+            HStack(spacing: 14) {
+                Spacer(minLength: 0)
                 deviceStatusPill
-                Spacer(minLength: 8)
                 HomeStageSwitch(showsCar: $showsCarStage)
+                Spacer(minLength: 0)
             }
         }
     }
@@ -373,7 +374,7 @@ struct HomeScreen: View {
 // MARK: - Parts
 
 /// 状态胶囊右侧的一对开关：方屏 3D ↔ 凡尔赛 C5 X 车模 3D。
-/// 和胶囊同一行并排，建模区本身不再压任何浮层。
+/// 和胶囊同一行、作为一整组水平居中，建模区本身不再压任何浮层。
 private struct HomeStageSwitch: View {
     @Binding var showsCar: Bool
 
