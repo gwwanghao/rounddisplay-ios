@@ -63,69 +63,84 @@ struct MiniSquareDisplayWidgetView: View {
                 small
             }
         }
-        .scaleEffect(0.85)
         .environment(\.colorScheme, .light)
         .foregroundStyle(widgetInk)
     }
 
+    /// 中号：三块 tile 横向排开，高度由小组件给（原来固定 64 再整体缩到 0.85，
+    /// 上下就空出一圈）。
     private var medium: some View {
-        HStack(spacing: 6) {
-            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 64)
-            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 64)
-            themeTile(height: 64)
+        HStack(spacing: 8) {
+            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, stacked: true)
+            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, stacked: true)
+            themeTile(stacked: true)
         }
-        .padding(.horizontal, 2)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(6)
     }
 
+    /// 小号：一行一个动作，图标在左标题在右，三行铺满整块。
     private var small: some View {
-        HStack(spacing: 6) {
-            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, height: 56)
-            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, height: 56)
-            themeTile(height: 56)
+        VStack(spacing: 6) {
+            controlTile(icon: "magnifyingglass", title: "导航", url: searchURL, stacked: false)
+            controlTile(icon: "square.grid.2x2", title: "展示项", url: displayURL, stacked: false)
+            themeTile(stacked: false)
         }
-        .padding(.horizontal, 1)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(6)
     }
 
-    private func controlTile(icon: String, title: String, url: URL, height: CGFloat) -> some View {
+    private func controlTile(icon: String, title: String, url: URL, stacked: Bool) -> some View {
         Link(destination: url) {
-            tileLabel(icon: icon, title: title, height: height)
+            tileLabel(icon: icon, title: title, stacked: stacked)
         }
     }
 
     /// 主题键：iOS 17 走 AppIntent，在小组件里就地切换、不唤起 App；旧编译器仍用
     /// Link，点了必然打开 App（iOS 16 小组件唯一的交互就是 Link）。
     @ViewBuilder
-    private func themeTile(height: CGFloat) -> some View {
+    private func themeTile(stacked: Bool) -> some View {
         #if compiler(>=5.9)
         if #available(iOS 17.0, *) {
             Button(intent: CycleDisplayThemeIntent()) {
-                tileLabel(icon: "paintpalette.fill", title: themeName, height: height)
+                tileLabel(icon: "paintpalette.fill", title: themeName, stacked: stacked)
             }
             .buttonStyle(.plain)
         } else {
             Link(destination: themeURL) {
-                tileLabel(icon: "paintpalette.fill", title: themeName, height: height)
+                tileLabel(icon: "paintpalette.fill", title: themeName, stacked: stacked)
             }
         }
         #else
         Link(destination: themeURL) {
-            tileLabel(icon: "paintpalette.fill", title: themeName, height: height)
+            tileLabel(icon: "paintpalette.fill", title: themeName, stacked: stacked)
         }
         #endif
     }
 
-    private func tileLabel(icon: String, title: String, height: CGFloat) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: height > 55 ? 20 : 18, weight: .semibold))
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
+    private func tileLabel(icon: String, title: String, stacked: Bool) -> some View {
+        Group {
+            if stacked {
+                VStack(spacing: 7) {
+                    Image(systemName: icon)
+                        .font(.system(size: 21, weight: .semibold))
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: icon)
+                        .font(.system(size: 17, weight: .semibold))
+                        .frame(width: 22)
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 10)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(widgetInk)
-        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.black.opacity(0.055))

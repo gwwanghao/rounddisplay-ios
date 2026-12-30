@@ -83,6 +83,7 @@ private struct DeviceSceneView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: SCNView, coordinator: DeviceSceneController) {
+        coordinator.stopSpin()
         view.isPlaying = false
         view.scene = nil
     }
@@ -102,6 +103,9 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
     private var isDark: Bool?
     private var idleMotion: Bool?
     private var dragStart = SCNVector3Zero
+    private var spinTimer: Timer?
+    private var lastSpin = Date()
+    private var dragging = false
 
     private var scheduled = false
     private var didBuild = false
@@ -199,6 +203,7 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         guard pendingFace != nil else { return }
         setAppearance(dark: desiredDark)
         setIdleMotion(desiredAnimated)
+        startSpinIfNeeded()
         showScreen()
     }
 
@@ -582,11 +587,40 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         floatNode.removeAllActions()
         floatNode.position = SCNVector3Zero
         floatNode.eulerAngles = SCNVector3Zero
-        guard enabled else { return }
+        guard enabled else {
+            stopSpin()
+            return
+        }
         floatNode.eulerAngles.y = -0.09
         let settle = SCNAction.rotateTo(x: 0, y: 0, z: 0, duration: 1.25)
         settle.timingMode = .easeOut
         floatNode.runAction(settle)
+    }
+
+    // MARK: 自转
+
+    /// 和车模那台同一路子：主线程定时器改 turntable 的偏航角，SceneKit 靠节点变化
+    /// 触发重绘，所以不用开 rendersContinuously。方屏正反两面（屏显与 PCB）都会轮到。
+    private func startSpinIfNeeded() {
+        guard idleMotion == true, didBuild, !dragging, spinTimer == nil else { return }
+        lastSpin = Date()
+        let timer = Timer(timeInterval: 1.0 / 30.0, target: self, selector: #selector(spinTick),
+                          userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        spinTimer = timer
+    }
+
+    func stopSpin() {
+        spinTimer?.invalidate()
+        spinTimer = nil
+    }
+
+    @objc private func spinTick() {
+        guard let view = sceneView, view.window != nil else { return }
+        let now = Date()
+        let delta = Float(min(0.1, now.timeIntervalSince(lastSpin)))
+        lastSpin = now
+        turntable.eulerAngles.y -= delta * 0.13
     }
 
     /// 面板贴图 = 设备正在显示的那一屏。画面没变或刚画过就跳过，别把
@@ -641,6 +675,8 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
             (view as? SCNView)?.preferredFramesPerSecond = 60
             dragStart = turntable.eulerAngles
             turntable.removeAllActions()
+            dragging = true
+            stopSpin()
         case .changed:
             let yaw = dragStart.y + Float(translation.x) * 0.009
             let pitch = max(-0.35, min(0.35, dragStart.x + Float(translation.y) * 0.004))
@@ -659,6 +695,12 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
             }
             turntable.eulerAngles = SCNVector3Zero
             SCNTransaction.commit()
+            dragging = false
+            // 回位动画跑完再接自转，否则隐式动画会和定时器抢同一个角度。
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                self?.startSpinIfNeeded()
+            }
         }
     }
 

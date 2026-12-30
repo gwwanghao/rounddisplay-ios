@@ -35,7 +35,7 @@ struct CarStage: View {
                 // 接地阴影仍是 2D 画的，和 DeviceStage 一致，比真实投影便宜。
                 RoundedRectangle(cornerRadius: proxy.size.width * 0.022, style: .continuous)
                     .fill(Color.black.opacity(colorScheme == .dark ? 0.75 : 0.22))
-                    .frame(width: proxy.size.width * 0.34, height: proxy.size.height * 0.05)
+                    .frame(width: proxy.size.width * 0.38, height: proxy.size.height * 0.05)
                     .blur(radius: proxy.size.height * 0.035)
                     .offset(y: proxy.size.height * 0.42)
 
@@ -115,6 +115,8 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     private var beginYaw: Float = 0
     private var beginPitch: Float = 0
     private var distance: Float = 9.4
+    /// 机位视点抬高量：整台车因此在画面里下移，落到接地阴影上方。
+    private var lift: Float = 0
     /// 交付说明里的车模半尺寸（米），量不到包围盒时用它兜底。
     private var halfExtent = SIMD3<Float>(1.084, 0.761, 2.434)
     private var spinTimer: Timer?
@@ -158,16 +160,16 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         let camera = SCNCamera()
         camera.projectionDirection = .vertical
         camera.fieldOfView = 30
-        camera.wantsHDR = true
-        camera.bloomIntensity = 0.12
-        camera.bloomThreshold = 1.05
+        // HDR 的自动曝光会追着高光跑：车转到反光多的角度就越来越亮，像被太阳
+        // 晒爆。关掉 HDR 和 bloom，曝光全程恒定（方屏那台也是 wantsHDR = false）。
+        camera.wantsHDR = false
         cameraNode.camera = camera
         scene.rootNode.addChildNode(cameraNode)
         scene.rootNode.addChildNode(turntable)
 
         let key = SCNLight()
         key.type = .directional
-        key.intensity = 380
+        key.intensity = 300
         key.castsShadow = false
         let keyNode = SCNNode()
         keyNode.light = key
@@ -196,7 +198,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
             }
             if let faces = outcome.environment {
                 self.scene.lightingEnvironment.contents = faces
-                self.scene.lightingEnvironment.intensity = 0.9
+                self.scene.lightingEnvironment.intensity = 0.62
             }
             self.mount(model)
             MainWatchdog.mark("car stage mounted")
@@ -243,7 +245,30 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                                         -Float(lo.y + hi.y) / 2,
                                         -Float(lo.z + hi.z) / 2)
         }
+        retintBodyPaint(model)
         turntable.addChildNode(model)
+    }
+
+    /// 官方「太空银」是中性偏冷的浅银灰，比模型自带的银白暗一档。车身漆材质
+    /// （metal=1、漆面粗糙度、近中性亮灰）统一重写成 sRGB #B8BDC2；金属度和粗糙度
+    /// 保留导出值，反射仍由程序化摄影棚立方体贴图给。轮胎（近黑）、玻璃、红色尾灯、
+    /// 蓝色饰件和贴图材质都不会被命中。
+    private func retintBodyPaint(_ root: SCNNode) {
+        let silver = UIColor(red: 184.0 / 255, green: 189.0 / 255, blue: 194.0 / 255, alpha: 1)
+        root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for material in geometry.materials {
+                guard let color = material.diffuse.contents as? UIColor else { continue }
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
+                let metal = (material.metalness.contents as? CGFloat) ?? 0
+                let rough = (material.roughness.contents as? CGFloat) ?? 1
+                let bright = (r + g + b) / 3
+                guard metal >= 0.9, rough <= 0.20, bright > 0.40, bright < 0.85,
+                      max(r, g, b) - min(r, g, b) <= 0.06 else { continue }
+                material.diffuse.contents = silver
+            }
+        }
     }
 
     // MARK: 机位
@@ -257,12 +282,15 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         let halfH = halfV * max(width / height, 0.4)
         let lateral = (halfExtent.x * halfExtent.x + halfExtent.z * halfExtent.z).squareRoot()
         let vertical = halfExtent.y + lateral * abs(sin(pitch))
-        distance = max(lateral / max(halfH, 0.01), vertical / max(halfV, 0.01)) * 1.12
+        // 1.12 -> 1.06：车在画幅里大一点。这张宽画幅的约束轴是侧向，纵向只占
+        // 约六成半画幅，所以放大后再整体下移也不会裁掉车尾。
+        distance = max(lateral / max(halfH, 0.01), vertical / max(halfV, 0.01)) * 1.06
+        lift = distance * halfV * 0.20
 
         let cp = cos(pitch)
         let sp = sin(pitch)
         cameraNode.position = SCNVector3(distance * cp * sin(yaw), distance * sp, distance * cp * cos(yaw))
-        cameraNode.look(at: SCNVector3(0, 0, 0), up: SCNVector3(0, 1, 0),
+        cameraNode.look(at: SCNVector3(0, lift, 0), up: SCNVector3(0, 1, 0),
                         localFront: SCNVector3(0, 0, -1))
         cameraNode.camera?.zNear = max(0.02, Double(distance) * 0.02)
         cameraNode.camera?.zFar = Double(distance) * 10 + 20
