@@ -12,7 +12,7 @@
     "path": "platforms/ios",
     "scheme": "SquareMini",
     "configuration": "Release",
-    "runner": "macos-latest",
+    "runner": "macos-15-intel",
     "extensions": [
       "org.example.squaremini.widgets"
     ]
