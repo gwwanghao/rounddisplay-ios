@@ -596,7 +596,11 @@ struct FaceMetrics {
         // 箭头之间不再挤成一团；亮起的格子底板同步 58 → 70，留白关系不变。
         // 12-30 四轮：整块往上挪 12（88 → 76），底板顶边落在状态胶囊下方 8 px。
         // 12-30 五轮：再往上挪 12（76 → 64），给下面的距离/转向文字腾出更大空档。
-        laneY: 64, laneSpacing: 60, laneCells: true,
+        // 12-30 六轮：同档再挪 12（64 → 52）。底板是 laneY±20，顶边 44 → 32；墨黑
+        // palette 的 bezel 是 nil，上方只剩 1px 外圈 rim（inset 1.5）和路线带，屏缘
+        // 余量 32px；设备端同档见 moto_nav_ui.cpp navigation_layout() case 0 的
+        // lane_base_y 96 → 84，两边恒定差 32。
+        laneY: 52, laneSpacing: 60, laneCells: true,
         laneGlyphScale: 1, laneGlyphStroke: 6,
         signalY: 183, discY: 276, camera: CGPoint(x: 337, y: 247),
         zoneY: 404, vehicleY: 316,

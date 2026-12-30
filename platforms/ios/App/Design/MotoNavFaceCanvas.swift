@@ -7,7 +7,7 @@ import SwiftUI
 /// `moto_nav_ui.cpp` 的几何与配色常量（480×480 画布，kCx = 240），不再用早先那套
 /// 示意性的手绘缩略图：
 ///
-///   · 边缘环  只剩贴屏缘的超速红圈 r237.5（5px）。12-30 五轮：行程进度与路口倒计时
+///   · 边缘环  12-30 六轮按用户要求整圈删除（含贴屏缘超速红圈 r237.5），本视图已无圆弧；
 ///             都不再画圆弧，统一改成贴屏幕边的直条，与墨黑主题同一套 FaceProgressBar
 ///             几何（行程条绿 0x21DD42 / 已走灰 0x5A5C5A，倒计时条黄 0xF6C618、
 ///             近档橙 0xFF7D18，底轨 0x292829）
@@ -117,7 +117,6 @@ struct MotoNavFaceCanvas: View {
     var body: some View {
         ZStack {
             mapLayer
-            ringLayer
             progressBar
             if countOn { countBar }
             hudLayer
@@ -232,39 +231,15 @@ struct MotoNavFaceCanvas: View {
         }
     }
 
-    // MARK: 超速红圈（固件 draw_edge_ring）与两条进度直条
+    // MARK: 两条进度直条（行程 + 路口倒计时）
     //
-    // 12-30 起行程进度不再是环——方屏四条边是直的，进度改成贴边的直线条；12-30 五轮
-    // 按用户要求把路口倒计时也改成第二条直条，和墨黑主题看齐。圆弧图元只剩贴屏缘那圈
-    // 超速红圈（固件同样是整圈描边），它本来就画成正圆、不占进度语义，保留。
-
-    private var ringLayer: some View {
-        Canvas { context, _ in
-            // 12-30 五轮：行程进度与路口倒计时都改走贴边直条（`progressBar` /
-            // `countBar`），圆弧和 v5 那枚端点圆点一起删掉，这里只剩贴屏缘的超速红圈。
-            // 超速红圈贴屏缘：237.5 + 半宽 2.5 = 240。
-            if overSpeed {
-                strokeArc(&context, r: 237.5, width: 5, from: 0, to: 360,
-                          color: col(C.red), rounded: false)
-            }
-        }
-    }
-
-    /// 固件 emit_ring_arc：12 点为 0、顺时针增长。SwiftUI 的 0° 在 3 点钟方向，
-    /// 所以这里统一减 90。
-    private func strokeArc(_ context: inout GraphicsContext, r: CGFloat, width: CGFloat,
-                           from: CGFloat, to: CGFloat, color: Color, rounded: Bool) {
-        guard to > from else { return }
-        let rect = CGRect(x: K.cx - r, y: K.cx - r, width: r * 2, height: r * 2)
-        var path = Path()
-        path.addArc(center: CGPoint(x: K.cx, y: K.cx), radius: r,
-                    startAngle: .degrees(from - 90), endAngle: .degrees(to - 90),
-                    clockwise: false)
-        context.stroke(path, with: .color(color),
-                       style: StrokeStyle(lineWidth: width,
-                                          lineCap: rounded ? .round : .butt))
-        _ = rect
-    }
+    // 12-30 起行程进度不再是环——方屏四条边是直的，进度改成贴边的直线条；五轮按用户要求
+    // 把路口倒计时也改成第二条直条，和墨黑主题看齐；六轮按用户要求把最后留下的那圈贴屏缘
+    // 超速红圈整块删掉（连同 strokeArc 助手，本视图已无任何圆弧描边）。删的是画在
+    // Canvas 上的整圈描边，不是任何进度语义：超速状态仍由车速数字变红体现，测速牌本身的
+    // 黑底/红环/白面三块圆片照旧，固件对应物是 nav_theme_motonav.cpp 的 draw_edge_ring
+    // ——那是 466 圆屏那一代的设计，480 方屏分支（shared/nav_ui）本来就没有边缘环，
+    // nav_style 20 落到 navigation_layout 的 case 0，进度只有贴边直条，所以设备端无需改动。
 
     /// 行程进度直线条：几何与墨黑主题共用 `FaceProgressBar`（和固件同一条规则）。
     /// 配色沿用本主题的两档——12-30 起条身 = *已走*（绿）、底槽 = 剩余（灰），
