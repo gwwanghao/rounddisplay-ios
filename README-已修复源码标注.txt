@@ -5,21 +5,34 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
 - 基于用户提供的原始压缩包：
   ESP-Mosaico方屏改造_IPA侧源码_480x480_黑壳橙键白字_20261228.zip
   解压并修复后重新打包（原始压缩包未做任何修改）。
-- 本源码已在本机 macOS + Xcode 14.2（Swift 5.7，iOS 16.2 SDK）实测完整编译通过：
-  ** BUILD SUCCEEDED **
+- 编译验证分两次，都过了：
+  1) 本机 macOS + Xcode 14.2（Swift 5.7，iOS 16.2 SDK）：当时那份树 BUILD SUCCEEDED，
+     出包 ESP-Mosaico-480x480-方屏改造-SquareMini.ipa（约 42 MB），
+     包内 Payload/rounddisplay.app，SHA-256 1cc6b594bd548afc341122853f4d94266b0a6f1cd9ae22599637debbe4a6aca9。
+     注意那次是「改名/车模之前」的树，而且 Xcode 14.2 编译器版本低于 5.9，凡是包在
+     #if compiler(>=5.9) 里的行根本没参与编译 —— 下面 DeviceStage 两条就是这么漏过去的。
+  2) 2026-12-30 云端 GitHub Actions 全量编译（本轮交付的这 206 文件树）：BUILD SUCCEEDED。
+     run 52691121669 / 标签 ios-build/carswitch-1230l / 提交 4e6b25bb28b1，
+     构建机 macos-26-intel（Xcode 26.6，iPhoneOS 26.5 SDK），Release、真机 arm64 单切片、无签名。
+     出包 carswitch-1230l.ipa，53.96 MB（56,582,725 字节），
+     SHA-256 a7ea8cc1009de42fb13f36921be68708b50f75056225b129ab0d28da5814d0b8，
+     包内 Payload/squaredisplay.app（可执行 squaredisplay 8.4MB）+ PlugIns/SquareMiniWidgets.appex，
+     Versailles_C5X_silver.usdz 31.5MB 已在 .app 内，CFBundleIdentifier = org.example.squaremini，
+     版本 0.4.6 (138)，MinimumOSVersion 16.0，URL scheme squaremini。已放桌面「最终源码」。
 - 构建配置：Release、真机 arm64、无签名（适合 TrollStore 直接安装）。
 - 构建脚本自检通过：二进制内不含「暗夜象牙」字符串。
-- 对应编译出的 IPA（已放桌面）：
-  文件名：ESP-Mosaico-480x480-方屏改造-SquareMini.ipa（约 42 MB）
-  包内路径：Payload/rounddisplay.app（PRODUCT_NAME = rounddisplay）
-  SHA-256：1cc6b594bd548afc341122853f4d94266b0a6f1cd9ae22599637debbe4a6aca9
 
 【为兼容 Xcode 14.2 仅修改了以下 3 个源文件（不改功能与视觉样式）】
 1. platforms/ios/App/Design/DeviceStage.swift（3D 展示模型，共修复 18 个编译错误）
    - addSlab(...) 调用处 10 处参数顺序修正：把无标签参数 material 放在 offset: 标签参数之前，
      符合函数签名 (z plateZ: Float, _ material: SCNMaterial, offset: SIMD2<Float> = ...)。
-   - material.writesToDepth（iOS 17 才加入 SDK）加上 #if compiler(>=5.9) 条件编译保护。
-   - text.isFlattened（iOS 17 才加入 SDK）加上 #if compiler(>=5.9) 条件编译保护。
+   - material.writesToDepth、text.isFlattened 当时按「iOS 17 才加入 SDK」的理解加了
+     #if compiler(>=5.9) 保护。这个判断是错的：这两个成员在 SceneKit 里只有 macOS 有，
+     iOS SDK 上一直不存在，条件编译对 Xcode 14.2 只是「恰好跳过」。12-30 云端 Xcode 26.6
+     把这两行放进来编，立刻报错，现已连行带 #if 一并删掉（同处还有 renderer.size = CGSize(...)，
+     iOS 上 ImageRenderer.size 也不存在，一并删）。功能不受影响：透明边框的绘制顺序仍由
+     既有的 transparencyMode = .dualLayer 保证，面板贴图尺寸由 nativeFace 的
+     .frame(480×480) 配 renderer.scale = 1 决定，光栅尺寸和删之前一样。
    - text.boundingBox(&lo, max: &hi) 改为读取 Swift 属性 let box = text.boundingBox（box.min / box.max）。
    - eulerAngles 中的 .pi 显式写成 Float.pi，消除 Swift 5.7 类型推断歧义。
 
@@ -258,6 +271,7 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
      与源文件一致）。几何是 USDA 纯文本，zip 压得动（在源码包里只占 12.32MB），整包 IPA 源码
      因此从 46.6MB 涨到 58.9MB；装进 .app 之后仍是解开的 31.5MB，桌面上那份 42MB 的 IPA 是
      加车模之前编译的（sha 1cc6b594…），重新编译后体积预计在 54MB 上下。
+     —— 12-30 实测印证：carswitch-1230l.ipa 53.96 MB。
    - 新增 platforms/ios/App/Design/CarStage.swift：CarStage（SwiftUI hero）+ CarSceneView
      （UIViewRepresentable）+ CarStageController（SceneKit 机位、手势、转台、后台解包）。
    - 改 platforms/ios/App/Screens/HomeScreen.swift（420 -> 472 行）：hero 从写死
@@ -290,7 +304,7 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
      模型（作者自己估的显存约 45MB，8MB PSRAM 的板子不够），方屏那侧的开机车模继续用
      原有的 2D 位图（C5X 车模 / 镂空车模两个槽位，shared/nav_ui 不动）。
 
-5) 本轮校验（仍然只是机械校验，本机没有 Xcode）
+5) 本轮校验（机械校验 + 12-30 云端真编译）
    - 80 个 .swift：CRLF 统一、括号栈（含字符串与注释感知、\(...) 插值两侧一起抹）配平差全 0；
      故意删掉一个右括号的负对照能报「未闭合 {」。
    - project.pbxproj：1217 -> 1233 行，改前花括号 265/265、圆括号 95/95，改后 270/270、96/96
@@ -301,10 +315,10 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
      符合 AR Quick Look 规范，所以没法再压）。
    - HomeScreen 三处改动（@AppStorage、hero/heroStage、HomeStageSwitch）逐块核对，
      原有 topBar/searchRow/deviceStatusPill 的层级与搜索态收起逻辑保持原样。
-   - 需要说清楚的边界：CarStage.swift 与 HomeScreen 的改动只过了上面这些机械检查，没有做
-     编译验证（这台 Windows 上没有 macOS/Xcode，顶部标注的 BUILD SUCCEEDED 是加车模之前的
-     那次构建）。首次编译如果报 SceneKit API 或 Float/SIMD3 类型推断的错，把报错原样贴过来，
-     我在这份基线上改；源码树本身不需要你再手动加文件。
+   - 边界说明（已更新）：CarStage.swift 与 HomeScreen 的改动当时只过了上面这些机械检查，
+     本机没有 macOS/Xcode。这批代码后来在 12-30 的云端构建里真编过了，共暴露并修掉 11 条
+     编译错误（见下一节【12-30 云端构建】），最终 BUILD SUCCEEDED 出包。所以这份树不是
+     「只做了静态检查」，是完整编过并落过包的。
 
 6) 还没做、你可能想要的
    - 车模没有在界面上显示署名行（现在只有 THIRD_PARTY_NOTICES.md 和代码注释）。要按
@@ -312,3 +326,100 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
    - 首页以外的位置（我的方屏 sheet、导航页）仍然只有方屏那台建模。
    - 模型是 318,815 面满精度、没减面。老机型（A11/A12）首帧解包大概 1~2 秒，如果嫌慢，
      可以用那份 nohdr GLB 重新导一版减面 USDZ，包体和显存都能降一大截。
+
+【12-30 云端构建（GitHub Actions）实测记录】
+- 触发方式：推分支 app/mosaico-480-1228 后打 ios-build/* 标签，流水线 .github/workflows/ios-build.yml
+  的 pick-runner 从 builder.json 的 ios.runner 读构建机，build 任务 90 分钟超时，出无签名包。
+- 构建机为什么换：12-28 起 macos-latest / macos-15 / macos-15-arm64 排队 14 分钟以上都拿不到机器，
+  run 在 15 分钟整被 GitHub 判超时取消（报 "not acquired by Runner of type hosted"）。用一次性矩阵
+  探池实测：macos-15-intel 与 macos-26-intel 5~7 秒起 Job，macos-26-large 等 *-large 在免费计划
+  直接失败。所以 builder.json 的 ios.runner 定成 macos-26-intel（macOS 26.7.3 / x86_64）。
+  坑：流水线里 setup-xcode 写的是 xcode-version: latest-stable，在 macos-15-intel 上会解析到
+  Xcode 26.3 + iPhoneOS 26.2 SDK（不是那台机器自带的 16.4）；macos-26-intel 上是 Xcode 26.6 + 26.5 SDK。
+- 一共跑了 6 轮标签才绿（carswitch-1230 → 1230l）。每轮真实错误都修在源码里，没有靠改流水线绕过：
+  1) GlimpseWidget.swift:105 —— themeTile 这个自定义 `-> some View` 函数里顶层 if/else 两个分支
+     类型不同（Button(intent:) vs Link）。body 有隐式 @ViewBuilder，自定义函数没有，补 @ViewBuilder。
+  2) CarStage.swift 6 条：SCNCamera 在 iOS SDK 没有 wantsColorCorrection/colorCorrection（删这 3 行，
+     色温本来由程序化 cubemap 决定）；camera.zNear/zFar 是 Double 而 distance 是 Float（显式
+     Double(distance)）；Int 没有 rounded()（改成先对浮点取整再转 Int）。
+  3) 11 条基线错误，全在 12-25/12-28 圆屏→方屏移植时重写的三个文件里：
+     - DeviceStage.swift 3 条：见上文对 writesToDepth / isFlattened / renderer.size 的更正。
+     - MotoMarkGeometry.swift 6 条：routeCenterline/dotsCenterline 的 path 被以 inout 传给
+       addQuarter/addDot，声明 let 改 var；ringCenterline/routeOutline 只调非 inout 方法，保持 let。
+     - SettingsSheet.swift 2 条：settingsVehicleSummary 这个自由函数读 AppModel 的 main-actor
+       属性 obd.status / vehicleProfile，函数标 @MainActor（两个调用点都在 View 里，本就是 main actor）。
+- 一个必须承认的判断失误：这 11 条我最初归因成「Xcode 版本差」，理由是 12-16/12-18 两轮成功构建
+  0 error。这个是错的——换成同为 Xcode 26.6 的 macos-26-intel 后 11 条一条不少地复现，再把 12-18
+  的绿版本（6633d75e）和当前树逐文件 diff，才看清这三个文件在移植中被重写过（DeviceStage 606 行差异、
+  MotoMarkGeometry 162 行、SettingsSheet 1423 行），而重写那段时间构建机一台都没抢到，代码从未进过
+  编译器；12-18 的 DeviceStage 在那个位置只有 renderer.scale = 1，没有这三行。也就是说错误是代码的，
+  不是工具链的，只是被排队问题压到了现在才暴露。
+- 交付一致性：构建树与这份交付树逐文件对齐（远端 206 个 blob / 本地 206 / 失配 0）。唯一的差异是
+  行尾——仓库没有 .gitattributes，git 存的是 LF、工作区签出是 CRLF，代码内容一致。
+
+【12-30 下午 首页 UI 五项调整（carswitch-1230m）】
+用户提了五点，全部改在这个交付树里，没有动别的文件；改动文件 5 个：
+platforms/ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon.png、
+platforms/ios/App/Screens/HomeScreen.swift、platforms/ios/App/Design/CarStage.swift、
+platforms/ios/App/Design/DeviceStage.swift、platforms/ios/Widgets/GlimpseWidget.swift。
+推送后远端树仍是 206 个 blob，与本地逐 blob 对齐、失配 0。
+
+1. 软件图标换黑底白标
+   - 做法：把 AppIcon.png 整份替换成包内已有的 AppIcon-Dark.png 内容（34,540 字节，同一张
+     黑底白标图），Contents.json 一个字没改 —— 三套外观（普通/暗色/着色）本来就指向三个文件，
+     只换普通外观那一份的像素。
+   - 实测（脚本解 PNG 后取像素，不靠肉眼）：1024×1024、color type 3 通道 RGB，四角全为
+     #000000，正中心 #FFFFFF（白色标志），AppIcon.png 与 AppIcon-Dark.png 的 SHA-256 相同
+     （58687b3b…）。产物侧 Assets.car 尺寸与哈希都变了，证明编进去了。
+
+2. 方屏/车模切换按钮并入「方屏已连接」那一行
+   - 原来 hero 是「建模区 + 浮层开关」的结构，现改成 hero 只剩 VStack(spacing: 4)：建模区
+     .frame(height: heroHeight)，下面一行 HStack(spacing: 10){ deviceStatusPill; Spacer(minLength: 8);
+     HomeStageSwitch(showsCar: $showsCarStage) }。状态胶囊占左、切换开关占右，同一行并排。
+   - 建模区本身不再压任何浮层，所以 hero 在搜索态的收起逻辑（.frame(height: isSearching ? 0 : nil)
+     + .clipped()）照旧，SceneKit 那台不会被重建；UserDefaults 键 squaredisplay.HomeStageCar 不变。
+
+3. 车模：变大一点、位置靠下一点、不再越转越亮、银色重写
+   - 变亮的原因：SCNCamera.wantsHDR 之前是 true，HDR 自动曝光会追着高光跑 —— 车转到反光多的
+     角度就一路加亮，看着像被太阳晒爆。改成 wantsHDR = false，曝光全程恒定（方屏那台一直是
+     false，所以它没这个现象）；同时平行光 key.intensity 380 → 300、
+     lightingEnvironment.intensity 0.9 → 0.62。这是「越转越亮」的根因修复，不是压亮度掩盖。
+   - 太空银取色：官方色卡 RGB 没检索到可靠数值（搜索结果全是媒体图，取样又被现场光照污染 ——
+     门板阴影处取到 #716F6C，车身反光区取到偏天的 #99A8BB，都不是漆本身）。所以按 USDZ 里
+     车漆材质自己的明度区间定了一个中性偏冷的浅银灰 sRGB #B8BDC2（184/189/194），并明确这是
+     推断值而非官方数值；如果你手上有官方色卡数值，改 retintBodyPaint 里那一个 UIColor 即可。
+   - 实现：mount() 里挂上转台前调 retintBodyPaint(model)，按着色器签名筛材质（metalness >= 0.9、
+     roughness <= 0.20、三通道均值 0.40~0.85、最大最小差 <= 0.06）只重涂车身漆；轮胎（近黑）、
+     玻璃、红色尾灯、蓝色饰件、带贴图的材质都不会命中。金属度与粗糙度保留导出值，反射仍由
+     程序化摄影棚 cubemap 提供。为什么按数值而不是名字筛：这个包是 Three.js USDZExporter 导的，
+     网格名是通用的，材质只有 /Materials 里的 def Material "Material_N"，没有语义名。
+   - 大小与位置：机位系数 1.12 → 1.06（画幅里大一点但不裁车尾），新增 lift = distance * halfV * 0.20，
+     相机 look(at:) 的目标点抬高 lift，整台车因此在画面里下移、落到接地阴影上方；接地阴影宽度
+     0.34 → 0.38 跟着车变大。
+
+4. 方屏 3D 也加自动旋转
+   - DeviceStageController 之前只有 idle 时的浮动动画，没有自转。现加 spinTimer/lastSpin/dragging
+     三个字段和 startSpinIfNeeded()/stopSpin()/spinTick()：30Hz 主 runloop Timer 每帧
+     turntable.eulerAngles.y -= delta * 0.13（比车模的 0.16 慢一档，方屏正面有字，转太快读不清）。
+   - 和手势/开关的关系：applyPending() 建完场景后调 startSpinIfNeeded()；setIdleMotion(false) 会
+     stopSpin()，所以「三维展示」关掉时不会偷偷转；handlePan .began 里 dragging = true + stopSpin()，
+     松手后延时 1.2 秒再 startSpinIfNeeded()，避免刚拖完立刻自己转起来。dismantleUIView 里补
+     coordinator.stopSpin() 防定时器泄漏。
+   - 为什么用 Timer 而不是 SCNAction/repeats 动画：两台建模都是 isPlaying = false +
+     rendersContinuously = false 的按需渲染，只有关键帧驱动的持续动画才画得动，但那样会一直占 GPU；
+     改 node transform 本身就会触发重绘，所以用主 runloop 定时器驱动，静止时完全不画。
+   - SCNTransaction.completionBlock 是 nonisolated，在里面重启 main-actor 状态在严格并发下报错，
+     所以延时恢复用 Task { try? await Task.sleep(...) }（继承 MainActor 隔离）。
+
+5. 小组件布局上下空白
+   - GlimpseWidget 的中号组件原来是「外层 .scaleEffect(0.85) + 固定高度」，缩放后上下必然留白。
+     去掉 scaleEffect，controlTile/themeTile 的参数从 height: CGFloat 改成 stacked: Bool：
+     中号两个 tile 横向并排（HStack(spacing: 8) + .padding(6)，stacked: true 走竖排内容），
+     小号纵向两个（VStack(spacing: 6)，stacked: false 走横排内容）。
+   - tileLabel 按 stacked 分两种排法：竖排是图标 21pt + 文字 12pt、间距 7；横排是图标 17pt 放进
+     .frame(width: 22) + 文字 13pt + Spacer(minLength: 0) + .padding(.leading, 10)。两种都在外面
+     .frame(maxWidth: .infinity, maxHeight: .infinity)，圆角填充/描边不变 —— 让内容撑满 tile，
+     而不是靠缩放假装撑满。themeTile 的 @ViewBuilder 和 iOS 17 分支结构原样保留。
+
+仍需你在设备上判定的（构建只能证明编得过，证明不了好看）：车模下移的量够不够、#B8BDC2 这个银
+和你的实车是否对得上、方屏自转 0.13 rad/s 是快是慢、小组件在小号尺寸下文字有没有挤。
