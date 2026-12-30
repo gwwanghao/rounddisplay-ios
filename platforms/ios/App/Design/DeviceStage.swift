@@ -237,9 +237,6 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         material.transparency = 0.30
         material.transparencyMode = .dualLayer
         material.isDoubleSided = true
-        #if compiler(>=5.9)
-        material.writesToDepth = false
-        #endif
         return material
     }
 
@@ -552,9 +549,6 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         guard let font = UIFont(name: "HelveticaNeue", size: 10) else { return }
         let text = SCNText(string: string, extrusionDepth: 0.05)
         text.font = font
-        #if compiler(>=5.9)
-        text.isFlattened = true
-        #endif
         text.materials = [silk]
         let box = text.boundingBox
         let lo = box.min
@@ -604,7 +598,6 @@ final class DeviceSceneController: NSObject, UIGestureRecognizerDelegate {
         MainWatchdog.mark("stage show begin")
         let renderer = ImageRenderer(content: nativeFace(face))
         renderer.scale = 1
-        renderer.size = CGSize(width: RoundFace.canvas, height: RoundFace.canvas)
         renderer.isOpaque = true
         guard let image = renderer.uiImage else { return }
         MainWatchdog.mark("stage show rendered")

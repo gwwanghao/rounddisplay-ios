@@ -309,6 +309,7 @@ struct SystemServicesSettingsView: View {
 // MARK: - 设置行
 
 /// 车辆信息行尾：已连上就显示车型，没连上就显示 OBD 状态。
+@MainActor
 private func settingsVehicleSummary(_ model: AppModel) -> String {
     guard model.obd.status.isReady else { return "未连接" }
     let profile = model.vehicleProfile

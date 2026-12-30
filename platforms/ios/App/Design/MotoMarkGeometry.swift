@@ -65,7 +65,7 @@ enum MotoMarkGeometry {
     /// 半圆用两段四分之一贝塞尔拼：`addArc(center:)` 的方向参数在 y 向下的坐标里
     /// 极易写反，这里直接给切线，SDK 与编译器都没有歧义。
     static func routeCenterline() -> CGPath {
-        let path = CGMutablePath()
+        var path = CGMutablePath()
         path.move(to: p(11, 19))
         path.addLine(to: p(16.5, 19))
         addQuarter(&path, from: p(16.5, 19), fromTangent: right,
@@ -83,7 +83,7 @@ enum MotoMarkGeometry {
 
     /// 路线两端的空心圆点：中心线圆，描边后即设计稿里的圆环。
     static func dotsCenterline() -> CGPath {
-        let path = CGMutablePath()
+        var path = CGMutablePath()
         addDot(&path, at: p(5, 19), radius: dotRadius)
         addDot(&path, at: p(20, 5), radius: dotRadius)
         return path
