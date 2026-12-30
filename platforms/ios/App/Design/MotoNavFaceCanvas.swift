@@ -13,7 +13,7 @@ import SwiftUI
 ///             近档橙 0xFF7D18，底轨 0x292829）
 ///   · 车速    kSpeedY 32、48 号粗体，仅显示数字；有测速牌时整体左移 40px
 ///   · 测速牌  圆心 (kCx+52, 60)，黑底 r31 / 红环 r29 / 白面 r23
-///   · 车道条  kLaneY 78（无测速牌）/ 88（有），高 30，最大宽 260
+///   · 车道条  kLaneY 90（无测速牌）/ 100（有），高 30，最大宽 260
 ///   · 转向卡  arrow 84×60（近档）/ 60×50（远档），整组上移 kBadgeLift 40
 ///   · 路名    kRoadY 334，tint 0xDDDDDD
 ///   · 行程行  kTripY 404（方屏底部不再被圆边裁切），内边距 10/7，32 号字，尾部红绿灯灯箱 16×32
@@ -45,9 +45,13 @@ struct MotoNavFaceCanvas: View {
         static let camWhiteR: CGFloat = 23
         // 12-30 四轮：车道块整块上移（与墨黑同一诉求），并按墨黑的 60px 间距比例
         // 放宽单格上限，五车道不再挤在 210 里。
-        // 12-30 五轮：再上移 12（90 → 78 / 100 → 88），与墨黑那条 76 → 64 同步。
-        static let laneY: CGFloat = 78
-        static let laneYWithCam: CGFloat = 88
+        // 12-30 五轮：这版一度也跟墨黑同步再上移 12（90 → 78 / 100 → 88），核查后
+        // 撤回：测速牌圆心 62、外环 r31 → 底边 93，车道底板画在它之上，88 会把红环
+        // 下缘盖掉 5 px；无牌档 78 又只比 48 号车速字的墨迹底（约 74）留 4 px。用户
+        // 这轮只要求墨黑上移，墨彩维持四轮定稿的 90 / 100（红环底 93 与底板顶 100
+        // 之间还有 7 px 空档）。
+        static let laneY: CGFloat = 90
+        static let laneYWithCam: CGFloat = 100
         static let laneH: CGFloat = 30
         static let laneMaxW: CGFloat = 260
         static let roadY: CGFloat = 344
