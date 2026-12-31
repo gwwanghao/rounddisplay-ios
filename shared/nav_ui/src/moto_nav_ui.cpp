@@ -429,7 +429,7 @@ constexpr double px(double value) {
 // Keep this coordinate system independent from px(), whose 360-unit legacy is
 // still used by the speed, compass, music and camera pages.
 //
-// 12-31 十五轮：硬件换成 ESP-Mosaico（CO5300，480 x 480 方屏）后，参考稿的
+// 12-31 十三轮：硬件换成 ESP-Mosaico（CO5300，480 x 480 方屏）后，参考稿的
 // 466 空间不再等于面板物理像素。nd()/np() 因此按 480/466 等比折算，坐标、
 // 长度、半径一起放大：页面既不会贴在左上角留出一条 14px 的黑边，也不会像
 // 整幅位图放大那样糊掉。画到 480 栅格上仍然是一个设计像素对应一个面板像素
@@ -7891,7 +7891,7 @@ void update_speedometer(const moto_ui_state_t *state) {    // 主题在导航页
 // 边缘进度弧中线 r214、发丝轨 r203、三行歌词基线 y=192/238/283。
 // lv_arc 的弧带画在 [半径-线宽, 半径]，所以取 434px（半径 217）让 6/7px 带宽
 // 正好压在 211..217，中线≈214；对象居中后圆心落在 (233,233)。
-// 下面这组仍是 466 参考稿（ui设计/播放器-*）的 1:1 值，12-31 十五轮起在定义处
+// 下面这组仍是 466 参考稿（ui设计/播放器-*）的 1:1 值，12-31 十三轮起在定义处
 // 过一次 nd()/nps() 折算到 480 画布：圆心 233→240、外环 464→478、弧 434→447。
 // 歌词用 transform_zoom 画，字号不随面板变，只跟着中心走。
 constexpr int kMusicCenter = nd(233);
