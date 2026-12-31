@@ -4,7 +4,7 @@ import UIKit
 /// 方屏「非导航页」的手机侧画布：车速、音乐、车辆姿态、等待页。
 ///
 /// 三份设计稿（桌面 乐鑫-车速设计 / 乐鑫-音乐页面设计 / 乐鑫-车辆姿态设计）是
-/// HTML+SVG 定稿，这里按稿内数值逐条搬到 480×480 栅格上，用于首页「固件模拟」
+/// HTML+SVG 定稿，这里按稿内数值逐条搬到 480×480 栅格上，用于首页「设备模拟」
 /// 里的镜像预览。数值出处写在每一段注释里，改动必须同步设备侧
 /// （`shared/nav_ui`）与设计稿，不要只改一头。
 ///
@@ -1418,7 +1418,7 @@ enum SquareSettingsPopup: String, Equatable {
 }
 
 /// 设置页数据：固件 `create_settings_page` 那九行一一对应（三组 4/3/2）。
-/// 设备侧的值来自 BLE 下发与本地持久化，这里镜像同样一组字段给「固件模拟」用；
+/// 设备侧的值来自 BLE 下发与本地持久化，这里镜像同样一组字段给「设备模拟」用；
 /// 文案与 `settings_value_text` 保持一致，改一边记得同步另一边。
 struct SquareSettingsFace: Equatable {
     var clockText = "10:24"
@@ -1438,7 +1438,7 @@ struct SquareSettingsFace: Equatable {
     var rebootText = "点击重启"
     var popup: SquareSettingsPopup?
     /// 列表已经滚掉的那一段高度（px），0 = 停在顶部。画布按这个值裁着画，
-    /// 谁在动它由调用方决定：固件侧是 LVGL 自己滚，手机端「固件模拟」由脚本滚。
+    /// 谁在动它由调用方决定：固件侧是 LVGL 自己滚，手机端「设备模拟」由脚本滚。
     var listScroll: CGFloat = 0
 
     var vehicleText: String { vehicleConnected ? "已连接" : "未连接" }
@@ -1489,7 +1489,7 @@ struct SquareSettingsCanvas: View {
         .clipShape(RoundedRectangle(cornerRadius: SquarePaint.corner, style: .continuous))
     }
 
-    /// 十四轮-3：这一段原来是 `ScrollView`。固件模拟页的屏内画面是整屏喂给
+    /// 十四轮-3：这一段原来是 `ScrollView`。设备模拟页的屏内画面是整屏喂给
     /// `ImageRenderer` 做一次离屏快照的（`SquarePanelNative` 注释里那套），ScrollView
     /// 在这种单趟渲染里没有第二趟布局，内容根本画不出来——用户看到的「设置页面看不到
     /// 设置项」就是这条。九项本来也只靠"滚"多看两三项，改成裁剪 + 位移之后滚动量由

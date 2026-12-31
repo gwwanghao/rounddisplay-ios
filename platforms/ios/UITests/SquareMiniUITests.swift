@@ -279,7 +279,7 @@ final class SquareMiniUITests: XCTestCase {
 
     func testBuiltInNavigationDemoStarts() throws {
         let app = XCUIApplication()
-        // 十四轮-4：一级菜单里的「演示导航」入口已删（和固件模拟页导航屏重叠），
+        // 十四轮-4：一级菜单里的「演示导航」入口已删（和设备模拟页导航屏重叠），
         // 演示会话改由 DEBUG 启动参数直接起。
         app.launchArguments = ["--moto-demo-on-launch"]
         app.launch()

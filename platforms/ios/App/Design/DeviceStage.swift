@@ -5,7 +5,7 @@ import UIKit
 ///
 /// 外壳本体（机身、玻璃、丝印、端子、按键、背板）已经按
 /// `ESP-Mosaico_3D/成品整机_模型` 的官方整机建模重建，抽到了
-/// `MosaicoShellStage` 里，固件模拟页用的是同一份几何。这里只负责把设备
+/// `MosaicoShellStage` 里，设备模拟页用的是同一份几何。这里只负责把设备
 /// 正在显示的那一屏喂给外壳，并保留原来的无障碍描述。
 struct DeviceStage: View {
     var face: RoundFace

@@ -108,6 +108,8 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     private let cameraNode = SCNNode()
     private let turntable = SCNNode()
     private weak var sceneView: SCNView?
+    /// applyReflectionChannel 复用同一张合成的立方体，不再另算一份。
+    private var envFaces: [UIImage] = []
     private let onUnavailable: () -> Void
 
     private var yaw: Float = 0.62
@@ -205,6 +207,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                 return
             }
             if let faces = outcome.environment {
+                self.envFaces = faces
                 self.scene.lightingEnvironment.contents = faces
                 // 12-31 八轮：1.45 → 0.45（用户指定）。模型交付说明本来就把
                 // lightingEnvironment.intensity 的可用区间写在 0.8~1.0，1.45 是四轮删掉定向光
@@ -262,6 +265,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         }
         retintBodyPaint(model)
         polishGlass(model)
+        applyReflectionChannel(model)
         turntable.addChildNode(model)
     }
 
@@ -274,6 +278,10 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// 照片里车身的**阴影面**一个亮度（work/ref/c5x_c.jpg 机盖亮度 p5/p25/p50 =
     /// 135/152/174、侧围 101/151/171），受光面本该到 254，所以看起来「银的地方不够亮」。
     /// 抬到官方 #B7BBC0（均值 187）之后正好落在照片的中位到上四分位之间。
+    ///
+    /// 12-31 十五轮修正：上面那句「其余三件保持模型导出的亮银值」是错的根因 —— 保持
+    /// 原值不等于亮，0.500/0.687 这两档反射到的天空本来就被压得很暗，所以轮毂和镀铬
+    /// 连发四轮「还是发暗」。窗口改成 0.44 起分三档，见下面的分档实现。
     /// 注意重刷要幂等：色值均值 0.735 仍在下面 0.72~0.85 的窗口里（缓存的 clone 会二次
     /// 进入本函数），色差 0.035 也没超过 0.06，所以第二遍命中后写的还是同一个颜色。
     ///
@@ -290,6 +298,8 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// polishGlass，那边的金属度是 0）。
     private func retintBodyPaint(_ root: SCNNode) {
         let silver = UIColor(red: 183.0 / 255, green: 187.0 / 255, blue: 192.0 / 255, alpha: 1)
+        let chrome = UIColor(red: 207.0 / 255, green: 211.0 / 255, blue: 216.0 / 255, alpha: 1)
+        let rubber = UIColor(red: 44.0 / 255, green: 46.0 / 255, blue: 50.0 / 255, alpha: 1)
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {
@@ -299,9 +309,28 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                 let metal = (material.metalness.contents as? CGFloat) ?? 0
                 let rough = (material.roughness.contents as? CGFloat) ?? 1
                 let bright = (r + g + b) / 3
-                guard metal >= 0.9, rough <= 0.20, bright > 0.72, bright < 0.85,
-                      max(r, g, b) - min(r, g, b) <= 0.06 else { continue }
-                material.diffuse.contents = silver
+                guard metal >= 0.85, max(r, g, b) - min(r, g, b) <= 0.06 else { continue }
+                if metal >= 0.9, rough <= 0.20 {
+                    // 0.44~0.62 侧裙蒙皮、0.62~0.72 轮毂与镀铬条、0.72~0.80 车顶外壳。
+                    // 中间那档给 #CFD3D8 是因为轮毂/镀铬反射的是位置更暗的侧向天空，
+                    // 同色值反而比外壳暗一截；离线复算分区中位数 轮毂 19→142、
+                    // 镀铬 22→148、侧裙 32→159（实车照片侧围 p50 171）。
+                    // 窗口全部写死上下界 + 绝对值 = 幂等：#B7BBC0 均值 0.735 回到第一档，
+                    // #CFD3D8 均值 0.829 落在所有窗口之外，缓存 clone 二次进入不会被改第二遍。
+                    if bright >= 0.72, bright < 0.80 {
+                        material.diffuse.contents = silver
+                    } else if bright >= 0.62, bright < 0.72 {
+                        material.diffuse.contents = chrome
+                    } else if bright >= 0.44, bright < 0.62 {
+                        material.diffuse.contents = silver
+                    }
+                } else if metal >= 0.85, rough <= 0.40, bright < 0.02 {
+                    // 轮胎在模型里是 metal 0.9 + diffuse 纯黑，反射不到天空所以是死黑
+                    // （照片里轮胎 p50 约 30）。改哑光深灰走漫反射，不再吃镜面。
+                    material.diffuse.contents = rubber
+                    material.metalness.contents = CGFloat(0.2)
+                    material.roughness.contents = CGFloat(0.62)
+                }
             }
         }
     }
@@ -314,7 +343,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// SceneKit 里把顶棚灯糊成一整片奶白（照片里玻璃的镜面高光是一条硬边白带），
     /// 二是 opacity 0.5 左右让车内浅色内饰透出来，把挡风抬成灰蓝。实车照片
     /// （work/ref/c5x_c.jpg）挡风亮度 p50 = 44、侧窗 39，比车身阴影面还暗一档，
-    /// 所以这里把 roughness 收到 0.02、transparency 降到 0.38（比原来的 0.51~0.55
+    /// 所以这里把 roughness 收到 0.02、transparency 降到 0.32（比原来的 0.51~0.55
     /// 更透，透出来的是深色车内），漫反射压到接近纯黑避免再吃一次环境光。
     /// 命中条件要求「本来就半透明 + 非金属 + 低粗糙 + 深色」，镀铬/车身（metal 1）、
     /// 黑饰条 Material_26（rough 0.28、不透明）、轮胎（metal 0.9）都进不来。
@@ -335,7 +364,45 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                 material.diffuse.contents = UIColor(red: 0.02, green: 0.02, blue: 0.03, alpha: 1)
                 material.metalness.contents = CGFloat(0)
                 material.roughness.contents = CGFloat(0.02)
-                material.transparency = 0.38
+                material.transparency = 0.32
+            }
+        }
+    }
+
+    /// 十五轮新增：给金属单开一条 reflection 通道，绕开环境光的天花板。
+    /// 十四轮把这条链算到底：贴图是 8bit（峰值只能存到线性 1.0）×
+    /// `lightingEnvironment.intensity` 0.45（八轮用户钉死）× 金属自身的银色色调，三层乘完
+    /// 侧面只到 sRGB 50~80。也就是说"亮度加不上去"不是参数不够大，是这条路封顶了，
+    /// 而抬 intensity 和换 HDR 都要动用户定过的东西。`material.reflection.contents`
+    /// 独立于 lightingEnvironment、自带 reflection.intensity，于是车身/镀铬给 2.6、
+    /// 玻璃给 0.72、其余金属 1.8，非金属一律不接管（继续吃 0.45 那条路，黑饰条 p50 37、
+    /// 内饰 27 都还压得住，不会回到八轮之前的「蒙白雾」）。
+    /// 未命中的显式清空 + 全写绝对值，缓存 clone 二次进入结果不变。
+    private func applyReflectionChannel(_ root: SCNNode) {
+        guard envFaces.count == 6 else { return }
+        let faces = envFaces
+        root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for material in geometry.materials {
+                guard let color = material.diffuse.contents as? UIColor else { continue }
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
+                let metal = (material.metalness.contents as? CGFloat) ?? 0
+                let rough = (material.roughness.contents as? CGFloat) ?? 1
+                let bright = (r + g + b) / 3
+                let neutral = max(r, g, b) - min(r, g, b) <= 0.06
+                material.reflection.contents = nil
+                if metal >= 0.9, rough <= 0.20, bright >= 0.44, neutral {
+                    material.reflection.contents = faces
+                    material.reflection.intensity = 2.6
+                } else if metal < 0.3, rough <= 0.20, bright < 0.25,
+                          min(a, CGFloat(material.transparency)) < 0.99 {
+                    material.reflection.contents = faces
+                    material.reflection.intensity = 0.72
+                } else if metal >= 0.85 {
+                    material.reflection.contents = faces
+                    material.reflection.intensity = 1.8
+                }
             }
         }
     }
@@ -448,6 +515,10 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// 再往照片那种亮度走只有两条路，都动到了用户定过的东西，等用户点头再做：
     ///   · `lightingEnvironment.intensity` 从 0.45 抬回 1.0 上下（八轮就是因为它才发雾）；
     ///   · 环境贴图换成浮点/HDR（现在这张是 8bit，灯的峰值被 255 卡死）。
+    /// 12-31 十五轮：这两条都没动，改走第三条 —— 侧面反射到的天空基底再抬一档
+    /// （0.130 → 0.400，渐变 0.620 → 0.320 补回落差，总峰值不变），同时用
+    /// applyReflectionChannel 给金属单独接一条不受 0.45 限制的反射通道；地平线冷色带
+    /// 从 0.15 收回 0.10。顶棚灯和两条竖灯的增益保持十四轮的值。
     private static func studioCubeMap(size: Int) -> [UIImage] {
         // 面顺序必须是 +X -X +Y -Y +Z -Z
         let dirs: [(CGFloat, CGFloat) -> (CGFloat, CGFloat, CGFloat)] = [
@@ -495,9 +566,9 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         // 0.130 + 0.620/0.660/0.740 —— 车身侧面反射的正是这一段，8bit 顶棚灯的峰值
         // 再高也照不到侧围，只有把天空基底与渐变抬起来侧围才亮得起来。
         let t = max(0, min(1, (dy + 1) * 0.5))
-        var r = 0.130 + 0.620 * t * t
-        var g = 0.134 + 0.660 * t * t
-        var b = 0.146 + 0.740 * t * t
+        var r = 0.400 + 0.320 * t * t
+        var g = 0.410 + 0.350 * t * t
+        var b = 0.430 + 0.400 * t * t
 
         // 顶棚主柔光箱：起亮位置 0.57 → 0.48，白区更宽（增益本来就编码到饱和，
         // 抬增益没有意义，扩面积才有）。车身上的反光仍是一条边界清楚的白带。
@@ -506,7 +577,7 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
 
         // 地平线冷色反光带：0.12 → 0.15。这条带正好落在车身侧面（视线水平方向），
         // 上一版把整个侧围提成蓝灰，是「不够亮又发雾」的另一半原因，所以只跟着一动。
-        let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.15
+        let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.10
         r += horizon * 0.8; g += horizon * 0.95; b += horizon * 1.15
 
         // 两侧竖条灯（车身长边的高光来源）：σ 0.14 → 0.17、增益 1.85 → 2.60、下沿

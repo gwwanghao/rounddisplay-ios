@@ -42,7 +42,7 @@ struct LiveDeviceStage: View {
     var use3D = false
 
     @State private var face: RoundFace?
-    /// 外壳配色，和首页 hero、固件模拟页共用 `squaredisplay.ShellColor`。
+    /// 外壳配色，和首页 hero、设备模拟页共用 `squaredisplay.ShellColor`。
     @AppStorage(MosaicoShellColor.defaultsKey) private var shellRaw = MosaicoShellColor.black.rawValue
 
     private var shellColor: MosaicoShellColor {

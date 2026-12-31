@@ -83,6 +83,9 @@ struct RoundFace: Equatable {
         /// 主题缩略预览专用：0…3 选设计稿 S1…S4 的固定路径与底图，-1 = 全实时数据。
         /// 演示导航不再写这个字段（见 applyDemoGuidance），预览才会跟着模拟位置走。
         var demoState: Int = -1
+        /// 十五轮：底图沿行进方向下推的像素数，只有「设备模拟」那页的演示脚本会写
+        /// （demoState ≥ 0 时画布走设计稿那张固定缩略图，读不到它），真实导航恒为 0。
+        var mapScrollPx: CGFloat = 0
     }
 
     enum Content: Equatable {
@@ -880,7 +883,11 @@ struct RoundFaceCanvas: View {
 
     /// 墨黑 decorative street grid (gen.js `mapBg`, seed 1: rotate -7°, skew
     /// 26 / -14, majors v[1,4] h[2]); 街景使用放大的浅色街区和深色道路。
-    private var staticMap: some View {
+    ///
+    /// 十五轮：`scroll` 是底图下推的像素数。这张网格纵向周期正好 70px，所以取模后
+    /// 无缝，横线与街区多画上下各一行就不会露白；不传（真实导航）时和以前逐像素相同。
+    /// 上面 `usesStreetLayout` 那一支两个主题现在都进不去（该标志恒为 false），没接滚动。
+    private func staticMap(scroll: CGFloat) -> some View {
         Canvas { context, _ in
             var ctx = context
             if theme.usesStreetLayout {
@@ -926,7 +933,10 @@ struct RoundFaceCanvas: View {
             ctx.rotate(by: .degrees(-7))
             ctx.translateBy(x: -240, y: -240)
             let v: [CGFloat] = [70, 140, 210, 280, 350, 420]
-            let h: [CGFloat] = [64, 134, 204, 274, 344, 414]
+            let step: CGFloat = 70
+            let phase = scroll.truncatingRemainder(dividingBy: step)
+            // 原来只有 k = 0…5 六行（64…414），现在首尾各多一行，滚起来不露空白。
+            let h: [CGFloat] = (-1 ... 6).map { 64 + CGFloat($0) * step + phase }
             for i in 0 ..< v.count - 1 {
                 for j in 0 ..< h.count - 1 {
                     let rect = CGRect(x: v[i] + 5, y: h[j] + 5,
@@ -937,7 +947,7 @@ struct RoundFaceCanvas: View {
                 }
             }
             let vMajor: [Int] = [1, 4]
-            let hMajor: [Int] = [2]
+            let hMajor: [Int] = [3]   // 数组多了一行，原来第 2 行现在是第 3 行
             for i in v.indices {
                 var path = Path()
                 path.move(to: CGPoint(x: v[i], y: -40))
@@ -960,8 +970,12 @@ struct RoundFaceCanvas: View {
                 CGRect(x: 296, y: 290, width: 40, height: 40),
                 CGRect(x: 156, y: 360, width: 40, height: 40),
             ]
+            // POI 跟着街区同速走。周期取 8 格（560px），出屏底才从顶上回来，看不到跳。
+            let wrap = step * 8
             for poi in pois {
-                ctx.fill(Path(roundedRect: poi, cornerRadius: 3),
+                let y = (poi.minY + scroll).truncatingRemainder(dividingBy: wrap) - 40
+                let moved = CGRect(x: poi.minX, y: y, width: poi.width, height: poi.height)
+                ctx.fill(Path(roundedRect: moved, cornerRadius: 3),
                          with: .color(P.blockEdge))
             }
         }
@@ -974,14 +988,14 @@ struct RoundFaceCanvas: View {
             ZStack {
                 P.bg0
                 if ride.demoState >= 0 || ride.mapRoads.isEmpty {
-                    staticMap
+                    staticMap(scroll: ride.mapScrollPx)
                 } else {
                     liveMap(ride)
                 }
             }
             .frame(width: RoundFace.canvas, height: RoundFace.canvas)
         } else if ride.demoState >= 0 || ride.mapRoads.isEmpty {
-            staticMap
+            staticMap(scroll: ride.mapScrollPx)
         } else {
             liveMap(ride)
         }

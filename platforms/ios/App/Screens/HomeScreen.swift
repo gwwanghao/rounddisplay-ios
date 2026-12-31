@@ -16,7 +16,7 @@ struct HomeScreen: View {
     /// hero 顶部展示哪一台建模：false = 3D 方屏，true = 3D 凡尔赛 C5 X 车模。
     @AppStorage("squaredisplay.HomeStageCar") private var showsCarStage = false
     /// 方屏外壳配色（白壳 / 黑壳），只在 hero 是方屏时生效。存原始值，
-    /// 「我的方屏」详情页和固件模拟页读同一个键。
+    /// 「我的方屏」详情页和设备模拟页读同一个键。
     @AppStorage(MosaicoShellColor.defaultsKey) private var shellRaw = MosaicoShellColor.black.rawValue
 
     private var shellColorBinding: Binding<MosaicoShellColor> {

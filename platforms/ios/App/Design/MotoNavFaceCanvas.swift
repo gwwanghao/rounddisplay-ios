@@ -202,12 +202,18 @@ struct MotoNavFaceCanvas: View {
                                                   lineCap: .round, lineJoin: .round))
             }
             if ride.mapRoads.isEmpty {
-                let hint: [[CGPoint]] = [
-                    [CGPoint(x: 0, y: 155), CGPoint(x: 480, y: 124)],
-                    [CGPoint(x: 124, y: 0), CGPoint(x: 155, y: 480)],
-                    [CGPoint(x: 350, y: 0), CGPoint(x: 320, y: 480)],
-                    [CGPoint(x: 0, y: 310), CGPoint(x: 480, y: 289)],
-                ]
+                // 12-31（十五轮）：横的那两条示意路改成跟着 `mapScrollPx` 下滚。
+                // 原来是 4 条写死的线，演示页的路径动起来了、底图却仍是静止的，
+                // 看着还是「画面不会动」。纵向两条与行进方向平行，按地图常识不滚。
+                // 横向周期取原两条的间距 155px，上下各多画一条，滚起来不露空白。
+                let step: CGFloat = 155
+                let phase = ride.mapScrollPx.truncatingRemainder(dividingBy: step)
+                var hint: [[CGPoint]] = (-1 ... 2).map { k in
+                    let dy = CGFloat(k) * step + phase
+                    return [CGPoint(x: 0, y: 155 + dy), CGPoint(x: 480, y: 124 + dy)]
+                }
+                hint.append([CGPoint(x: 124, y: 0), CGPoint(x: 155, y: 480)])
+                hint.append([CGPoint(x: 350, y: 0), CGPoint(x: 320, y: 480)])
                 for line in hint {
                     var path = Path()
                     path.addLines(line)

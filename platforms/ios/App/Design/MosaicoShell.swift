@@ -12,12 +12,12 @@ enum MosaicoShellColor: String, CaseIterable, Identifiable {
     var title: String { self == .white ? "白壳" : "黑壳" }
     var shortTitle: String { self == .white ? "白" : "黑" }
 
-    /// 首页 hero、我的方屏、固件模拟页共用同一个键（调用方用 `@AppStorage`
+    /// 首页 hero、我的方屏、设备模拟页共用同一个键（调用方用 `@AppStorage`
     /// 读原始值）。纯手机端展示设置，不下发固件（方屏本身没有外壳配色概念）。
     static let defaultsKey = "squaredisplay.ShellColor"
 }
 
-/// ESP-Mosaico 整机 3D 外壳。首页 hero、我的方屏和固件模拟页共用这一份几何，
+/// ESP-Mosaico 整机 3D 外壳。首页 hero、我的方屏和设备模拟页共用这一份几何，
 /// 屏内内容由调用方给（`panel`），按 `paintInterval` 快照成自发光贴图。
 ///
 /// 几何、材质与细节全部照 `ESP-Mosaico_3D/成品整机_模型/mosaico_build.html`
@@ -26,7 +26,7 @@ enum MosaicoShellColor: String, CaseIterable, Identifiable {
 /// 的正对取景里被透视压成了"一摞砖"，十二轮-3 按观感压到 10.6 mm。
 ///
 /// `frontOnly = true` 时只给正视图：不装拖动手势、不空转、不做浮动，屏内快照
-/// 也不走淡入交叉溶解——固件模拟页要的是"盯着屏幕看逻辑"，省下的都是帧。
+/// 也不走淡入交叉溶解——设备模拟页要的是"盯着屏幕看逻辑"，省下的都是帧。
 struct MosaicoShellStage: View {
     /// 480 × 480 原生栅格的屏内内容，调用方自己加 `.frame` 与裁角。
     let panel: AnyView
@@ -39,7 +39,7 @@ struct MosaicoShellStage: View {
     /// 屏内快照的最小间隔（秒）。动画页要更跟手就调小。
     var paintInterval: TimeInterval = 1.2
     var stageLabel = "Mosaico 方屏"
-    /// 只展示正视角度（固件模拟页用）。
+    /// 只展示正视角度（设备模拟页用）。
     var frontOnly = false
 
     var body: some View {
@@ -88,7 +88,7 @@ private struct ShellSceneView: UIViewRepresentable {
         view.isOpaque = false
         view.antialiasingMode = frontOnly ? .none : .multisampling4X
         // SceneKit draws on changes. A drag raises the frame-rate ceiling.
-        // 十四轮-2：正视图这一档原来压在 20，为的是给屏内快照省帧；固件模拟页现在按
+        // 十四轮-2：正视图这一档原来压在 20，为的是给屏内快照省帧；设备模拟页现在按
         // 60Hz 出快照，任何低于它的上限都会把帧并掉，看起来又变成跳。整机渲染只在标脏
         // 的那一帧发生（isPlaying / rendersContinuously 都是 false），抬到 60 不空转。
         view.preferredFramesPerSecond = 60

@@ -1,7 +1,7 @@
 import Foundation
 import MotoNavigationCore
 
-/// 方屏天气页的一天。只给手机侧（固件模拟的今日概览/四日列表）用：
+/// 方屏天气页的一天。只给手机侧（设备模拟的今日概览/四日列表）用：
 /// BLE 0x26 里没有多日字段，这些值不会下发到方屏。
 struct RoundWeatherDaily: Equatable {
     /// 中文短日期："今天" / "明天" / "周五"。
