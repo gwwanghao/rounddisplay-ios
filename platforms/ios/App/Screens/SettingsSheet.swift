@@ -61,7 +61,7 @@ struct HomeSettingsCards: View {
 
 // MARK: - 一级菜单的二级页
 
-/// 方屏本身：页面、开机画面、亮度、主题与自定义图标。
+/// 方屏本身：页面、开机画面、亮度、主题。（「自定义系统图标」八轮已移除）
 struct SquareDisplaySettingsView: View {
     @ObservedObject var model: AppModel
 
@@ -98,6 +98,14 @@ struct SquareDisplaySettingsView: View {
                     settingsEntryRow("首页设置", systemImage: "square.stack", value: pagesSummary)
                 }
                 .accessibilityIdentifier("display-page-settings")
+                // 12-31（八轮-3）：不连方屏也能验页面逻辑。外壳是官方整机建模，
+                // 屏内是固件那几页画布，数据全预制。
+                NavigationLink {
+                    DisplaySimulatorView(model: model)
+                } label: {
+                    settingsEntryRow("固件模拟", systemImage: "square.grid.3x1.below.line.grid.1x2")
+                }
+                .accessibilityIdentifier("display-simulator")
                 NavigationLink {
                     BootLogoView(model: model)
                 } label: {
@@ -131,13 +139,6 @@ struct SquareDisplaySettingsView: View {
                 }
                 .padding(16)
                 .motoCard()
-                NavigationLink {
-                    CustomIconSettingsView(model: model)
-                } label: {
-                    settingsEntryRow("自定义系统图标", systemImage: "square.grid.2x2",
-                                     value: "\(uploadedIconCount)/5")
-                }
-                .accessibilityIdentifier("custom-icon-settings")
             }
             .padding(.horizontal, Moto.gutter)
             .padding(.top, 8)
@@ -154,13 +155,6 @@ struct SquareDisplaySettingsView: View {
         return "\(model.displayThemeName) · \(visible.count + 1) 页"
     }
 
-    /// 选中那一组已放好的入口图标数，显示在「自定义系统图标」行尾。
-    private var uploadedIconCount: Int {
-        (0 ..< CustomAssetStore.iconSlotCount)
-            .filter { CustomAssetStore.hasIcon(group: CustomAssetStore.selectedGroup,
-                                               slot: $0) }
-            .count
-    }
 }
 
 /// 算路与方屏导航显示：导航方式、车速、车速页时间与地图。

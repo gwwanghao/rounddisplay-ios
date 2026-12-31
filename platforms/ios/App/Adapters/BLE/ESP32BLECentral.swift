@@ -847,6 +847,20 @@ struct BLEMapSceneDelivery {
     }
 }
 
+/// 车辆姿态页（AttitudeInfo 0x30）的一次采样，手机端把 CoreMotion 的角度和
+/// 定位的海拔/升速率合成一份再下发。nil / has* = false 表示该项没有有效值，
+/// 方屏据此留空而不是画 0（画 0 会让人以为车是平的、海拔在海平面）。
+struct SquareAttitudeSample: Equatable {
+    var rollDeg: Double = 0
+    var pitchDeg: Double = 0
+    var altitudeM: Double?
+    var vsiMPerMin: Double = 0
+    /// 水平定位精度（米）。nil = 没有定位，下发 0xFF 让方屏把 GPS 框留空。
+    var accuracyM: Double?
+    var hasFix = false
+    var hasMotion = false
+}
+
 @MainActor
 final class ESP32BLECentral: NSObject {
     // UUIDs belong to the CoreBluetooth transport adapter; the byte format is
@@ -1381,6 +1395,10 @@ final class ESP32BLECentral: NSObject {
     /// 车辆信息（OBD）快照：整体覆盖，只留最新一份；开关单独存。
     private var pendingObd: RoundObdSnapshot?
     private var obdPageEnabled = true
+    /// 车辆姿态（0x30）：5 Hz 的高频量，断连时只留最新一份；开关单独存，
+    /// 因为关掉后必须真的再发一条 page_enabled=0 让固件把页摘出去。
+    private var pendingAttitude: SquareAttitudeSample?
+    private var attitudePageEnabled = true
     private var lastDemoAheadGuidance: PhoneAheadGuidance?
     private var mapSceneDelivery = BLEMapSceneDelivery()
     private var mapSceneFinalFrame: Data?
@@ -2085,6 +2103,15 @@ final class ESP32BLECentral: NSObject {
         pendingObd = snapshot
         obdPageEnabled = pageEnabled
         flushPendingObd()
+    }
+
+    /// 车辆姿态（0x30）：姿态页 5 Hz 一帧，整体覆盖只留最新一份。开关同样跟着
+    /// 每帧走，所以「首页展示项」里取消勾选时也要真的发一条，固件才把页摘掉。
+    /// 老固件收到未知消息类型是静默丢弃，因此不需要能力位门控（和 0x2F 同理）。
+    func sendAttitude(_ sample: SquareAttitudeSample, pageEnabled: Bool) {
+        pendingAttitude = sample
+        attitudePageEnabled = pageEnabled
+        flushPendingAttitude()
     }
 
     /// Average-speed (区间测速) zone overlay for the square display's classic
@@ -2936,6 +2963,7 @@ final class ESP32BLECentral: NSObject {
                 flushPendingWeather()
                 flushPendingLyricStyle()
                 flushPendingObd()
+                flushPendingAttitude()
             }
         } catch {
             recoverFromTransportError(error.localizedDescription)
@@ -3035,6 +3063,7 @@ final class ESP32BLECentral: NSObject {
         pendingWeather = nil
         pendingLyricStyle = nil
         pendingObd = nil
+        pendingAttitude = nil
         phoneToDeviceCharacteristic = nil
         deviceToPhoneCharacteristic = nil
         codec = nil
@@ -3568,6 +3597,47 @@ final class ESP32BLECentral: NSObject {
         } catch {
             // 写失败留到下一次 ready 再补。
             pendingObd = snapshot
+            recoverFromTransportError(error.localizedDescription)
+        }
+    }
+
+    private func flushPendingAttitude() {
+        guard protocolReady, let codec, let sample = pendingAttitude else { return }
+
+        pendingAttitude = nil
+        // 编码器对越界是钳住而不是报错（见 MotoBLEProtocolBridge.mm:1443），但 NaN
+        // 钳不住；先把量纲换算并夹到 int16 量程外一点点，Double→Int 才不会溢出崩溃。
+        func tenths(_ value: Double) -> Int16 {
+            guard value.isFinite else { return 0 }
+            let scaled = min(40_000, max(-40_000, value * 10))
+            return Int16(clamping: Int(scaled.rounded()))
+        }
+        let altitude: Int16 = {
+            guard sample.hasFix, let value = sample.altitudeM, value.isFinite else { return 0 }
+            let metres = min(32_000, max(-32_000, value))
+            return Int16(clamping: Int(metres.rounded()))
+        }()
+        // 0xFF = 未知，和协议里的 kAttitudeAccuracyUnknown 对齐。精度取整后超过
+        // 254 m 的定位基本没法用，一律按「未知」发，免得方屏画出 ±255m 的假满格。
+        let accuracy: UInt8 = {
+            guard sample.hasFix, let value = sample.accuracyM, value.isFinite,
+                  value >= 0, value <= 254 else { return 0xFF }
+            return UInt8(value.rounded())
+        }()
+        do {
+            try send(codec.encodeAttitudeInfoPageEnabled(
+                attitudePageEnabled ? 1 : 0,
+                hasFix: sample.hasFix ? 1 : 0,
+                hasMotion: sample.hasMotion ? 1 : 0,
+                roll01Deg: tenths(sample.rollDeg),
+                pitch01Deg: tenths(sample.pitchDeg),
+                altitudeM: altitude,
+                vsi01Mpm: tenths(sample.vsiMPerMin),
+                accuracyM: accuracy
+            ))
+        } catch {
+            // 姿态是连续量，丢一帧下一帧就补上了，不必重连。
+            pendingAttitude = sample
             recoverFromTransportError(error.localizedDescription)
         }
     }

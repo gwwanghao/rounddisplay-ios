@@ -2,10 +2,10 @@ import AVFoundation
 import Foundation
 import UIKit
 
-/// 手机端保存的自定义资产：图标组（最多 3 组 × 6 个入口图标）与表情视频（3 槽）。
+/// 手机端保存的自定义资产：表情视频（3 槽）。
 ///
-/// 图标组：每组含 6 张 200×200 静态 RGB565 图，对应 设置/音乐/导航/等待链接/天气/车辆信息。
-/// 组内每个槽可单独上传；一组准备好后整体推送到方屏（selected=1 表示当前应用组）。
+/// 12-31 八轮：「自定义系统图标」（3 组 × 6 个入口图标的存储、选图与推送）已从 App 删除，
+/// 协议 0x28 的 category=0（图标组）通道本身保留，只是 App 端不再往里写。
 /// 表情视频：3 个槽，每个是一段不超过 5 秒视频抽出的 128×128 RGB565 帧序列
 /// （50 帧 @ 10fps），方屏播放时整层放大铺满 466 的面板
 /// （协议 kCustomAssetFaceSide / kCustomAssetMaxFrames）。
@@ -13,9 +13,6 @@ import UIKit
 /// 帧数据、预览图与视频原件落在 Application Support，元信息存 UserDefaults，
 /// 结构与 CarouselStore 一致，抽帧直接复用 CarouselStore.rgb565。
 enum CustomAssetStore {
-    static let iconSlotNames = ["设置", "音乐", "导航", "等待链接", "天气", "车辆信息"]
-    static let iconSlotCount = 6       // 设置/音乐/导航/等待链接/天气/车辆信息
-    static let groupCount = 3          // 最多预上传 3 组图标
     static let faceCount = 3           // 表情页 3 段视频
 
     private static var root: URL? {
@@ -28,68 +25,11 @@ enum CustomAssetStore {
         return url
     }
 
-    private static func iconDirectory(group: Int, slot: Int) -> URL? {
-        guard let root, group >= 0, group < groupCount,
-              slot >= 0, slot < iconSlotCount else { return nil }
-        let url = root.appendingPathComponent("icon_g\(group)_s\(slot)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     private static func faceDirectory(_ slot: Int) -> URL? {
         guard let root, slot >= 0, slot < faceCount else { return nil }
         let url = root.appendingPathComponent("face\(slot)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
-    }
-
-    // MARK: - 图标组
-
-    /// 某组某槽是否已有自定义图标。
-    static func hasIcon(group: Int, slot: Int) -> Bool {
-        guard let dir = iconDirectory(group: group, slot: slot) else { return false }
-        return FileManager.default.fileExists(atPath: dir.appendingPathComponent("frame.rgb565").path)
-    }
-
-    static func iconFrames(group: Int, slot: Int) -> Data? {
-        guard let dir = iconDirectory(group: group, slot: slot) else { return nil }
-        return try? Data(contentsOf: dir.appendingPathComponent("frame.rgb565"))
-    }
-
-    static func iconPreview(group: Int, slot: Int) -> UIImage? {
-        guard let dir = iconDirectory(group: group, slot: slot) else { return nil }
-        return UIImage(contentsOfFile: dir.appendingPathComponent("preview.jpg").path)
-    }
-
-    /// 保存一组里某个槽的静态图标（单帧 200×200 RGB565）。
-    static func saveIcon(group: Int, slot: Int, frames: Data, preview: UIImage) {
-        guard let dir = iconDirectory(group: group, slot: slot) else { return }
-        try? frames.write(to: dir.appendingPathComponent("frame.rgb565"), options: .atomic)
-        if let jpeg = preview.jpegData(compressionQuality: 0.9) {
-            try? jpeg.write(to: dir.appendingPathComponent("preview.jpg"), options: .atomic)
-        }
-    }
-
-    static func clearIcon(group: Int, slot: Int) {
-        guard let dir = iconDirectory(group: group, slot: slot) else { return }
-        try? FileManager.default.removeItem(at: dir)
-    }
-
-    /// 一组是否至少上传了一个图标。
-    static func groupHasAny(_ group: Int) -> Bool {
-        (0 ..< iconSlotCount).contains { hasIcon(group: group, slot: $0) }
-    }
-
-    /// 当前选中的图标组编号（推送到方屏的组）。
-    static var selectedGroup: Int {
-        get {
-            let value = UserDefaults.standard.integer(forKey: "squaredisplay.CustomAssetSelectedGroup")
-            return min(max(value, 0), groupCount - 1)
-        }
-        set {
-            UserDefaults.standard.set(min(max(newValue, 0), groupCount - 1),
-                                      forKey: "squaredisplay.CustomAssetSelectedGroup")
-        }
     }
 
     // MARK: - 表情视频

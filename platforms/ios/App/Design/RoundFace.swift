@@ -445,23 +445,44 @@ struct RoundFaceView: View {
     var body: some View {
         GeometryReader { proxy in
             let side = min(proxy.size.width, proxy.size.height)
-            ZStack {
-                if face.theme == .motoNav, case let .ride(ride) = face.content {
-                    MotoNavFaceCanvas(ride: ride,
-                                      arc: face.arc,
-                                      buildingsVisible: buildingsVisible,
-                                      mapMinimal: mapMinimal)
-                } else {
-                    RoundFaceCanvas(face: face, realMap: realMap)
-                }
-            }
-            .scaleEffect(side / RoundFace.canvas, anchor: .center)
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            // The panel is square; only its four physical corners are rounded.
-            .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
-                                        style: .continuous))
+            RoundFaceNative(face: face,
+                            realMap: realMap,
+                            buildingsVisible: buildingsVisible,
+                            mapMinimal: mapMinimal)
+                .scaleEffect(side / RoundFace.canvas, anchor: .center)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                // The panel is square; only its four physical corners are rounded.
+                .clipShape(RoundedRectangle(cornerRadius: RoundFace.displayCorner(side),
+                                           style: .continuous))
         }
         .aspectRatio(1, contentMode: .fit)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// 480 原生栅格、不缩放的导航画面。SceneKit 外壳要直接把这一份快照成屏内贴图：
+/// `RoundFaceView` 是 GeometryReader，ImageRenderer 在离屏宿主里量不到尺寸，
+/// 缩放量算成 0 会画出一张空图。480 下 `displayCorner(480)` 等于 `corner`，
+/// 所以这里的裁角结果和 2D 完全一致。
+struct RoundFaceNative: View {
+    let face: RoundFace
+    var realMap: Bool = false
+    var buildingsVisible: Bool = true
+    var mapMinimal: Bool = false
+
+    var body: some View {
+        ZStack {
+            if face.theme == .motoNav, case let .ride(ride) = face.content {
+                MotoNavFaceCanvas(ride: ride,
+                                  arc: face.arc,
+                                  buildingsVisible: buildingsVisible,
+                                  mapMinimal: mapMinimal)
+            } else {
+                RoundFaceCanvas(face: face, realMap: realMap)
+            }
+        }
+        .frame(width: RoundFace.canvas, height: RoundFace.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: RoundFace.corner, style: .continuous))
         .environment(\.colorScheme, .dark)
     }
 }

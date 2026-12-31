@@ -22,6 +22,10 @@
 		16BC9B4BB6F3FFA71BAFFC7C /* SquareDisplayArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CD563B80BD6C969CC7D7315 /* SquareDisplayArtwork.swift */; };
 		17CBF5F367B5535C71F7B0A8 /* SquareMiniApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0AE10F36584D05DF1E81C0C /* SquareMiniApp.swift */; };
 		F3A000000000000000000002 /* CarStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A000000000000000000001 /* CarStage.swift */; };
+		FA3B00000000000000000204 /* DeviceAttitudeSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA3B00000000000000000104 /* DeviceAttitudeSource.swift */; };
+		FA3B00000000000000000203 /* DisplaySimulatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA3B00000000000000000103 /* DisplaySimulatorView.swift */; };
+		FA3B00000000000000000202 /* MosaicoShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA3B00000000000000000102 /* MosaicoShell.swift */; };
+		FA3B00000000000000000201 /* SquarePanelCanvases.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA3B00000000000000000101 /* SquarePanelCanvases.swift */; };
 		197DB8664E628FD6E2B412C8 /* DeviceScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC51A6BA32FFCE46711B4F0E /* DeviceScreens.swift */; };
 		198324C2FBF207B3F2B04397 /* SurroundingMapStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEF410F2DA87E4E26AB39C47 /* SurroundingMapStore.swift */; };
 		1A963FAB7620B9DAA85882A8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96FAECB4E4CAA3E2DFC38651 /* Theme.swift */; };
@@ -226,6 +230,10 @@
 		E7B7C76BE0C55CB6898961B6 /* ble-navigation-v1.golden.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "ble-navigation-v1.golden.txt"; sourceTree = "<group>"; };
 		EC51A6BA32FFCE46711B4F0E /* DeviceScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceScreens.swift; sourceTree = "<group>"; };
 		F3A000000000000000000001 /* CarStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarStage.swift; sourceTree = "<group>"; };
+		FA3B00000000000000000104 /* DeviceAttitudeSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAttitudeSource.swift; sourceTree = "<group>"; };
+		FA3B00000000000000000103 /* DisplaySimulatorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaySimulatorView.swift; sourceTree = "<group>"; };
+		FA3B00000000000000000102 /* MosaicoShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MosaicoShell.swift; sourceTree = "<group>"; };
+		FA3B00000000000000000101 /* SquarePanelCanvases.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SquarePanelCanvases.swift; sourceTree = "<group>"; };
 		F3A000000000000000000003 /* Versailles_C5X_silver.usdz */ = {isa = PBXFileReference; lastKnownFileType = file.usdz; path = Versailles_C5X_silver.usdz; sourceTree = "<group>"; };
 		F0A64AE4F4BE57767C193703 /* DeviceStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceStage.swift; sourceTree = "<group>"; };
 		F1EBFC9D621910DDB0458B80 /* AppModel+Presentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Presentation.swift"; sourceTree = "<group>"; };
@@ -274,6 +282,7 @@
 				D6FFFAD0C9E7C80B3560EA4A /* BootImagePicker.swift */,
 				D6FFFAD1C9E7C80B3560EB5B /* CarouselSettings.swift */,
 				EC51A6BA32FFCE46711B4F0E /* DeviceScreens.swift */,
+				FA3B00000000000000000103 /* DisplaySimulatorView.swift */,
 				2CDCA5B3A892F1135EFBA5A9 /* HomeScreen.swift */,
 				BA921FA01A133C1EB129E7F4 /* RoutePreviewScreen.swift */,
 				0C026906E3FE6C9026108B9A /* SettingsSheet.swift */,
@@ -463,6 +472,7 @@
 			children = (
 				5CEB08A0E0A5CF31CD0711F9 /* CoreLocationNavigationSource.swift */,
 				72FBE3EEE80862497CBE4679 /* DeviceHeadingSource.swift */,
+				FA3B00000000000000000104 /* DeviceAttitudeSource.swift */,
 				BD8F95E80074DA797953E94F /* SearchLocationBiasSource.swift */,
 			);
 			path = Location;
@@ -483,6 +493,8 @@
 			children = (
 				F3A000000000000000000001 /* CarStage.swift */,
 				F0A64AE4F4BE57767C193703 /* DeviceStage.swift */,
+				FA3B00000000000000000102 /* MosaicoShell.swift */,
+				FA3B00000000000000000101 /* SquarePanelCanvases.swift */,
 				9848D2BB0D742EC4A4711428 /* MotoMark.swift */,
 				6DC0F0469310CF4BBF9DDB03 /* MotoMarkGeometry.swift */,
 				7B638A4013857187028BA5BA /* RoundFace.swift */,
@@ -768,8 +780,12 @@
 				DB6C640B72ECD5D726C3ADAC /* DJIActionCamera.swift in Sources */,
 				C6FA5722A959A4FE92153FDC /* DemoNavigationSupport.swift in Sources */,
 				1FB22B475181D87E302B7483 /* DeviceHeadingSource.swift in Sources */,
+				FA3B00000000000000000204 /* DeviceAttitudeSource.swift in Sources */,
 				197DB8664E628FD6E2B412C8 /* DeviceScreens.swift in Sources */,
+				FA3B00000000000000000203 /* DisplaySimulatorView.swift in Sources */,
 				AC0C217935158686A7E86530 /* DeviceStage.swift in Sources */,
+				FA3B00000000000000000202 /* MosaicoShell.swift in Sources */,
+				FA3B00000000000000000201 /* SquarePanelCanvases.swift in Sources */,
 				E70E207270ACBFF1650B3C82 /* ESP32BLECentral.swift in Sources */,
 				C12100000000000000000001 /* NoticeIconLibrary.swift in Sources */,
 				C12100000000000000000002 /* NavigationTravelMode.swift in Sources */,

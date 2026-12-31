@@ -10,6 +10,10 @@ final class SharedNavigationRuntime {
     /// Latest standalone GNSS fix, available even before NavCore has built a
     /// route view. Phone maps use it to always show the rider arrow.
     var onFix: ((WGS84Point) -> Void)?
+    /// 12-31（八轮需求 2）：车辆姿态页要海拔和定位精度，`onFix` 只带坐标，所以
+    /// 另开一条原始 fix 通道。只在真正收到 GNSS fix 时发出——推算出来的伪 fix
+    /// 海拔是照抄上一帧的，拿它差分得到的是 0，会让升降速率一直贴地。
+    var onFixDetail: ((NavigationFix) -> Void)?
     private(set) var latestFix: WGS84Point?
 
     private let bridge = MotoNavCoreBridge()
@@ -206,6 +210,7 @@ final class SharedNavigationRuntime {
         lastPredictionAt = fix.timestamp
         latestFix = fix.coordinate
         onFix?(fix.coordinate)
+        onFixDetail?(fix)
         pushFix(fix)
         startPredictionIfNeeded()
     }

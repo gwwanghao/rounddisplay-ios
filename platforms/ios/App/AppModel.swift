@@ -12,6 +12,9 @@ enum SquareDisplayPage: Int, CaseIterable, Codable, Identifiable {
     /// 它和天气页一样不占 3bit 的 4 个可拖动槽位（槽位 0..7 已被既有页面
     /// 占满），由固件按开关追加到页序末尾。
     case vehicle = 10
+    /// 12-31（八轮需求 2）：车辆姿态页（AttitudeInfo 0x30）。page id 11 需要
+    /// 4 bit，和车辆信息一样走「追加页」，不占那 4 个 3bit 槽位。
+    case attitude = 11
 
     var id: Int { rawValue }
     var title: String {
@@ -22,6 +25,7 @@ enum SquareDisplayPage: Int, CaseIterable, Codable, Identifiable {
         case .carousel: return "照片轮播"
         case .face: return "表情"
         case .vehicle: return "车辆信息"
+        case .attitude: return "车辆姿态"
         }
     }
     /// 2-bit legacy packing can only carry page ids 0...3.
@@ -29,7 +33,7 @@ enum SquareDisplayPage: Int, CaseIterable, Codable, Identifiable {
     /// 是否走「追加页」机制（不占 3bit 槽位，由固件按开关追加到末尾）。
     var isAppendedPage: Bool {
         switch self {
-        case .vehicle: return true
+        case .vehicle, .attitude: return true
         default: return false
         }
     }
@@ -104,7 +108,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var device = BLEDeviceSnapshot()
     @Published private(set) var displayPages = SquareDisplayPages.load(from: .standard)
     private var carouselAutoSynced = false
-    /// 自定义入口图标组 / 表情视频同步状态。
+    /// 表情视频同步状态（入口图标组八轮已从 App 移除）。
     @Published private(set) var isSyncingCustomAssets = false
     @Published private(set) var customAssetSyncProgress: Double = 0
     @Published private(set) var customAssetSyncError: String?
@@ -1019,6 +1023,8 @@ final class AppModel: ObservableObject {
         }
         guard !remaining.isEmpty else { return }
         saveDisplayPages(pages)
+        // 姿态是「追加页」，页序下发（0x21）里没有它，开关只能随 0x30 走。
+        if page == .attitude { syncAttitudeClock() }
     }
 
     func reorderDisplayPages(fromOffsets source: IndexSet, toOffset destination: Int) {
@@ -1048,15 +1054,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // 只推选中的图标组（不动表情）。
-    func syncCustomIconsToDisplay() { syncCustomAssets(pushIcons: true, pushFaces: false) }
+    // 只推 3 段表情视频（八轮起图标组那一半已从 App 删除）。
+    func syncCustomFacesToDisplay() { syncCustomAssets(pushFaces: true) }
 
-    // 只推 3 段表情视频（不动图标）。
-    func syncCustomFacesToDisplay() { syncCustomAssets(pushIcons: false, pushFaces: true) }
-
-    /// 图标与表情是两类资产、两个入口，各自单独推；方屏那边分槽存放，互不覆盖。
-    /// 图标组只在选中组里挑有内容的槽；表情推所有已上传的槽。
-    private func syncCustomAssets(pushIcons: Bool, pushFaces: Bool) {
+    /// 表情视频推方屏。八轮删掉了图标组那一半（存储、选图页、推送分支），
+    /// 只剩表情这一路；方屏那边分槽存放，互不覆盖。
+    private func syncCustomAssets(pushFaces: Bool) {
         synchronizeDisplaySettings()
         if isSyncingCustomAssets { return }
         guard deviceReady else { return }
@@ -1067,11 +1070,10 @@ final class AppModel: ObservableObject {
             self.customAssetSyncError = nil
             self.customAssetSyncProgress = 0
 
-            let group = CustomAssetStore.selectedGroup
             // 每项：(category, group, slot, selected, frameCount, frameMs, data)
             struct Item {
                 let category: MotoBLECustomAssetCategory
-                let group: UInt8
+                let group: UInt8  // 表情恒 0
                 let slot: Int
                 let selected: Bool
                 let frameCount: Int
@@ -1079,16 +1081,6 @@ final class AppModel: ObservableObject {
                 let data: Data
             }
             var items: [Item] = []
-            if pushIcons {
-                for slot in 0 ..< CustomAssetStore.iconSlotCount {
-                    guard CustomAssetStore.hasIcon(group: group, slot: slot),
-                          let frames = CustomAssetStore.iconFrames(group: group, slot: slot),
-                          frames.count >= CarouselStore.frameBytes else { continue }
-                    items.append(Item(category: .iconGroup, group: UInt8(group),
-                                      slot: slot, selected: true,
-                                      frameCount: 1, frameMs: 0, data: frames))
-                }
-            }
             if pushFaces {
                 for slot in 0 ..< CustomAssetStore.faceCount {
                     // facePushData 按 FaceInfo 裁到整帧、并卡在协议字节上限内：旧槽是
@@ -1528,6 +1520,7 @@ final class AppModel: ObservableObject {
         handleThemeBackgroundConnection(snapshot)
         handleWeatherConnection()
         handleLyricStyleConnection()
+        syncAttitudeClock()
         syncMirrorKeepAlive()
     }
 
@@ -2131,6 +2124,116 @@ final class AppModel: ObservableObject {
         bluetooth.sendLyricStyle(lyricStyle)
     }
 
+    // MARK: - 车辆姿态（0x30）
+
+    /// 「首页展示项」里的车辆姿态勾选。和车辆信息同一套机制：显隐只看
+    /// displayPages.hidden，设置页与下发判断永远一致。
+    var attitudePageEnabled: Bool { !displayPages.hidden.contains(.attitude) }
+
+    /// 姿态页 5 Hz 一帧。比 OBD 的一秒一记快：地平仪要看得出压弯的建立过程，
+    /// 1 Hz 只会画出一段段折线。蓝牙导航快照本来就是 10 Hz，这点量不成问题。
+    private static let attitudeInterval: TimeInterval = 0.2
+    /// 定位超过这个秒数没更新就当没有定位（退出导航后海拔会停在最后一个值）。
+    private static let attitudeFixMaxAge: TimeInterval = 5
+
+    private let attitudeSource = DeviceAttitudeSource()
+    private var attitudeTimer: Timer?
+    private var attitudeRollDeg: Double?
+    private var attitudePitchDeg: Double?
+    private var attitudeAltitudeM: Double?
+    private var attitudeAccuracyM: Double?
+    private var attitudeAltitudeAt: Date?
+    private var attitudeVsiMPerMin = 0.0
+
+    /// 陀螺只在「页面开着 + 方屏真连着」时跑，其它情况彻底停掉，不留后台功耗。
+    /// 无论开还是关都要补发一帧：page_enabled 是随每帧姿态带过去的，取消勾选时
+    /// 不发的话那一页就一直留在方屏页序里。
+    ///
+    /// `attitudeSynced*` 是去重：蓝牙快照一秒能变好几次，每次都推一帧没必要；
+    /// 但连接状态也要参与比较——掉线时适配器会清掉没发出去的帧，重连后必须重推。
+    private var attitudeSyncedReady = false
+    private var attitudeSyncedEnabled = false
+
+    private func syncAttitudeClock() {
+        let wants = attitudePageEnabled && deviceReady
+        if wants, attitudeTimer == nil { startAttitudeClock() }
+        if !wants, attitudeTimer != nil { stopAttitudeClock() }
+        guard attitudeSyncedReady != deviceReady || attitudeSyncedEnabled != attitudePageEnabled
+        else { return }
+        attitudeSyncedReady = deviceReady
+        attitudeSyncedEnabled = attitudePageEnabled
+        pushAttitude()
+    }
+
+    private func startAttitudeClock() {
+        guard attitudeTimer == nil else { return }
+        attitudeSource.onReading = { [weak self] reading in
+            self?.attitudeRollDeg = reading.rollDeg
+            self?.attitudePitchDeg = reading.pitchDeg
+        }
+        attitudeSource.start()
+        let timer = Timer(timeInterval: Self.attitudeInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pushAttitude() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        attitudeTimer = timer
+    }
+
+    private func stopAttitudeClock() {
+        attitudeTimer?.invalidate()
+        attitudeTimer = nil
+        attitudeSource.stop()
+        attitudeRollDeg = nil
+        attitudePitchDeg = nil
+        attitudeAltitudeM = nil
+        attitudeAccuracyM = nil
+        attitudeAltitudeAt = nil
+        attitudeVsiMPerMin = 0
+    }
+
+    /// 把攒到的姿态合成一帧下发。没有的项留 nil / false，方屏据此留空而不是画 0。
+    private func pushAttitude() {
+        let fresh = attitudeAltitudeAt.map {
+            Date().timeIntervalSince($0) < Self.attitudeFixMaxAge
+        } ?? false
+        let altitude = fresh ? attitudeAltitudeM : nil
+        let sample = SquareAttitudeSample(
+            rollDeg: attitudeRollDeg ?? 0,
+            pitchDeg: attitudePitchDeg ?? 0,
+            altitudeM: altitude,
+            vsiMPerMin: fresh ? attitudeVsiMPerMin : 0,
+            accuracyM: altitude == nil ? nil : attitudeAccuracyM,
+            hasFix: altitude != nil,
+            hasMotion: attitudeRollDeg != nil
+        )
+        bluetooth.sendAttitude(sample, pageEnabled: attitudePageEnabled)
+    }
+
+    /// 定位通道：海拔、精度，以及按相邻两个真实 fix 差出来的升降速率。
+    private func noteAttitudeFix(_ fix: NavigationFix) {
+        guard let altitude = fix.altitudeM, altitude.isFinite else {
+            attitudeAltitudeM = nil
+            attitudeAltitudeAt = nil
+            attitudeAccuracyM = nil
+            attitudeVsiMPerMin = 0
+            return
+        }
+        if let previous = attitudeAltitudeM, let at = attitudeAltitudeAt {
+            let dt = fix.timestamp.timeIntervalSince(at)
+            // 差值窗口卡严一点：GPS 海拔本身有 ±0.5 m 噪声，间隔太短时算出来的
+            // 全是噪声；间隔过长说明中间停过导航，那不是真的在爬升。
+            if dt > 0.4, dt < 3.0 {
+                let raw = (altitude - previous) / dt * 60
+                attitudeVsiMPerMin = attitudeVsiMPerMin * 0.6 + raw * 0.4
+            } else if dt >= 3.0 {
+                attitudeVsiMPerMin = 0
+            }
+        }
+        attitudeAltitudeM = altitude
+        attitudeAltitudeAt = fix.timestamp
+        attitudeAccuracyM = fix.horizontalAccuracyM
+    }
+
     /// 导航方式的线路值：0 驾车 / 1 步行 / 2 骑行，需与固件 setting_id=7 保持一致。
     static func travelModeWireValue(_ mode: NavigationTravelMode) -> UInt8 {
         switch mode {
@@ -2241,6 +2344,11 @@ final class AppModel: ObservableObject {
     private func bind(_ runtime: SharedNavigationRuntime) {
         runtime.onFix = { [weak self] point in
             self?.liveFix = point
+        }
+        // 姿态页的海拔与定位精度走这条通道：onFix 只透出坐标，够不到设计稿
+        // GPS 框和海拔栏要的那两个读数。
+        runtime.onFixDetail = { [weak self] fix in
+            self?.noteAttitudeFix(fix)
         }
         runtime.onSnapshot = { [weak self] snapshot in
             MainWatchdog.count(3) // 导航快照

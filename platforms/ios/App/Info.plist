@@ -62,6 +62,8 @@
 	<string>导航开始后，小方屏需要在锁屏或切换应用时继续更新行车位置。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>小方屏需要定位来规划路线并更新行车位置。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>小方屏需要读取机身姿态，用于「车辆姿态」页的俯仰角与横滚角。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

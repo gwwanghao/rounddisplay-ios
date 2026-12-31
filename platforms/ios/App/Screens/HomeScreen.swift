@@ -15,6 +15,16 @@ struct HomeScreen: View {
 
     /// hero 顶部展示哪一台建模：false = 3D 方屏，true = 3D 凡尔赛 C5 X 车模。
     @AppStorage("squaredisplay.HomeStageCar") private var showsCarStage = false
+    /// 方屏外壳配色（白壳 / 黑壳），只在 hero 是方屏时生效。存原始值，
+    /// 「我的方屏」详情页和固件模拟页读同一个键。
+    @AppStorage(MosaicoShellColor.defaultsKey) private var shellRaw = MosaicoShellColor.black.rawValue
+
+    private var shellColorBinding: Binding<MosaicoShellColor> {
+        Binding(
+            get: { MosaicoShellColor(rawValue: shellRaw) ?? .black },
+            set: { shellRaw = $0.rawValue }
+        )
+    }
 
     private var isSearching: Bool { searchFocused || !model.destinationQuery.isEmpty }
 
@@ -129,7 +139,7 @@ struct HomeScreen: View {
             HStack(spacing: 14) {
                 Spacer(minLength: 0)
                 deviceStatusPill
-                HomeStageSwitch(showsCar: $showsCarStage)
+                HomeStageSwitch(showsCar: $showsCarStage, shellColor: shellColorBinding)
                 Spacer(minLength: 0)
             }
         }
@@ -373,15 +383,22 @@ struct HomeScreen: View {
 
 // MARK: - Parts
 
-/// 状态胶囊右侧的一对开关：方屏 3D ↔ 凡尔赛 C5 X 车模 3D。
+/// 状态胶囊右侧的开关组：方屏 3D ↔ 凡尔赛 C5 X 车模 3D，选中方屏时再给一组
+/// 外壳配色（白壳 / 黑壳，对应 ESP-Mosaico_3D 成品整机的两套官方配色）。
 /// 和胶囊同一行、作为一整组水平居中，建模区本身不再压任何浮层。
 private struct HomeStageSwitch: View {
     @Binding var showsCar: Bool
+    @Binding var shellColor: MosaicoShellColor
 
     var body: some View {
         HStack(spacing: 2) {
             chip("方屏", car: false)
             chip("车模", car: true)
+            // 车模那台没有配色概念，配色只在方屏态出现。
+            if !showsCar {
+                swatch(.white)
+                swatch(.black)
+            }
         }
         .padding(3)
         .motoGlass(in: Capsule(), interactive: true)
@@ -403,6 +420,29 @@ private struct HomeStageSwitch: View {
         }
         .buttonStyle(MotoPressableStyle())
         .accessibilityAddTraits(showsCar == car ? .isSelected : [])
+    }
+
+    /// 外壳配色圆点：选中的一圈描边。取色和 3D 里的 Shell 材质一致。
+    private func swatch(_ color: MosaicoShellColor) -> some View {
+        Button {
+            shellColor = color
+        } label: {
+            Circle()
+                .fill(color == .white
+                        ? Color(red: 0.949, green: 0.941, blue: 0.925)
+                        : Color(red: 0.063, green: 0.067, blue: 0.078))
+                .overlay(Circle().stroke(Moto.hairline, lineWidth: 1))
+                .frame(width: 20, height: 20)
+                .padding(4)
+                .background(
+                    Circle()
+                        .stroke(shellColor == color ? Moto.ink : Color.clear, lineWidth: 1.5)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(color.title)
+        .accessibilityAddTraits(shellColor == color ? .isSelected : [])
     }
 }
 

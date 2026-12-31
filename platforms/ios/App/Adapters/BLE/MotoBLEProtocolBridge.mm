@@ -1427,6 +1427,34 @@ std::uint8_t ClampLyricOpa(std::uint8_t opa) {
                        moto::ble::AckRequested, error);
 }
 
+- (NSArray<NSData *> *)encodeAttitudeInfoPageEnabled:(uint8_t)pageEnabled
+                                            hasFix:(uint8_t)hasFix
+                                         hasMotion:(uint8_t)hasMotion
+                                         roll01Deg:(int16_t)roll01Deg
+                                        pitch01Deg:(int16_t)pitch01Deg
+                                        altitudeM:(int16_t)altitudeM
+                                         vsi01Mpm:(int16_t)vsi01Mpm
+                                         accuracyM:(uint8_t)accuracyM
+                                             error:(NSError **)error {
+  moto::ble::AttitudeInfo info;
+  info.flags = static_cast<std::uint16_t>(
+      (pageEnabled != 0 ? moto::ble::kAttitudeFlagPageEnabled : 0U) |
+      (hasFix != 0 ? moto::ble::kAttitudeFlagHasFix : 0U) |
+      (hasMotion != 0 ? moto::ble::kAttitudeFlagHasMotion : 0U));
+  // 越界说明手机侧算错了，钳住比让编码器报错、进而被判成传输失败重连好。
+  info.roll_01deg = std::clamp<std::int16_t>(
+      roll01Deg, -moto::ble::kAttitudeRollMax01Deg, moto::ble::kAttitudeRollMax01Deg);
+  info.pitch_01deg = std::clamp<std::int16_t>(
+      pitch01Deg, -moto::ble::kAttitudePitchMax01Deg, moto::ble::kAttitudePitchMax01Deg);
+  info.vsi_01mpm = std::clamp<std::int16_t>(
+      vsi01Mpm, -moto::ble::kAttitudeVsiMax01Mpm, moto::ble::kAttitudeVsiMax01Mpm);
+  info.altitude_m = altitudeM;
+  info.accuracy_m = accuracyM;
+  return EncodeMessage(static_cast<CodecStorage *>(_storage),
+                       moto::ble::Message{std::move(info)},
+                       moto::ble::AckRequested, error);
+}
+
 - (NSArray<NSData *> *)encodeLyricStyleSize:(uint8_t)size
                                  currentRGB:(uint32_t)currentRGB
                                     nextRGB:(uint32_t)nextRGB

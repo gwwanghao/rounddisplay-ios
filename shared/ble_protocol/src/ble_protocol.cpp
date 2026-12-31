@@ -975,6 +975,24 @@ Error validate(const ObdInfo& value) {
   return Error::None;
 }
 
+Error validate(const AttitudeInfo& value) {
+  // 角度钳在地平仪的绘制区间内：超出这个值画面已经是满偏，再大的数只会让
+  // 固件算出绕回的刻度。手机侧推送前也应先钳，这里是第二道闸。
+  if (value.roll_01deg < -kAttitudeRollMax01Deg ||
+      value.roll_01deg > kAttitudeRollMax01Deg) {
+    return Error::OutOfRange;
+  }
+  if (value.pitch_01deg < -kAttitudePitchMax01Deg ||
+      value.pitch_01deg > kAttitudePitchMax01Deg) {
+    return Error::OutOfRange;
+  }
+  if (value.vsi_01mpm < -kAttitudeVsiMax01Mpm ||
+      value.vsi_01mpm > kAttitudeVsiMax01Mpm) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const FaceSettings& value) {
   // 9 种表情占低 9 位；全 0 由固件按「全部」处理，不视为错误。
   return (value.mask & ~0x1FFU) != 0U ? Error::OutOfRange : Error::None;
@@ -1574,6 +1592,14 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.mil);
     writer.u8(value.fuel_type);
     writer.u16(value.trip_km);
+  } else if constexpr (std::is_same_v<T, AttitudeInfo>) {
+    // 姿态快照：flags(u16) + 侧倾/俯仰/海拔/升降速率（各 i16）+ 定位精度(u8)。
+    writer.u16(value.flags);
+    writer.s16(value.roll_01deg);
+    writer.s16(value.pitch_01deg);
+    writer.s16(value.altitude_m);
+    writer.s16(value.vsi_01mpm);
+    writer.u8(value.accuracy_m);
   } else if constexpr (std::is_same_v<T, LyricStyle>) {
     writer.u8(value.size);
     writer.u24(value.current_rgb);
@@ -2225,6 +2251,21 @@ MessageResult decode_obd_info(ByteView payload) {
     value.mil = reader.u8();
     value.fuel_type = reader.u8();
     value.trip_km = reader.u16();
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_attitude_info(ByteView payload) {
+  Reader reader(payload);
+  AttitudeInfo value;
+  if (begin_payload(reader)) {
+    value.flags = reader.u16();
+    value.roll_01deg = reader.s16();
+    value.pitch_01deg = reader.s16();
+    value.altitude_m = reader.s16();
+    value.vsi_01mpm = reader.s16();
+    value.accuracy_m = reader.u8();
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -3216,6 +3257,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::WeatherInfo;
         } else if constexpr (std::is_same_v<T, ObdInfo>) {
           return MessageType::ObdInfo;
+        } else if constexpr (std::is_same_v<T, AttitudeInfo>) {
+          return MessageType::AttitudeInfo;
         } else if constexpr (std::is_same_v<T, LyricStyle>) {
           return MessageType::LyricStyle;
         } else if constexpr (std::is_same_v<T, CustomAssetChunk>) {
@@ -3289,6 +3332,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_weather_info(payload);
     case MessageType::ObdInfo:
       return decode_obd_info(payload);
+    case MessageType::AttitudeInfo:
+      return decode_attitude_info(payload);
     case MessageType::LyricStyle:
       return decode_lyric_style(payload);
     case MessageType::CustomAsset:

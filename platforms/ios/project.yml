@@ -56,6 +56,7 @@ targets:
           UIColorName: LaunchBackground
         NSLocationWhenInUseUsageDescription: 小方屏需要定位来规划路线并更新行车位置。
         NSLocationAlwaysAndWhenInUseUsageDescription: 导航开始后，小方屏需要在锁屏或切换应用时继续更新行车位置。
+        NSMotionUsageDescription: 小方屏需要读取机身姿态，用于「车辆姿态」页的俯仰角与横滚角。
         NSBluetoothAlwaysUsageDescription: 小方屏使用蓝牙连接车把方屏和 DJI 运动相机。
         NSLocalNetworkUsageDescription: 小方屏使用相机的 Wi-Fi 热点控制 Insta360 运动相机，并在开启画面直传时连接方屏热点发送导航画面。
         NSBonjourServices:

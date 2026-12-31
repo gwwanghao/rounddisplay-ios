@@ -170,9 +170,13 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         // 12-30 四轮：按需求删掉那盏定向光（用户口中的「太阳光」）。金属漆面的亮度
         // 本来就几乎全来自 lightingEnvironment，定向光只是在车身上甩出一条会随转动扫
         // 过的高光带；去掉之后改由环境贴图 + 一盏无方向的环境光补够正常亮度。
+        // 12-31 八轮：320 → 110。环境光是无方向的，金属件（车身/镀铬/轮毂 metal=1）
+        // 拿不到它的漫反射，真正被它抬起来的只有玻璃、黑饰条、轮胎、内饰这些非金属 —— 也
+        // 就是「蒙了一层白雾」的直接来源。按真实照片量过（work/ref/c5x_c.jpg：玻璃亮度
+        // p50 39~44、车顶黑件 p50 74），这两类必须压到很低，所以只留一点补光给暗部细节。
         let fill = SCNLight()
         fill.type = .ambient
-        fill.intensity = 320
+        fill.intensity = 110
         fill.castsShadow = false
         let fillNode = SCNNode()
         fillNode.light = fill
@@ -200,9 +204,14 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
             }
             if let faces = outcome.environment {
                 self.scene.lightingEnvironment.contents = faces
-                // 定向光删掉后亮度全靠这张环境贴图：1.0 时金属漆面下半身接近死黑，
-                // 抬到 1.45 让钣金恢复成正常日光下的观感（HDR 仍关着，不会越转越亮）。
-                self.scene.lightingEnvironment.intensity = 1.45
+                // 12-31 八轮：1.45 → 0.45（用户指定）。模型交付说明本来就把
+                // lightingEnvironment.intensity 的可用区间写在 0.8~1.0，1.45 是四轮删掉定向光
+                // 之后为了补亮度硬抬上去的，副作用就是把玻璃、黑饰条、阴影面整体提灰 —— 就是
+                // 「雾蒙蒙」。这张立方体贴图是 8bit 合成的（不是 .hdr），所以 0.45 乘完之后
+                // 最亮的顶棚灯格（线性 1.0）落在 sRGB ≈ 179，正好等于实车照片里车身银的
+                // 中位数（work/ref/c5x_c.jpg 量到 p50 174~180），而四周的天空格被压到很暗，
+                // 明暗跨度反而比 1.45 那版更接近真车。亮度补偿改在 studioRadiance() 里做。
+                self.scene.lightingEnvironment.intensity = 0.45
             }
             self.mount(model)
             MainWatchdog.mark("car stage mounted")
@@ -250,12 +259,21 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                                         -Float(lo.z + hi.z) / 2)
         }
         retintBodyPaint(model)
+        polishGlass(model)
         turntable.addChildNode(model)
     }
 
-    /// 只重写车身漆：sRGB #8A8A8B（138/138/139，中性灰）。档位演进
-    /// #CCD2D7 → #B4B3B6 → #9C9B9E → 本轮（用户要求「再暗一点、偏灰一点」，亮度 -18、
-    /// 色差从 3 收到 1）。
+    /// 只重写车身漆：sRGB #B7BBC0（183/187/192）。这是模型交付说明里写死的官方
+    /// 太空银值（linearRGB 0.4824/0.5019/0.5216；UIColor 走 sRGB，SceneKit 自己转换，
+    /// 所以这里直接填官方十六进制，不再手写线性值）。档位演进
+    /// #CCD2D7 → #B4B3B6 → #9C9B9E → #8A8A8B → 本轮。
+    ///
+    /// 12-31 八轮：上一档 #8A8A8B（138）是六轮按「再暗一点、偏灰一点」定的，结果和实车
+    /// 照片里车身的**阴影面**一个亮度（work/ref/c5x_c.jpg 机盖亮度 p5/p25/p50 =
+    /// 135/152/174、侧围 101/151/171），受光面本该到 254，所以看起来「银的地方不够亮」。
+    /// 抬到官方 #B7BBC0（均值 187）之后正好落在照片的中位到上四分位之间。
+    /// 注意重刷要幂等：色值均值 0.735 仍在下面 0.72~0.85 的窗口里（缓存的 clone 会二次
+    /// 进入本函数），色差 0.035 也没超过 0.06，所以第二遍命中后写的还是同一个颜色。
     ///
     /// 12-30 七轮重要修正：上一版亮度门是 0.40 < bright < 0.85，实测把模型里 4 个金属
     /// 材质一起吃掉了（逐值核过 Versailles_C5X_silver.usdz 的 default.usda）——
@@ -266,9 +284,10 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// 所以五轮那次压暗连同轮毂与镀铬件一起变暗了。亮度下限从 0.40 抬到 0.72 之后，
     /// 只有车身外壳（0.776）落在窗口里，其余三件（0.687 / 0.680 / 0.500）保持模型
     /// 导出的亮银值，就是用户说的「原本的银色镀铬件和轮毂」。轮胎（近黑）、玻璃、
-    /// 红色尾灯、蓝色饰件 Material_36（色差 0.30）和贴图材质依旧不会命中。
+    /// 红色尾灯、蓝色饰件 Material_36（色差 0.30）和贴图材质依旧不会命中（玻璃另走
+    /// polishGlass，那边的金属度是 0）。
     private func retintBodyPaint(_ root: SCNNode) {
-        let silver = UIColor(red: 138.0 / 255, green: 138.0 / 255, blue: 139.0 / 255, alpha: 1)
+        let silver = UIColor(red: 183.0 / 255, green: 187.0 / 255, blue: 192.0 / 255, alpha: 1)
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {
@@ -281,6 +300,40 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                 guard metal >= 0.9, rough <= 0.20, bright > 0.72, bright < 0.85,
                       max(r, g, b) - min(r, g, b) <= 0.06 else { continue }
                 material.diffuse.contents = silver
+            }
+        }
+    }
+
+    /// 玻璃另算：模型里三块车窗是 default.usda 逐值核过的
+    ///   · Material_28 diffuse 0/0/0  metal 0 rough 0.06 opacity 0.545
+    ///   · Material_35 同色             rough 0.08 opacity 0.525
+    ///   · Material_38 同色             rough 0.10 opacity 0.506
+    /// 用户说的「不够透亮」在这套参数上表现为两件事：一是 rough 0.06~0.10 在
+    /// SceneKit 里把顶棚灯糊成一整片奶白（照片里玻璃的镜面高光是一条硬边白带），
+    /// 二是 opacity 0.5 左右让车内浅色内饰透出来，把挡风抬成灰蓝。实车照片
+    /// （work/ref/c5x_c.jpg）挡风亮度 p50 = 44、侧窗 39，比车身阴影面还暗一档，
+    /// 所以这里把 roughness 收到 0.02、transparency 降到 0.38（比原来的 0.51~0.55
+    /// 更透，透出来的是深色车内），漫反射压到接近纯黑避免再吃一次环境光。
+    /// 命中条件要求「本来就半透明 + 非金属 + 低粗糙 + 深色」，镀铬/车身（metal 1）、
+    /// 黑饰条 Material_26（rough 0.28、不透明）、轮胎（metal 0.9）都进不来。
+    /// 全部写绝对值，缓存 clone 二次进入结果不变。
+    private func polishGlass(_ root: SCNNode) {
+        root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for material in geometry.materials {
+                guard let color = material.diffuse.contents as? UIColor else { continue }
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                color.getRed(&r, green: &g, blue: &b, alpha: &a)
+                let metal = (material.metalness.contents as? CGFloat) ?? 0
+                let rough = (material.roughness.contents as? CGFloat) ?? 1
+                let bright = (r + g + b) / 3
+                guard min(a, CGFloat(material.transparency)) < 0.99,
+                      metal < 0.3, rough <= 0.20, bright < 0.25 else { continue }
+                material.lightingModel = .physicallyBased
+                material.diffuse.contents = UIColor(red: 0.02, green: 0.02, blue: 0.03, alpha: 1)
+                material.metalness.contents = CGFloat(0)
+                material.roughness.contents = CGFloat(0.02)
+                material.transparency = 0.38
             }
         }
     }
@@ -371,6 +424,10 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// 车身 metallic=1.0，没有环境反射会渲染成黑色，所以宁可现算也不往包里塞 .hdr。
     /// 12-30 四轮：底光从 0.012 抬到 0.09（原来的值折成 8bit 只有 7/255，车身下半身
     /// 直接糊成黑），顶棚不动，所以高光依旧有层次。
+    /// 12-31 八轮：环境强度从 1.45 降到 0.45，所以这里改成「灯更小更白、周围更暗」——
+    /// 顶棚灯与竖条灯都抬到编码后 255（饱和成纯白），天空基底与地平线冷色带反而压低，
+    /// 这样乘完 0.45 之后：正对灯的高光 ≈ 179、侧面反射 ≈ 60~90，明暗跨度按实车照片
+    /// （work/ref/c5x_c.jpg：车身 p5 135 / p50 174 / 高光 254）拉开，而不是整体提灰。
     private static func studioCubeMap(size: Int) -> [UIImage] {
         // 面顺序必须是 +X -X +Y -Y +Z -Z
         let dirs: [(CGFloat, CGFloat) -> (CGFloat, CGFloat, CGFloat)] = [
@@ -412,26 +469,31 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     private static func studioRadiance(dx: CGFloat, dy: CGFloat, dz: CGFloat)
         -> (r: CGFloat, g: CGFloat, b: CGFloat)
     {
-        // 基础：地面暗 -> 天顶渐亮
+        // 基础：地面暗 -> 天顶渐亮。八轮把这一档整体收暗（0.090 → 0.030、增益
+        // 0.16/0.17/0.20 → 0.10/0.11/0.14）：它贡献的是「无处不在的弱反射」，
+        // 也就是雾感的主体，环境强度降到 0.45 之后不需要再靠它补亮度。
         let t = max(0, min(1, (dy + 1) * 0.5))
-        var r = 0.090 + 0.16 * t * t
-        var g = 0.095 + 0.17 * t * t
-        var b = 0.105 + 0.20 * t * t
+        var r = 0.030 + 0.10 * t * t
+        var g = 0.032 + 0.11 * t * t
+        var b = 0.036 + 0.14 * t * t
 
-        // 顶棚主柔光箱
-        let ceiling = smoothstep(0.55, 0.98, dy)
-        r += 1.05 * ceiling; g += 1.10 * ceiling; b += 1.20 * ceiling
+        // 顶棚主柔光箱：起亮位置 0.55 → 0.62、增益 1.05 → 1.60（编码后是纯白），
+        // 灯变小变白，车身上的反光才是一条边界清楚的白带而不是一片灰。
+        let ceiling = smoothstep(0.62, 0.95, dy)
+        r += 1.60 * ceiling; g += 1.62 * ceiling; b += 1.68 * ceiling
 
-        // 地平线冷色反光带
-        let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.30
+        // 地平线冷色反光带：0.30 → 0.12。这条带正好落在车身侧面（视线水平方向），
+        // 上一版把整个侧围提成蓝灰，是「不够亮又发雾」的另一半原因。
+        let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.12
         r += horizon * 0.8; g += horizon * 0.95; b += horizon * 1.15
 
-        // 两侧竖条灯（车身长边的高光来源）
+        // 两侧竖条灯（车身长边的高光来源）：宽度 0.16 → 0.11、增益 0.95 → 1.45、
+        // 高度门 -0.1 → 0.0（不再往地面方向漏），实车照片里侧围就是窄而亮的反光条。
         let az = atan2(dz, dx)
         for center in [CGFloat.pi * 0.33, -CGFloat.pi * 0.33] {
             var d = abs(az - center)
             d = min(d, 2 * .pi - d)
-            let strip = exp(-pow(d / 0.16, 2)) * smoothstep(-0.1, 0.7, dy) * 0.95
+            let strip = exp(-pow(d / 0.11, 2)) * smoothstep(0.0, 0.55, dy) * 1.45
             r += strip; g += strip * 0.97; b += strip * 0.92
         }
         return (r, g, b)

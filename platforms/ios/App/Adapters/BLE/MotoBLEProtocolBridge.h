@@ -863,6 +863,23 @@ typedef NS_ENUM(uint8_t, MotoBLESignalState) {
                                          tripKm:(uint16_t)tripKm
                                           error:(NSError **)error;
 
+/// 车辆姿态快照（0x30，12-31 八轮需求 2）。方屏没有 IMU 姿态通路，滚转/俯仰
+/// 取自手机 CoreMotion，海拔与升降速率取自定位。角度是 0.1°、升降速率是
+/// 0.1 m/min 的整数，海拔取整到 m；右倾、抬头、爬升均为正。
+/// pageEnabled/hasFix/hasMotion 分别落在 flags 的 bit0/bit1/bit2，固件据此
+/// 决定这一页是否进页序、以及哪些读数该留空。
+/// accuracyM 是水平定位精度（整米，255 = 未知）：iOS 取不到在轨卫星数，
+/// 设计稿 GPS 框改成按精度画信号条并写「GPS ±Xm」，所以精度要跟着下发。
+- (nullable NSArray<NSData *> *)encodeAttitudeInfoPageEnabled:(uint8_t)pageEnabled
+                                                     hasFix:(uint8_t)hasFix
+                                                  hasMotion:(uint8_t)hasMotion
+                                                  roll01Deg:(int16_t)roll01Deg
+                                                 pitch01Deg:(int16_t)pitch01Deg
+                                                 altitudeM:(int16_t)altitudeM
+                                                  vsi01Mpm:(int16_t)vsi01Mpm
+                                                 accuracyM:(uint8_t)accuracyM
+                                                      error:(NSError **)error;
+
 /// 音乐页悬浮歌词样式（0x27）。size 取固件已烘的位图字档：0 = 24 / 1 = 28 /
 /// 2 = 48，下一句自动降一档，不做连续缩放（位图字体放大会糊）。
 /// currentRGB / nextRGB 是 0xRRGGBB，方屏的「当前句」默认黄、「下一句」默认青。

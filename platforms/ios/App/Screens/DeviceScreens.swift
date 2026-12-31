@@ -42,6 +42,12 @@ struct LiveDeviceStage: View {
     var use3D = false
 
     @State private var face: RoundFace?
+    /// 外壳配色，和首页 hero、固件模拟页共用 `squaredisplay.ShellColor`。
+    @AppStorage(MosaicoShellColor.defaultsKey) private var shellRaw = MosaicoShellColor.black.rawValue
+
+    private var shellColor: MosaicoShellColor {
+        MosaicoShellColor(rawValue: shellRaw) ?? .black
+    }
 
     /// 3D 总开关，默认开启。要临时退回 2D 画布，把 UserDefaults 的
     /// squaredisplay.ThreeDStage 设为 false 后重开 App。
@@ -52,7 +58,7 @@ struct LiveDeviceStage: View {
         ZStack {
             if let face {
                 if use3D && Self.threeDEnabled {
-                    DeviceStage(face: face, interactive: interactive)
+                    DeviceStage(face: face, shellColor: shellColor, interactive: interactive)
                 } else if DiagFlags.isOff("preview") {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(Color.black)
@@ -63,8 +69,12 @@ struct LiveDeviceStage: View {
                     RoundFaceView(face: face)
                         .frame(width: 180, height: 180)
                         .overlay(
+                            // 退回 2D 时外圈跟着外壳配色走，白壳不会顶着一圈黑边。
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(Color.black.opacity(0.35), lineWidth: 2)
+                                .stroke(shellColor == .white
+                                            ? Moto.raised
+                                            : Color.black.opacity(0.35),
+                                        lineWidth: 2)
                         )
                 }
             }
@@ -377,6 +387,22 @@ struct HomePagesSettingsView: View {
                             .foregroundStyle(Moto.inkSecondary)
                     }
                 }
+                // 12-31（八轮-2）：车辆姿态页。和车辆信息一样是追加页（0x30），
+                // 不占 3bit 槽位；开关本身只决定 page_enabled 位，姿态数据由
+                // DeviceAttitudeSource 以 5Hz 推给设备。
+                Toggle(isOn: deferred(Binding(
+                    get: { model.attitudePageEnabled },
+                    set: { model.setDisplayPage(.attitude, visible: $0) }
+                ))) {
+                    HStack(spacing: 14) {
+                        MotoRowIcon(systemImage: "level")
+                        Text("车辆姿态").foregroundStyle(Moto.ink)
+                        Spacer(minLength: 8)
+                        Text(model.attitudePageEnabled ? "俯仰/横滚/海拔" : "已隐藏")
+                            .font(.subheadline)
+                            .foregroundStyle(Moto.inkSecondary)
+                    }
+                }
             } header: {
                 Text("首页展示项")
             }
@@ -617,10 +643,11 @@ extension SquareDisplayPage {
         case .carousel: return ""
         case .face: return ""
         case .vehicle: return ""
+        case .attitude: return ""
         }
     }
 
-    /// 没有对应位图资源时改用的 SF Symbol（照片轮播 / 表情 / 车辆信息）。
+    /// 没有对应位图资源时改用的 SF Symbol（照片轮播 / 表情 / 车辆信息 / 车辆姿态）。
     var systemImageName: String {
         switch self {
         case .navigation: return "location.north.circle"
@@ -629,6 +656,7 @@ extension SquareDisplayPage {
         case .carousel: return "photo.stack"
         case .face: return "face.smiling"
         case .vehicle: return "car"
+        case .attitude: return "level"
         }
     }
 }

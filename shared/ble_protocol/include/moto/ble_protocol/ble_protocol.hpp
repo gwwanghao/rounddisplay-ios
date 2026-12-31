@@ -202,6 +202,10 @@ enum class MessageType : std::uint8_t {
   // 手机→方屏：车辆信息（OBD）快照。手机侧连 ELM327 蓝牙 OBD 盒读取 PID，
   // 方屏在「车辆信息」页显示转速/车速/水温/电压/油量与故障码数量。
   ObdInfo = 0x2F,
+  // 手机→方屏：车辆姿态快照（12-31 八轮，需求 2）。方屏本身没有可用的 IMU
+  // 姿态通路，滚转/俯仰取自手机 IMU（手机需竖直固定在车把上），海拔与升降
+  // 速率取自定位。方屏「车辆姿态」页据此画地平仪、升降速率与海拔。
+  AttitudeInfo = 0x30,
 };
 
 enum FrameFlag : std::uint8_t {
@@ -1279,6 +1283,39 @@ struct ObdInfo {
   }
 };
 
+// 手机→方屏：车辆姿态快照（设计稿 乐鑫-车辆姿态设计/01_设计稿/
+// attitude_altitude.html）。手机竖直固定在车把上时，手机 IMU 的横滚/俯仰就是
+// 车的侧倾/俯仰，因此这两个量取自 CoreMotion；海拔与升降速率取自定位
+//（升降速率由手机按相邻两点海拔差算出，GPS 海拔本身有 ±0.5 m 噪声，方屏
+// 侧显示前请再做平滑）。
+// 缩放倍率：roll/pitch 都是 0.1°；海拔取整到 m；升降速率取 0.1 m/min。
+// flags 比特位。
+constexpr std::uint8_t kAttitudeFlagPageEnabled = 1U << 0U;  // 方屏显示车辆姿态页
+constexpr std::uint8_t kAttitudeFlagHasFix = 1U << 1U;       // 定位有效（海拔可信）
+constexpr std::uint8_t kAttitudeFlagHasMotion = 1U << 2U;    // IMU 有效（角度可信）
+// 地平仪的天地区间按 ±60° 画，超出的读数钳到端点而不是绕回。
+constexpr std::int16_t kAttitudeRollMax01Deg = 600;
+constexpr std::int16_t kAttitudePitchMax01Deg = 200;
+constexpr std::int16_t kAttitudeVsiMax01Mpm = 300;
+// 设计稿的 GPS 框显示信号质量。iOS 拿不到在轨卫星数，改传水平定位精度（整米），
+// 方屏按它分格画信号条并写「GPS ±Xm」；255 = 未知（也用于老版本 App 补 0 时区分）。
+constexpr std::uint8_t kAttitudeAccuracyUnknown = 0xFFU;
+
+struct AttitudeInfo {
+  std::uint16_t flags = 0;
+  std::int16_t roll_01deg = 0;   // 侧倾 0.1°，右倾为正
+  std::int16_t pitch_01deg = 0;  // 俯仰 0.1°，车头抬起为正
+  std::int16_t altitude_m = 0;   // 海拔 m（WGS84 大地高，非正高）
+  std::int16_t vsi_01mpm = 0;    // 升降速率 0.1 m/min，爬升为正
+  std::uint8_t accuracy_m = kAttitudeAccuracyUnknown;  // 水平定位精度 m
+
+  bool operator==(const AttitudeInfo& rhs) const noexcept {
+    return flags == rhs.flags && roll_01deg == rhs.roll_01deg &&
+           pitch_01deg == rhs.pitch_01deg && altitude_m == rhs.altitude_m &&
+           vsi_01mpm == rhs.vsi_01mpm && accuracy_m == rhs.accuracy_m;
+  }
+};
+
 // 手机→方屏：音乐页悬浮歌词样式。方屏只有已烘进镜像的三档 CJK 位图字体
 // （24 / 28 / 48），位图放大重采样会发糊，所以 size 是档位序号而不是像素值；
 // 下一句永远自动比当前句低一档，不用单独给大小。
@@ -1719,7 +1756,8 @@ using Message = std::variant<ConnectionStatus,
                              GhostRoute,
                              NavExtras,
                              RasterTileChunk,
-                             ObdInfo>;
+                             ObdInfo,
+                             AttitudeInfo>;
 
 using MessageResult = Result<Message>;
 
