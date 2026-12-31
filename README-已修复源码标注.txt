@@ -1268,9 +1268,20 @@ esp-massicao」，随后追加「还是先做50，固件模拟端先不动」。
     写全成带前缀的 `SCNMaterial.reflective`。
   - 重推：提交 713b6ff4f18c → b24033b4a97f，标签 ios-build/r15-1231b，run 52947511123 = success。
     服务端仍是 210 个 blob 逐路径一致，无增无删。
+  - 标签口径提醒：上面写的 ios-build/r15-1231 与 ios-build/r15-1231b 现在在远端 refs/tags
+    里查不到 —— 从五轮起推送脚本的做法就是「标签一触发 workflow 立刻 DELETE 掉那个 ref」
+    （g26_push5b.py 里那行 call('DELETE', '/git/refs/tags/' + TAG)），本轮沿用。刚用
+    GraphQL 数过：全仓 refs/tags 只剩 4 枚（build-1215-verified、ios-build/carswitch-1230、
+    ios-build/carswitch-1230s、ios-build/mosaico480-1228）。所以复核构建的现存指针是
+    run 号 + 提交号（Actions 列表里 head_branch 仍显示那串标签名），八~十四轮章节写的
+    标签名同理，是当时的触发标识而不是现在还存在的 ref。
+  - 同标签那条 Tweak Build（run 52947511192）现场读回来是 job 结论 cancelled、artifacts
+    0 个，与八~十四轮一样 —— 它跑的是 tweak-build.yml，跟 IPA 无关。
   - 七轮以来这个仓库的老毛病又犯了一次，说明一下：同标签触发的 Tweak Build 那条跑的是
     tweak-build.yml，产物是越狱侧通知桥 deb，与 IPA 无关；本轮没碰 tweak/，那枚 deb
-    仍以十三轮 run 52928083257 的 67,510 B 为准。
+    仍以十三轮 run 52928083257 的 67,510 B 为准（十四轮与本轮那三条同标签 Tweak run
+    52934393236 / 52945993289 / 52947511192 现场读回来都是 job 结论 cancelled、
+    artifacts 0 个，没有出过新的 deb）。
 
 七、交付清单（桌面「最终源码」）
 
