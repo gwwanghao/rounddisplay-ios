@@ -9,8 +9,10 @@
 #define MOTO_UI_ROAD_POLYLINE_CAPACITY 40
 #define MOTO_UI_BUILDING_POINT_CAPACITY 128
 #define MOTO_UI_BUILDING_FOOTPRINT_CAPACITY 16
-#define MOTO_UI_CANVAS_WIDTH 466
-#define MOTO_UI_CANVAS_HEIGHT 466
+/* ESP-Mosaico 面板：480x480 / 2.16" CO5300。历史圆屏那一代是 466，
+   所有以 466 为基准手工摆放的参考画稿几何都经 nd()/np() 折算到这里。 */
+#define MOTO_UI_CANVAS_WIDTH 480
+#define MOTO_UI_CANVAS_HEIGHT 480
 #define MOTO_UI_LANE_CAPACITY 5
 
 #ifdef __cplusplus
@@ -76,7 +78,8 @@ typedef enum {
 } moto_signal_t;
 
 /* Four visual themes, each with the four reference layouts from the 466 x
-   466 design files. The wire value is theme * 4 + layout. */
+   466 design files (the design space; the panel is 480 x 480, so those
+   coordinates are scaled by nav_ui when drawn). Wire value is theme*4+layout. */
 typedef enum {
     MOTO_NAV_STYLE_NIGHT_MINIMAL = 0,
     MOTO_NAV_STYLE_NIGHT_SPLIT,
@@ -114,6 +117,11 @@ typedef enum {
     MOTO_UI_PAGE_FACE,
     /* 设置页固定追加在页序末尾，不占用用户自定义页序槽位。 */
     MOTO_UI_PAGE_SETTINGS,
+    /* 车辆姿态页：由 0x30 AttitudeInfo 驱动。手机端把这一页的 page id 排到 11，
+       11 需要 4 bit，放不进页序那 4 个 3bit 槽位，所以和设置页一样按开关追加在
+       页序末尾，枚举值本身只在本机内部使用（协议里的 DisplayPage 没有姿态项，
+       挂载与否全靠 moto_attitude_state_t 的开关位）。 */
+    MOTO_UI_PAGE_ATTITUDE,
     MOTO_UI_PAGE_COUNT,
 } moto_ui_page_t;
 
@@ -125,7 +133,8 @@ typedef enum {
 } moto_music_command_t;
 
 typedef struct {
-    /* Native pixel coordinates in the single 466 x 466 shared canvas. */
+    /* Native pixel coordinates in the single shared canvas
+       (MOTO_UI_CANVAS_WIDTH x MOTO_UI_CANVAS_HEIGHT = 480 x 480). */
     int16_t x;
     int16_t y;
 } moto_ui_point_t;
@@ -189,6 +198,31 @@ typedef struct {
     uint32_t elapsed_seconds; /* UINT32_MAX when unknown */
     uint32_t token;
 } moto_camera_state_t;
+
+/* 0x30 AttitudeInfo（手机→方屏）解码后的姿态快照。字段名、单位、符号约定与
+   ble_protocol 的 moto::ble::AttitudeInfo 完全一致：角度 0.1°，升降速率
+   0.1 m/min，海拔整米。nav_ui 自己按绘制区间钳位，转接层不必再换算。 */
+typedef enum {
+    /* 与协议里的 kAttitudeFlag* 同位，直接透传。 */
+    MOTO_UI_ATTITUDE_PAGE_ENABLED = 1 << 0, /* 手机端允许显示车辆姿态页 */
+    MOTO_UI_ATTITUDE_HAS_FIX = 1 << 1,      /* 定位有效：海拔/精度可信 */
+    MOTO_UI_ATTITUDE_HAS_MOTION = 1 << 2,   /* IMU 有效：角度可信 */
+} moto_attitude_flag_t;
+
+/* 地平仪天地区间 ±60°、俯仰 ±20°、升降速率 ±30 m/min（协议里的同名常量）。 */
+#define MOTO_UI_ATTITUDE_ROLL_MAX_01DEG 600
+#define MOTO_UI_ATTITUDE_PITCH_MAX_01DEG 200
+#define MOTO_UI_ATTITUDE_VSI_MAX_01MPM 300
+#define MOTO_UI_ATTITUDE_ACCURACY_UNKNOWN 0xFFU
+
+typedef struct {
+    uint16_t flags;          /* moto_attitude_flag_t 组合 */
+    int16_t roll_01deg;      /* 侧倾 0.1°，右倾为正 */
+    int16_t pitch_01deg;     /* 俯仰 0.1°，车头抬起为正 */
+    int16_t altitude_m;      /* 海拔 m（WGS84 大地高） */
+    int16_t vsi_01mpm;       /* 升降速率 0.1 m/min，爬升为正 */
+    uint8_t accuracy_m;      /* 水平定位精度 m，0xFF = 未知 */
+} moto_attitude_state_t;
 
 typedef bool (*moto_camera_command_callback_t)(bool record, uint32_t token,
                                                 void *context);
@@ -370,10 +404,12 @@ void moto_nav_ui_clear_carousel_slot(uint8_t slot);
 /**
  * Per-theme background override pushed from the phone.
  * theme: 0 墨黑/3D 夜共用; 1/2 槽保留给已删除的历史主题.
- * colour is RGB565 (little endian). For mode 2, rgb565 points at
- * 466x466 little-endian RGB565 pixels and is copied into PSRAM (the caller
- * keeps ownership of its buffer). Applies to navigation, demo, waiting and
- * speed pages immediately. Must be called on the UI task.
+ * colour is RGB565 (little endian). For mode 2, rgb565 points at the wire
+ * image: 466x466 little-endian RGB565 (ble_protocol 的 kThemeBackgroundSide
+ * 仍是 466，帧长属于传输层). nav_ui resamples it to the canvas size while
+ * copying into PSRAM, so callers never have to know the panel size; the
+ * caller keeps ownership of its buffer. Applies to navigation, demo,
+ * waiting and speed pages immediately. Must be called on the UI task.
  */
 void moto_nav_ui_set_theme_background(uint8_t theme, uint8_t mode,
                                       uint16_t color, const uint8_t *rgb565);
@@ -423,13 +459,14 @@ void moto_nav_ui_set_theme_style(uint8_t theme,
                                  const moto_theme_style_t *style);
 
 /**
- * 车道级实时画面：把一张 JPEG 解码后直接铺满 466x466 面板，绕过合成器。
- * width/height 为 JPEG 实际尺寸（1..512），固件按最近邻缩放到方屏。
+ * 车道级实时画面：把一张 JPEG 解码后直接铺满方屏面板，绕过合成器。
+ * width/height 为 JPEG 实际尺寸（1..512）：与面板同尺寸时逐行直拷，比例
+ * 接近 1（如 466→480）时走整数映射，其余尺寸走可分离双线性放大。
  * 连续 3 秒没有新帧会自动退回正常导航页。必须在 UI 任务持锁调用。
  */
 bool moto_nav_ui_set_mirror_jpeg(const uint8_t *data, size_t size,
                                  uint16_t width, uint16_t height);
-/** MTR1 区域帧：逐块解码 JPEG，并仅刷新对应的 466x466 面板矩形。 */
+/** MTR1 区域帧：逐块解码 JPEG，并仅刷新对应面板矩形。 */
 bool moto_nav_ui_set_mirror_regions(const uint8_t *data, size_t size,
                                     uint16_t width, uint16_t height);
 void moto_nav_ui_stop_mirror(void);
@@ -453,6 +490,18 @@ void moto_nav_ui_set_music_page_enabled(uint8_t enabled);
  */
 void moto_nav_ui_set_face_mask(uint16_t mask);
 void moto_nav_ui_set_camera_state(const moto_camera_state_t *state);
+/**
+ * 推一帧车辆姿态快照到姿态页（0x30 的唯一消费者）。flags 的
+ * MOTO_UI_ATTITUDE_PAGE_ENABLED 位决定姿态页是否出现在页序里，效果与
+ * moto_nav_ui_set_attitude_page_enabled() 相同（后写入者生效），桥接层只发
+ * 这一路即可。超范围的角度/速率在这里钳到绘制端点，不会
+ * 绕回。必须在 UI 任务调用。
+ * 说明：解 BLE 包到这份结构体的转接代码在 phone_nav_bridge.cpp（不在本仓），
+ * 照 moto_nav_ui_set_music_state 的调用方式补一行即可。
+ */
+void moto_nav_ui_set_attitude(const moto_attitude_state_t *state);
+/** 手机端「首页展示项 → 车辆姿态」开关：关掉即从页序里摘掉姿态页。 */
+void moto_nav_ui_set_attitude_page_enabled(uint8_t enabled);
 void moto_nav_ui_set_camera_command_callback(moto_camera_command_callback_t callback,
                                              void *context);
 // Four three-bit page slots. Navigation is implicit and always first.

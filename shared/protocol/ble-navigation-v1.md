@@ -176,6 +176,9 @@ START 当且仅当 `fragment_offset == 0`。END 当且仅当
 | `0x2B` | RouteLights | 手机→设备 | 路线或红绿灯变化时 |
 | `0x2C` | GhostRoute | 手机→设备 | 原路线出现、变化或清除时 |
 | `0x2D` | NavExtras | 手机→设备 | 值变化时（低频） |
+| `0x2E` | RasterTileChunk | 手机→设备 | 底图 revision 变化时分片下发 |
+| `0x2F` | ObdInfo | 手机→设备 | 值变化时，整体覆盖只留最新一份 |
+| `0x30` | AttitudeInfo | 手机→设备 | 姿态页开启时约 5 Hz，整帧未变化不发 |
 
 ## 6. Payload 编码
 
@@ -780,3 +783,39 @@ bit2 mosaicEnd。revision 变化即清空旧马赛克；相同 revision 下按 (
 连续重组，收齐后由 `esp_new_jpeg` 解码成面板字节序 RGB565_BE 写入 PSRAM 马赛克。
 UI 仅对 monav(24) 以 `map_projection` 逆仿射采样铺在路网/路线之下，使瓦片与矢量几何
 像素级对齐；MotoNav(20) 与经典主题不叠瓦片。
+
+### 6.18 AttitudeInfo（`0x30`，手机→设备，固定 12 字节）
+
+方屏本身没有可用的 IMU 姿态通路。手机竖直固定在车把上时，手机 IMU 的横滚/俯仰就是车的
+侧倾/俯仰，所以这两个量取自 CoreMotion；海拔与升降速率取自定位，升降速率由手机按相邻
+两点海拔差算出（GPS 海拔本身有 ±0.5 m 噪声）。
+
+payload 依次是：`payload_revision` u8=1、`flags` u16（小端）、`roll_01deg` s16、
+`pitch_01deg` s16、`altitude_m` s16、`vsi_01mpm` s16、`accuracy_m` u8，共 12 字节。
+`decode_attitude_info` 以 `require_end()` 收尾，长度不符即按无效帧丢弃；编码器对越界是
+钳住而不是报错，NaN 在手机侧 flush 前已被挡掉。
+
+`flags`：bit0 `kAttitudeFlagPageEnabled`＝方屏把「车辆姿态」页挂进轮播；bit1
+`kAttitudeFlagHasFix`＝定位有效（海拔、升降速率、精度可信）；bit2
+`kAttitudeFlagHasMotion`＝IMU 有效（角度可信）。其余位留 0。
+
+量纲与钳位：侧倾/俯仰单位 0.1°，右倾、车头抬起为正。地平仪的天地区间按 ±60° 画，
+`kAttitudeRollMax01Deg=600`、`kAttitudePitchMax01Deg=200`、`kAttitudeVsiMax01Mpm=300`
+（±30.0 m/min），越界读数钳到端点而不是绕回。海拔取整到米，是 WGS84 大地高而不是正高。
+`accuracy_m` 是水平定位精度（整米），`kAttitudeAccuracyUnknown=0xFF` 表示未知；手机在无
+定位、值非有限或取整后大于 254 m 时都发 0xFF，方屏据此把 GPS 框留空，而不是画出
+±255 m 的假满格。iOS 拿不到在轨卫星数，所以传的是精度而不是卫星数。
+
+频率与投递：姿态页开着时约 5 Hz 一帧，`AttitudeInfo::operator==` 判等，整帧没变化就不发。
+写失败只保留最新一份，等下一次特征就绪再补；连续量丢一帧由下一帧补上，不必重连。整帧覆盖
+式更新，不分片、不请求 ACK。该类型不做能力位门控：老固件对未知消息类型静默丢弃，与 0x2F
+同理。
+
+方屏侧（480 分支 `shared/nav_ui`）：桥接层解码后调用
+`moto_nav_ui_set_attitude(&moto_attitude_state_t)`。nav_ui 内部按同样的三个端点再钳一次
+（`MOTO_UI_ATTITUDE_ROLL_MAX_01DEG`、`MOTO_UI_ATTITUDE_PITCH_MAX_01DEG`、
+`MOTO_UI_ATTITUDE_VSI_MAX_01MPM`），所以即使手机版本更旧、越界值也不会把画面画崩。bit0
+翻转时重排轮播点条；正停在姿态页而开关被关闭时退回导航页。`hasFix=0` 时海拔显示 `--`、
+GPS 文字显示 `GPS --`、信号条 0 格；`hasMotion=0` 不改变画面，与手机端一样沿用上一帧角度。
+设计稿底部两角是不钳位的原始读数，方屏显示的是钳位后的值，只有在 IMU 出现异常读数时才看得
+出差别。方屏不跑自走动画：手机端 5 Hz 推帧，方屏只在收到新值时重绘，1 Hz 定时器只刷时钟。

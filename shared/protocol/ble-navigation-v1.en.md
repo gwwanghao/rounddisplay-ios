@@ -204,6 +204,9 @@ Byte 0 of every logical payload is `payload_revision=1`.
 | `0x2B` | RouteLights | phone→device | when the route or the traffic lights change |
 | `0x2C` | GhostRoute | phone→device | when the original route appears, changes or is cleared |
 | `0x2D` | NavExtras | phone→device | on value change (low frequency) |
+| `0x2E` | RasterTileChunk | phone→device | in chunks whenever the basemap revision changes |
+| `0x2F` | ObdInfo | phone→device | on value change, whole frame overwritten with the newest sample |
+| `0x30` | AttitudeInfo | phone→device | about 5 Hz while the attitude page is enabled, skipped when the whole frame is unchanged |
 
 ## 6. Payload encoding
 
@@ -848,3 +851,55 @@ within one revision chunks reassemble by (tile_x, tile_y, offset), then `esp_new
 decodes each tile to panel-order RGB565_BE in PSRAM. Only the monav(24) theme samples the mosaic through the inverse `map_projection` affine
 beneath vector roads and route so both layers align exactly; MotoNav(20) and classic themes
 never overlay raster tiles.
+
+### 6.18 AttitudeInfo (`0x30`, phone→device, fixed 12 bytes)
+
+The square panel has no usable attitude source of its own. With the phone mounted
+vertically on the handlebar, the phone IMU's roll and pitch are the motorcycle's lean and
+pitch, so both come from CoreMotion; altitude and vertical speed come from the location
+fix, with the vertical speed derived on the phone from the altitude delta between two
+neighbouring points (GPS altitude itself carries roughly ±0.5 m of noise).
+
+The payload is, in order: `payload_revision` u8=1, `flags` u16 (little endian),
+`roll_01deg` s16, `pitch_01deg` s16, `altitude_m` s16, `vsi_01mpm` s16, `accuracy_m` u8 —
+12 bytes in total. `decode_attitude_info` finishes with `require_end()`, so any other
+length is dropped as an invalid frame. The encoder clamps out-of-range values instead of
+reporting an error, and the phone rejects non-finite values before flushing.
+
+`flags`: bit0 `kAttitudeFlagPageEnabled` mounts the attitude page into the carousel; bit1
+`kAttitudeFlagHasFix` means the fix is valid (altitude, vertical speed and accuracy are
+trustworthy); bit2 `kAttitudeFlagHasMotion` means the IMU is valid (the angles are
+trustworthy). All other bits stay 0.
+
+Units and clamping: roll and pitch are in 0.1° with right lean and nose-up positive. The
+artificial horizon draws a ±60° sky, so `kAttitudeRollMax01Deg=600`,
+`kAttitudePitchMax01Deg=200` and `kAttitudeVsiMax01Mpm=300` (±30.0 m/min) clamp readings
+to the end points rather than wrapping them. Altitude is rounded to metres and is a WGS84
+ellipsoidal height, not an orthometric one. `accuracy_m` is the horizontal accuracy in
+whole metres and `kAttitudeAccuracyUnknown=0xFF` means unknown; the phone sends 0xFF when
+there is no fix, the value is not finite, or the rounded value exceeds 254 m, so the panel
+leaves the GPS box empty instead of drawing a false full-scale ±255 m. iOS does not expose
+the number of satellites in view, which is why accuracy is transferred rather than a
+satellite count.
+
+Rate and delivery: about one frame every 200 ms (5 Hz) while the attitude page is enabled;
+`AttitudeInfo::operator==` suppresses a frame whose every field is unchanged. A failed
+write keeps only the newest sample and waits for the next ready characteristic value — a
+dropped continuous frame is simply overtaken by the next one, so no reconnect is needed.
+The frame is whole and overwriting: no chunking, no application-level ACK. This type is not
+gated by a capability bit, for the same reason as 0x2F: older firmware silently discards an
+unknown message type.
+
+Device side (480 branch, `shared/nav_ui`): the bridge calls
+`moto_nav_ui_set_attitude(&moto_attitude_state_t)` after decoding. nav_ui clamps against the
+same three limits again (`MOTO_UI_ATTITUDE_ROLL_MAX_01DEG`,
+`MOTO_UI_ATTITUDE_PITCH_MAX_01DEG`, `MOTO_UI_ATTITUDE_VSI_MAX_01MPM`), so an out-of-range
+value from an older phone build cannot break the drawing. When bit0 flips, the carousel dots
+are rebuilt; if the panel is sitting on the attitude page while the switch turns off, it
+falls back to the navigation page. With `hasFix=0` the altitude reads `--`, the GPS text
+reads `GPS --` and the signal bars drop to zero segments; `hasMotion=0` changes nothing,
+matching the phone, which keeps drawing the previous frame's angles. The design shows
+unclamped readings in the two bottom corners, while the panel prints clamped values — the
+difference is only visible for a bogus IMU reading. The panel runs no self-driven animation:
+the phone pushes at 5 Hz, the panel repaints on a new value, and a 1 Hz timer only refreshes
+the clock.
