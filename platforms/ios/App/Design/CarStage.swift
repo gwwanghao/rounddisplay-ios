@@ -369,12 +369,12 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    /// 十五轮新增：给金属单开一条 reflection 通道，绕开环境光的天花板。
+    /// 十五轮新增：给金属单开一条 `SCNMaterial.reflective` 通道，绕开环境光的天花板。
     /// 十四轮把这条链算到底：贴图是 8bit（峰值只能存到线性 1.0）×
     /// `lightingEnvironment.intensity` 0.45（八轮用户钉死）× 金属自身的银色色调，三层乘完
     /// 侧面只到 sRGB 50~80。也就是说"亮度加不上去"不是参数不够大，是这条路封顶了，
-    /// 而抬 intensity 和换 HDR 都要动用户定过的东西。`material.reflection.contents`
-    /// 独立于 lightingEnvironment、自带 reflection.intensity，于是车身/镀铬给 2.6、
+    /// 而抬 intensity 和换 HDR 都要动用户定过的东西。`material.reflective.contents`
+    /// 独立于 lightingEnvironment、自带 reflective.intensity，于是车身/镀铬给 2.6、
     /// 玻璃给 0.72、其余金属 1.8，非金属一律不接管（继续吃 0.45 那条路，黑饰条 p50 37、
     /// 内饰 27 都还压得住，不会回到八轮之前的「蒙白雾」）。
     /// 未命中的显式清空 + 全写绝对值，缓存 clone 二次进入结果不变。
@@ -391,17 +391,17 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
                 let rough = (material.roughness.contents as? CGFloat) ?? 1
                 let bright = (r + g + b) / 3
                 let neutral = max(r, g, b) - min(r, g, b) <= 0.06
-                material.reflection.contents = nil
+                material.reflective.contents = nil
                 if metal >= 0.9, rough <= 0.20, bright >= 0.44, neutral {
-                    material.reflection.contents = faces
-                    material.reflection.intensity = 2.6
+                    material.reflective.contents = faces
+                    material.reflective.intensity = 2.6
                 } else if metal < 0.3, rough <= 0.20, bright < 0.25,
                           min(a, CGFloat(material.transparency)) < 0.99 {
-                    material.reflection.contents = faces
-                    material.reflection.intensity = 0.72
+                    material.reflective.contents = faces
+                    material.reflective.intensity = 0.72
                 } else if metal >= 0.85 {
-                    material.reflection.contents = faces
-                    material.reflection.intensity = 1.8
+                    material.reflective.contents = faces
+                    material.reflective.intensity = 1.8
                 }
             }
         }
