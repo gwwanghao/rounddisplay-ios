@@ -772,6 +772,9 @@ struct Ui {
     lv_obj_t *wait_rings = nullptr;
     lv_obj_t *wait_title[6]{};
     lv_obj_t *wait_hint = nullptr;
+    /* 呼吸环上一次重绘的时刻（ms）：这一层最大直径 416，整层重绘的开销跟标题
+       那种小区域差两个数量级，所以另走 4Hz，见 waiting_animate()。 */
+    std::uint32_t wait_ring_ms = 0;
     lv_timer_t *nav_success_timer = nullptr;
     moto_ui_phone_connection_t phone_connection = MOTO_UI_PHONE_OFFLINE;
     LifecycleVisual lifecycle_visual = LifecycleVisual::Hidden;
@@ -5096,7 +5099,10 @@ void draw_waiting_rings(lv_event_t *event) {
     }
 }
 
-// 等待页每 40ms 的动画：标题逐字起伏 + 重画三个呼吸环。
+// 等待页每 40ms 的动画：标题逐字起伏照旧每 tick 走（六个 24x29 的小区域）；
+// 呼吸环那层最大直径 416，整层重绘在 S3 软件渲染下接近一次全屏刷新，压到 4Hz。
+// 设计稿的呼吸周期本身 3.6s，4Hz 看不出台阶，两者合计的像素吞吐与连接态
+//「150x150 符号每 40ms 重绘」同一量级，不会新增卡顿。
 void waiting_animate() {
     if(ui.wait_rings == nullptr) return;
     const double clock = static_cast<double>(lv_tick_get()) / 1000.0;
@@ -5109,7 +5115,10 @@ void waiting_animate() {
                                   static_cast<lv_opa_t>(235 + std::lround(20.0 * wave)),
                                   0);
     }
-    lv_obj_invalidate(ui.wait_rings);
+    if(ui.wait_ring_ms == 0U || lv_tick_elaps(ui.wait_ring_ms) >= 250U) {
+        ui.wait_ring_ms = lv_tick_get();
+        lv_obj_invalidate(ui.wait_rings);
+    }
 }
 
 void create_waiting_scene() {
@@ -6623,6 +6632,7 @@ void apply_lifecycle_content(LifecycleVisual visual) {
     }
     if(waiting) {
         lv_obj_invalidate(ui.wait_backdrop);
+        ui.wait_ring_ms = 0U;  // 强制让下一次 tick 立刻补画一次呼吸环
         waiting_animate();
     }
     lv_label_set_text(ui.nav_lifecycle_title, title);
