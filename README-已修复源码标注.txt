@@ -1087,7 +1087,10 @@ esp-massicao」，随后追加「还是先做50，固件模拟端先不动」。
     run 52934393252（iOS Build / ios-build/r14-1231）= completed/success，head_sha 就是
     推上去的 92c66ef72979；pick-runner 16:50:00 起、build 16:50:15 起、16:58:34 出包，
     全程 8.7 分钟，两个 job 的 steps 无一失败。同标签触发的 Tweak Build run 52934393236
-    到写这一行时还卡在 queued（那条构建的是 theos tweak，不出 IPA，与交付无关）。
+    排队约 15 分钟后被 cancelled，整条 run 判 failure、没有 artifact。那条跑的是
+    tweak-build.yml，产物是越狱侧的通知桥 squaremini-notify-bridge-deb，与 IPA 无关；
+    本轮提交（只动 platforms/ios）没碰 tweak/，所以那枚 deb 仍以十三轮 run 52928083257
+    的 67,510 B 为准。
   - 与十三轮那枚 squaredisplay-0.4.6-1231十三轮-黑底白标图标.ipa 逐条目比过：文件条目两边
     都是 19 个（含目录 24 项），集合完全相同、无增无减，只有 3 条内容不同 ——
       squaredisplay 主二进制 10,336,896 → 9,988,176（-348,720）；
