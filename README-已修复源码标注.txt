@@ -747,3 +747,122 @@ f25 圆屏分支任何数值、协议字段（0x25 仍是四轮那版带 progres
 图元坐标、USDZ 模型文件本身、启动图。所以七轮 IPA 与四轮、五轮、六轮任意一版固件都能配用，
 不存在「必须同时升级固件」的约束；那一处固件端车道分支只改导航页箭头的绘制尺寸，不进 iOS
 编译、不动任何 BLE 字段，刷不刷都不影响收发。
+
+
+【12-31 上午 第八~十轮 结构性重做（提交 18337dc3d779 → 385317f71018 / simfix-1231a 出包）】
+这三轮合一次推：22 个文件、+4108 / −1097 行，新增 4 个 Swift 文件，包内文件数因此从 206 → 210
+（仓库树 blob 数同步到 210，推送脚本每次逐路径复核）。
+
+1. 新增 platforms/ios/App/Design/SquarePanelCanvases.swift（现 134,169 B / 2,778 行）
+   480×480 原生栅格的方屏画布集：车速、音乐歌词、车辆姿态、等待导航连接、设置、消息通知、天气
+   七屏，逐项对照桌面那几套设计稿。几何常量全部从设计稿 CSS 换算（顶栏高 54、列表左右 16 宽 448、
+   卡片圆角 18 描边 1px 白 8%、竖向渐变 #11171D→#0D1217 92%、行高 56、图标砖 36×36 圆角 12
+   左距 14、分隔线左起 62 白 6%、开关 46×26、弹层卡 360×156 圆角 26、大横条 312×44）。
+   SquarePanelFace 各案由 SquarePanelNative 出 1:1 快照给外壳贴屏 —— ImageRenderer 在
+   GeometryReader 宿主里量不到尺寸，缩放量算成 0 会画出一张空图（和 RoundFaceView 同一个坑）。
+
+2. 新增 platforms/ios/App/Design/MosaicoShell.swift（43,954 B / 952 行）
+   照 ESP-Mosaico_3D/成品整机_模型/mosaico_build.html 那套乐鑫官方常量用 SceneKit 程序化重建整机
+   （机身 44.9×44.9、圆角 7.1、倒角 0.9，含玻璃、丝印、Type-C 端子、侧按键、背板），对照
+   成品整机_图片 的 8 角度渲染图逐面核过；黑壳 #101114 / 白壳 #F2F0EC 两套配色，键名
+   squaredisplay.ShellColor。首页 hero、我的方屏、固件模拟共用 MosaicoShellStage 这一份几何，
+   DeviceStage 从 760 行瘦到 43 行，只负责喂屏。
+
+3. 车辆姿态页（协议 0x30 AttitudeInfo）
+   shared/ble_protocol 新增消息类型：flags（bit0 page_enabled / bit1 has_fix / bit2 has_motion）、
+   roll ±60.0°、pitch ±20.0°、vsi ±30.0 m/min（0.1 单位）、int16 海拔，包尾追加 accuracy_m u8
+   （0xFF = 未知）。iOS 取不到在轨卫星数，用水平定位精度代替设计稿那颗「GPS 14」。新增
+   App/Adapters/Location/DeviceAttitudeSource.swift（CoreMotion 姿态源，84 行），AppModel 以 5Hz
+   推帧并按 attitudeSyncedReady/attitudeSyncedEnabled 去重；首页设置新增「车辆姿态」开关（page id 11，
+   和车辆信息一样走追加页，不占那 4 个 3bit 槽位）；Info.plist 与 project.yml 同步加
+   NSMotionUsageDescription。旧固件对未知类型静默丢弃，所以不需要能力位协商。
+   要说清楚：f25 那一代固件工程里没有 0x30 的解码、也没有姿态页（shared/protocol/
+   ble-navigation-v1.md 里查不到这一型），设备端要真收这帧得另做，本包只交付手机端。
+
+4. 新增 platforms/ios/App/Screens/DisplaySimulatorView.swift（40,507 B / 899 行）—— App 内「固件模拟」
+   不连方屏也能在手机上验页面逻辑：外壳是官方整机建模、屏内是固件同源画布，八页预制数据全部可调
+   （车速/转速/挡位/驾驶模式/冷却液/电压/环境温度、曲名歌手与歌词相位、姿态五元组与定位精度、
+   设置九项与弹层、通知条数与横幅时长、天气档位与四组温度、等待页文案），左右划屏切页与拖动旋转
+   外壳互不冲突（分段控件选归属），动效与自动换页可关。
+
+5. 按八轮需求去掉自定义系统图标：CustomAssetSettingsView 删掉入口图标组六槽位的编辑区（−210 行），
+   CustomAssetStore 同步收紧校验。
+
+6. 四个新文件已在 SquareMini.xcodeproj/project.pbxproj 的 PBXBuildFile、PBXFileReference、对应组
+   children、app target 的 Sources 阶段四处登记（CI 用的是提交进仓库的 .xcodeproj，不会跑 xcodegen
+   重新生成，漏登记就是编译不到）。
+
+7. 构建记录：标签 ios-build/simset-1231a（提交 18337dc3d779 / run 52893255244）编译失败，88 条
+   Swift 错误；按日志逐条修（提交 385317f71018 / 标签 ios-build/simfix-1231a / run 52895953887）
+   成功出包 simfix-1231a.ipa（56,811,286 B）。修的都是写法本身，没有靠改流水线绕过：
+   99 处 Gradient.Stop 的 offset: → location:；13 处 GraphicsContext.Shading.linearGradient 的
+   start:/end: → startPoint:/endPoint:（真签名 linearGradient(_:startPoint:endPoint:options:)）；
+   UIGraphicsImageRendererContext 没有 fillEllipse，噪声点阵改走 cgContext；Path 闭包只有
+   (inout Path) -> ()，山丘多边形改成按稿内 518.4×86.4 直接建 Path 并沿 x=0 撑包围盒；
+   .animation(minimumInterval:paused:) 的 paused: 要 iOS 17 而部署目标是 16.0，红区呼吸改 alarm
+   分支（不呼吸就不起 TimelineView）、两层遮罩抽成 rim(phase:)；sky / edgeFade 两处
+   type-check in reasonable time 把 stops 提成带类型局部量；Text(...).shadow(...) + Text("M")
+   不合法（+ 只接受 Text），投影移到拼接之后；cg.rotate(by: -Float.pi / 2) Float → CGFloat；
+   MosaicoShellStage 的 panelID 从 AnyHashable(面板) 改画面变更时自增的版本号（RoundFace /
+   SquarePanelFace 只有 Equatable，内嵌 CGPoint 与数组不适合装箱）。
+
+【12-31 中午 第十一~十二轮 三页重做 + 外壳减厚（提交 3a530e3f8b24 → 028feb029520 / r12-1231b）】
+7 个文件、+1568 / −315 行，另加一处 Picker 写法修复（+24 / −24）。
+
+1. 天气页按 Desktop\乐鑫-天气页面设计 重做（十一轮，两端都做）
+   手机端 SquareWeatherFace / SquareWeatherCanvas：大卡 + 四日列表 + 逐时弹层按稿面重画，
+   168° 底渐变与两层径向光晕同稿。固件端 f25 shared/nav_ui/src/weather_page.cpp
+   27,199 → 34,127 B、weather_page.h 2,605 → 3,089 B：wx_sun / wx_cloud / wx_raindrops /
+   wx_snowflakes / wx_bolt 那批 24 网格自绘图标加 icon_draw_cb，卡片与文字走 make_card /
+   make_glow / make_icon_tile / make_label 一套构件。shared/nav_ui/CMakeLists.txt 加一行
+   ../nav_classic/assets/moto_font_num_92.c（设计稿指定的 92px 大温度档）。
+   四日与逐时只在手机端：WeatherService 新增 RoundWeatherDaily / RoundWeatherHourly 只给手机
+   排版用，BLE 0x26 没有多日与逐时字段，不会下发到方屏。
+
+2. 设置页按 Desktop\乐鑫-设置页面设计 重做（十轮，两端都做）
+   固件 create_settings_page 定成九项三组（显示与提示：亮度显示 / 消息弹窗停留 / 主题选择 /
+   开机画面；导航与地图：高德导航投屏 / 导航建筑显影 / 极简地图；系统：车辆信息 / 重启）。
+   手机端 SquareSettingsFace / SquareSettingsCanvas 对齐：列表顶 58、标签块 18、组间 10、
+   行高 56、卡片 448 r18；九项总高 578 > 可视 408，所以列表改 ScrollView 纵向滚动；三个布尔项
+   走行尾开关；亮度与消息弹窗停留走「点行弹大横条」（360×156、滑杆 312×44，区间各 5~100% 与
+   1~30 秒，文案 %d%% 与 %d 秒）；九个图标砖按固件 settings_icon_draw 的 24 网格坐标逐条重画；
+   顶栏右上改真实连接态而不是稿面那个假版本号。模拟侧同步删掉固件里没有的蓝牙/定位/卫星数/
+   单位制控件，弹层横条按各自区间折算，顶栏时钟跟其他页共用模拟时钟。
+
+3. 消息通知页与弹窗按 Desktop\乐鑫-消息通知设计 重做（十二轮-6，两端都做）
+   横幅态与下拉汇总列表态：卡片 448×84、94 一格、第四张只露上半截暗示还能往下拉，横幅底部细条
+   是剩余停留时长（固件默认 5 秒），圆下两角在 iOS 16 上手写 Path（UnevenRoundedRectangle 要
+   iOS 17）。固件端 create_notification_page / notice_page_refresh / notice_update_bar 一族
+   是 moto_nav_ui.cpp 本轮 +1343 / −381 行的主要来源。真机上图标砖是手机推过来的应用图标，
+   模拟里没有那条管线，用系统符号顶位。
+
+4. 车模重新提亮（十二轮-1）：CarStage.swift 环境光 110 → 155，亮度加在灯上而不是抬材质，
+   顶棚主柔光箱与两侧竖条灯回抬，车身下半身不再糊成死黑（八轮那次压到 0.45 之后又暗过头）。
+
+5. 首页方屏整机建模减厚度（十二轮-3）：MosaicoShell.swift 正面厚 10.6 mm，正面三层与背板跟随。
+
+6. 固件模拟挪到一级菜单第 5 项（十二轮-2）：入口从「我的方屏」里出来，SettingsSheet.swift 顶层
+   一行；屏内只展示设备正视图、不跟随旋转（MosaicoShellStage 加 frontOnly），并且把重画触发
+   改成「画面真变了才画」+ 心跳 250ms，屏不再一顿一顿。
+
+7. 「导航」改「导航设置」，取消后面显示的 km/h（十二轮-4）。
+
+8. 模拟页导航接入演示画面与屏内主题切换（十二轮-5）：RoundFace.current 支持 themeOverride，
+   只影响这一页的画布，不改 model.displayTheme，也就不会顺手把主题下发到真机。
+
+9. 构建记录：标签 ios-build/r12-1231a（提交 3a530e3f8b24 / run 52912955079）失败，48 条 error
+   全在 App/Screens/DisplaySimulatorView.swift，根因是同一处写法 —— `Picker("标题") { … }
+   selection: Binding(…)`。Swift 的带标签后置闭包只能接闭包型参数，Picker 的 selection 是初始化
+   参数，所以 544 / 559 / 774 / 839 / 862 五处报「consecutive statements on a line must be
+   separated by ';'」+「expected expression」，整个文件根本没进类型检查。改成
+   `Picker("标题", selection: Binding(…)) { … }`（提交 028feb029520 / 标签 ios-build/r12-1231b），
+   行为一字不变：selection 仍是自定义 Binding，演示导航仍在 set 里补 startDemoNavigation，
+   .pickerStyle/.font/.accessibilityIdentifier 修饰链原样跟在闭包后面。
+   同类写法已经钉进推送前的静态检查（连同 Gradient.Stop 的 offset:、linearGradient 的 start:、
+   paused:、UnevenRoundedRectangle、Path 双参闭包这几条本轮踩过的坑），以后每轮推送前全树扫。
+
+本轮明确没动的东西：协议字段（0x30 是八轮加的，十一~十二轮没有新增帧，0x25 仍是四轮那版带
+progress_dir 尾巴的定长帧）、f25 圆屏导航页数值与墨黑/墨彩车道尺寸、480 那代 nav_ui 的页面
+（480方屏分支本轮只同步 ble_protocol 两个文件；它的 create_settings_page 仍是旧行集、也没有
+weather_page.cpp —— 十/十一/十二轮的页面重做落在 f25 那一代，要不要同步过去等你说）、BSP
+（画布仍按 466 栅格换算，未迁 480）、UserDefaults 键、传输侧帧长。
