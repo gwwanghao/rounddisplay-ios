@@ -144,8 +144,9 @@ struct RoundFaceMapBuilding: Equatable {
 
 extension RoundFace {
     @MainActor
-    static func current(for model: AppModel, overview: Bool = false) -> RoundFace {
-        let theme = FaceTheme(rawValue: model.displayTheme) ?? .ink
+    static func current(for model: AppModel, overview: Bool = false,
+                        themeOverride: FaceTheme? = nil) -> RoundFace {
+        let theme = themeOverride ?? (FaceTheme(rawValue: model.displayTheme) ?? .ink)
         let arc = arcStyle(for: model, theme: theme)
         if model.isNavigationActive {
             let snapshot = model.navigation

@@ -176,7 +176,9 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
         // p50 39~44、车顶黑件 p50 74），这两类必须压到很低，所以只留一点补光给暗部细节。
         let fill = SCNLight()
         fill.type = .ambient
-        fill.intensity = 110
+        // 十二轮 110 → 155：八轮那版把暗部一起压死了，整车发闷。这盏是无方向的环境光，
+        // 抬它只补暗部细节，不会像定向光那样在车身上扫出一条会跑的高光带。
+        fill.intensity = 155
         fill.castsShadow = false
         let fillNode = SCNNode()
         fillNode.light = fill
@@ -428,6 +430,11 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     /// 顶棚灯与竖条灯都抬到编码后 255（饱和成纯白），天空基底与地平线冷色带反而压低，
     /// 这样乘完 0.45 之后：正对灯的高光 ≈ 179、侧面反射 ≈ 60~90，明暗跨度按实车照片
     /// （work/ref/c5x_c.jpg：车身 p5 135 / p50 174 / 高光 254）拉开，而不是整体提灰。
+    /// 12-31 十二轮：八轮那版暗部压过头，整车看着发闷。亮度加在"灯"上而不是加在
+    /// 环境强度上（`lightingEnvironment.intensity` 保持用户指定的 0.45）：基底与
+    /// 增益一起抬约三分之一，顶棚起亮位置回退到 0.57、竖条灯加宽到 0.14，受光面
+    /// 重新回到照片里的 240+，侧面从 60~90 抬到 110~150；被嫌过的地平线冷色带
+    /// 仍然只给 0.12——雾感来自它，不来自灯的亮度。
     private static func studioCubeMap(size: Int) -> [UIImage] {
         // 面顺序必须是 +X -X +Y -Y +Z -Z
         let dirs: [(CGFloat, CGFloat) -> (CGFloat, CGFloat, CGFloat)] = [
@@ -471,29 +478,30 @@ final class CarStageController: NSObject, UIGestureRecognizerDelegate {
     {
         // 基础：地面暗 -> 天顶渐亮。八轮把这一档整体收暗（0.090 → 0.030、增益
         // 0.16/0.17/0.20 → 0.10/0.11/0.14）：它贡献的是「无处不在的弱反射」，
-        // 也就是雾感的主体，环境强度降到 0.45 之后不需要再靠它补亮度。
+        // 也就是雾感的主体，环境强度降到 0.45 之后不需要再靠它补亮度。十二轮回抬到
+        // 0.048 + 0.145/0.155/0.19（仍低于四轮），车身下半身不再糊成一片死黑。
         let t = max(0, min(1, (dy + 1) * 0.5))
-        var r = 0.030 + 0.10 * t * t
-        var g = 0.032 + 0.11 * t * t
-        var b = 0.036 + 0.14 * t * t
+        var r = 0.048 + 0.145 * t * t
+        var g = 0.050 + 0.155 * t * t
+        var b = 0.056 + 0.190 * t * t
 
-        // 顶棚主柔光箱：起亮位置 0.55 → 0.62、增益 1.05 → 1.60（编码后是纯白），
-        // 灯变小变白，车身上的反光才是一条边界清楚的白带而不是一片灰。
-        let ceiling = smoothstep(0.62, 0.95, dy)
-        r += 1.60 * ceiling; g += 1.62 * ceiling; b += 1.68 * ceiling
+        // 顶棚主柔光箱：八轮收到 0.62/1.60，十二轮回抬到 0.57/2.05（编码后仍是纯白，
+        // 只是白区更宽）。灯依旧是"宽而不散"，车身上的反光是一条边界清楚的白带。
+        let ceiling = smoothstep(0.57, 0.92, dy)
+        r += 2.05 * ceiling; g += 2.08 * ceiling; b += 2.15 * ceiling
 
         // 地平线冷色反光带：0.30 → 0.12。这条带正好落在车身侧面（视线水平方向），
         // 上一版把整个侧围提成蓝灰，是「不够亮又发雾」的另一半原因。
         let horizon = exp(-pow((dy - 0.02) / 0.07, 2)) * 0.12
         r += horizon * 0.8; g += horizon * 0.95; b += horizon * 1.15
 
-        // 两侧竖条灯（车身长边的高光来源）：宽度 0.16 → 0.11、增益 0.95 → 1.45、
-        // 高度门 -0.1 → 0.0（不再往地面方向漏），实车照片里侧围就是窄而亮的反光条。
+        // 两侧竖条灯（车身长边的高光来源）：八轮是 0.11/1.45/门下沿 0.0，十二轮回抬到
+        // 0.14/1.85/-0.08——侧围从 60~90 抬到 110~150，下沿只往地面方向漏一点点。
         let az = atan2(dz, dx)
         for center in [CGFloat.pi * 0.33, -CGFloat.pi * 0.33] {
             var d = abs(az - center)
             d = min(d, 2 * .pi - d)
-            let strip = exp(-pow(d / 0.11, 2)) * smoothstep(0.0, 0.55, dy) * 1.45
+            let strip = exp(-pow(d / 0.14, 2)) * smoothstep(-0.08, 0.55, dy) * 1.85
             r += strip; g += strip * 0.97; b += strip * 0.92
         }
         return (r, g, b)

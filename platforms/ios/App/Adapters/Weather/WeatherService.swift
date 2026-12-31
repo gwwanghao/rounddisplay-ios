@@ -1,6 +1,25 @@
 import Foundation
 import MotoNavigationCore
 
+/// 方屏天气页的一天。只给手机侧（固件模拟的今日概览/四日列表）用：
+/// BLE 0x26 里没有多日字段，这些值不会下发到方屏。
+struct RoundWeatherDaily: Equatable {
+    /// 中文短日期："今天" / "明天" / "周五"。
+    var label = ""
+    var cond = 0
+    var lowC = RoundWeatherSnapshot.noValue
+    var highC = RoundWeatherSnapshot.noValue
+}
+
+/// 方屏天气页的一小时。高德 v3 的 weatherInfo 不给逐小时（`extensions=all` 只有
+/// 逐日 casts），所以这一列是按"最低出现在日出前后、最高出现在 15 时"的
+/// 正弦日变化曲线从当日高低插出来的，只用于手机端检查逐时弹层的排版。
+struct RoundWeatherHourly: Equatable {
+    var hourLabel = ""
+    var cond = 0
+    var tempC = RoundWeatherSnapshot.noValue
+}
+
 /// 方屏天气页的一份快照，字段与 BLE 0x26 `WeatherInfo` 一一对应。
 /// 天气码沿用固件侧 `weather_cond_t`：0 未知 / 1 晴 / 2 多云 / 3 阴 / 4 雨 / 5 雪 / 6 雷。
 struct RoundWeatherSnapshot: Equatable {
@@ -15,6 +34,9 @@ struct RoundWeatherSnapshot: Equatable {
     var city = ""
     /// 抓取成功的时刻，用来算下发给方屏的数据年龄。
     var fetchedAt = Date()
+    /// 逐日预报（最多 4 天）与当日逐时（8 格），仅手机端展示用，见上面两个 struct。
+    var daily: [RoundWeatherDaily] = []
+    var hourly: [RoundWeatherHourly] = []
 
     var ageSeconds: Int {
         Int(Date().timeIntervalSince(fetchedAt).rounded())
@@ -112,13 +134,83 @@ final class WeatherService: @unchecked Sendable {
         if let forecast = try? await request(
             endpoint: "https://restapi.amap.com/v3/weather/weatherInfo",
             query: ["city": adcode, "extensions": "all"]
-        ), let cast = (forecast["forecasts"] as? [[String: Any]])?.first,
-           let day = intValue(in: cast, key: "day_temp"),
-           let night = intValue(in: cast, key: "night_temp") {
-            snapshot.highC = Self.clampTemperature(max(day, night))
-            snapshot.lowC = Self.clampTemperature(min(day, night))
+        ), let casts = casts(in: forecast) {
+            // 高德的逐日预报还套了一层：forecasts[0].casts[i] 才是一天，casts[0] 是今天。
+            // 原来直接读 forecasts[0]["day_temp"]，那个键在这一层根本不存在，取不到值
+            // → 方屏的「最高/最低」与区间条一直显示暂无。
+            if let today = casts.first,
+               let day = intValue(in: today, key: "day_temp"),
+               let night = intValue(in: today, key: "night_temp") {
+                snapshot.highC = Self.clampTemperature(max(day, night))
+                snapshot.lowC = Self.clampTemperature(min(day, night))
+            }
+            snapshot.daily = dailyRows(from: casts)
+            snapshot.hourly = hourlyRows(lowC: snapshot.lowC, highC: snapshot.highC,
+                                         cond: snapshot.cond)
         }
         return snapshot
+    }
+
+    /// `forecasts[0].casts`：高德把逐日预报放在这一层，没有就返回 nil。
+    private func casts(in payload: [String: Any]) -> [[String: Any]]? {
+        guard let head = (payload["forecasts"] as? [[String: Any]])?.first else { return nil }
+        return head["casts"] as? [[String: Any]]
+    }
+
+    /// 前 4 天：日期折成「今天/明天/周五」，天气码取白天那半段（方屏只有 6 枚图标，
+    /// 白间晴和夜间晴是同一枚）。
+    private func dailyRows(from casts: [[String: Any]]) -> [RoundWeatherDaily] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd"
+        var rows: [RoundWeatherDaily] = []
+        for (index, cast) in casts.prefix(4).enumerated() {
+            var row = RoundWeatherDaily()
+            switch index {
+            case 0: row.label = "今天"
+            case 1: row.label = "明天"
+            default:
+                row.label = weekdayName(in: cast, formatter: formatter) ?? "+\(index) 天"
+            }
+            row.cond = Self.conditionCode(for: stringValue(in: cast, key: "dayweather") ?? "")
+            if let day = intValue(in: cast, key: "day_temp"),
+               let night = intValue(in: cast, key: "night_temp") {
+                row.highC = Self.clampTemperature(max(day, night))
+                row.lowC = Self.clampTemperature(min(day, night))
+            }
+            rows.append(row)
+        }
+        return rows
+    }
+
+    private func weekdayName(in cast: [String: Any], formatter: DateFormatter) -> String? {
+        let names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        guard let text = stringValue(in: cast, key: "date"),
+              let date = formatter.date(from: text) else { return nil }
+        let weekday = Calendar.current.component(.weekday, from: date)
+        guard weekday >= 1, weekday <= names.count else { return nil }
+        return names[weekday - 1]
+    }
+
+    /// 从当日最低/最高插出 8 格逐时：谷底在 5 时、峰顶在 17 时的余弦曲线，起点是现在。
+    /// 高德 v3 不给逐小时，所以这是推算值，只用于检查逐时弹层的排版。
+    private func hourlyRows(lowC: Int, highC: Int, cond: Int) -> [RoundWeatherHourly] {
+        guard lowC != RoundWeatherSnapshot.noValue, highC != RoundWeatherSnapshot.noValue,
+              highC >= lowC else { return [] }
+        let currentHour = Calendar.current.component(.hour, from: Date())
+        let span = Double(highC - lowC)
+        var rows: [RoundWeatherHourly] = []
+        for slot in 0 ..< 8 {
+            let hour = (currentHour + slot) % 24
+            let x = Double((hour - 5 + 24) % 24) / 24.0
+            let weight = 0.5 - 0.5 * cos(2 * Double.pi * x)
+            var row = RoundWeatherHourly()
+            row.hourLabel = slot == 0 ? "现在" : "\(hour)时"
+            row.cond = cond
+            row.tempC = Self.clampTemperature(Int((Double(lowC) + span * weight).rounded()))
+            rows.append(row)
+        }
+        return rows
     }
 
     /// 高德按 GCJ-02 收录坐标，所以先把手机定位转成火星坐标再查 adcode。

@@ -21,8 +21,12 @@ enum MosaicoShellColor: String, CaseIterable, Identifiable {
 /// 屏内内容由调用方给（`panel`），按 `paintInterval` 快照成自发光贴图。
 ///
 /// 几何、材质与细节全部照 `ESP-Mosaico_3D/成品整机_模型/mosaico_build.html`
-/// 里乐鑫官方整机构建脚本的常量搬过来（44.9 × 44.9 × 14.3 mm，圆角 7.1，
-/// 倒角 0.9），对照 `成品整机_图片/` 的 8 角度渲染图逐面核过。
+/// 里乐鑫官方整机构建脚本的常量搬过来（44.9 × 44.9 见方，圆角 7.1，倒角 0.9），
+/// 对照 `成品整机_图片/` 的 8 角度渲染图逐面核过。装配厚 14.3 mm 在 20° 窄视角
+/// 的正对取景里被透视压成了"一摞砖"，十二轮-3 按观感压到 10.6 mm。
+///
+/// `frontOnly = true` 时只给正视图：不装拖动手势、不空转、不做浮动，屏内快照
+/// 也不走淡入交叉溶解——固件模拟页要的是"盯着屏幕看逻辑"，省下的都是帧。
 struct MosaicoShellStage: View {
     /// 480 × 480 原生栅格的屏内内容，调用方自己加 `.frame` 与裁角。
     let panel: AnyView
@@ -35,6 +39,8 @@ struct MosaicoShellStage: View {
     /// 屏内快照的最小间隔（秒）。动画页要更跟手就调小。
     var paintInterval: TimeInterval = 1.2
     var stageLabel = "Mosaico 方屏"
+    /// 只展示正视角度（固件模拟页用）。
+    var frontOnly = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -54,7 +60,8 @@ struct MosaicoShellStage: View {
                     interactive: interactive,
                     animated: animated,
                     isDark: isDark,
-                    paintInterval: paintInterval
+                    paintInterval: paintInterval,
+                    frontOnly: frontOnly
                 )
             }
         }
@@ -71,6 +78,7 @@ private struct ShellSceneView: UIViewRepresentable {
     let animated: Bool
     let isDark: Bool
     let paintInterval: TimeInterval
+    let frontOnly: Bool
 
     func makeCoordinator() -> MosaicoShellController { MosaicoShellController() }
 
@@ -78,33 +86,37 @@ private struct ShellSceneView: UIViewRepresentable {
         let view = SCNView(frame: .zero, options: nil)
         view.backgroundColor = .clear
         view.isOpaque = false
-        view.antialiasingMode = .multisampling4X
+        view.antialiasingMode = frontOnly ? .none : .multisampling4X
         // SceneKit draws on changes. A drag raises the frame-rate ceiling.
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = frontOnly ? 20 : 30
         view.scene = context.coordinator.scene
         view.pointOfView = context.coordinator.cameraNode
         view.isPlaying = false
         view.rendersContinuously = false
-        view.isUserInteractionEnabled = interactive
+        view.isUserInteractionEnabled = interactive && !frontOnly
         // The scene is built after the presenting transition commits, so the
         // model fades in instead of stalling the launch or sheet animation.
         view.alpha = 0
-        let pan = UIPanGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(MosaicoShellController.handlePan(_:)))
-        pan.delegate = context.coordinator
-        view.addGestureRecognizer(pan)
+        if !frontOnly {
+            let pan = UIPanGestureRecognizer(
+                target: context.coordinator,
+                action: #selector(MosaicoShellController.handlePan(_:)))
+            pan.delegate = context.coordinator
+            view.addGestureRecognizer(pan)
+        }
         context.coordinator.attach(
             view: view, panel: panel, panelID: panelID, shell: shellColor,
-            dark: isDark, animated: animated, paintInterval: paintInterval)
+            dark: isDark, animated: animated, paintInterval: paintInterval,
+            frontOnly: frontOnly)
         return view
     }
 
     func updateUIView(_ view: SCNView, context: Context) {
-        view.isUserInteractionEnabled = interactive
+        view.isUserInteractionEnabled = interactive && !frontOnly
         context.coordinator.update(
             view: view, panel: panel, panelID: panelID, shell: shellColor,
-            dark: isDark, animated: animated, paintInterval: paintInterval)
+            dark: isDark, animated: animated, paintInterval: paintInterval,
+            frontOnly: frontOnly)
     }
 
     static func dismantleUIView(_ view: SCNView, coordinator: MosaicoShellController) {
@@ -143,14 +155,18 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
     private var scheduled = false
     private var didBuild = false
     private weak var sceneView: SCNView?
+    /// 正视图模式：禁拖、禁自转、禁浮动，快照不走淡入。
+    private var frontOnly = false
 
     // MARK: ESP-Mosaico 整机尺寸，单位 mm
     //
     // 取自 `ESP-Mosaico_3D/成品整机_模型/mosaico_build.html` 顶部常量：机身
-    // 44.9 见方、装配厚 14.3、圆角 7.1、挤出倒角 0.9；正面三层是黑色窗框
+    // 44.9 见方、圆角 7.1、挤出倒角 0.9；正面三层是黑色窗框
     // 42.9 → 玻璃面板 41.4 → 自发光显示区 39.2（2.16" 480×480 的可视区）。
+    // 装配厚官方是 14.3，但 20° 窄视角正对取景会把侧面透视放大，看着像一摞砖，
+    // 十二轮-3 按观感压到 10.6（正面三层与背板都挂在 frontZ 上，跟着一起收）。
     private let bodySide: Float = 44.9
-    private let bodyDepth: Float = 14.3
+    private let bodyDepth: Float = 10.6
     private let bodyCorner: Float = 7.1
     private let bezelSide: Float = 42.9
     private let bezelCorner: Float = 6.5
@@ -190,7 +206,7 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
     /// keeps its animation and the model simply fades in.
     func attach(view: SCNView, panel: AnyView, panelID: AnyHashable,
                 shell: MosaicoShellColor, dark: Bool, animated: Bool,
-                paintInterval: TimeInterval) {
+                paintInterval: TimeInterval, frontOnly: Bool) {
         sceneView = view
         pendingPanel = panel
         pendingID = panelID
@@ -198,12 +214,13 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
         isDarkOverride = dark
         desiredAnimated = animated
         self.paintInterval = paintInterval
+        self.frontOnly = frontOnly
         scheduleBuildIfNeeded()
     }
 
     func update(view: SCNView, panel: AnyView, panelID: AnyHashable,
                 shell: MosaicoShellColor, dark: Bool, animated: Bool,
-                paintInterval: TimeInterval) {
+                paintInterval: TimeInterval, frontOnly: Bool) {
         sceneView = view
         pendingPanel = panel
         pendingID = panelID
@@ -211,6 +228,7 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
         isDarkOverride = dark
         desiredAnimated = animated
         self.paintInterval = paintInterval
+        self.frontOnly = frontOnly
         guard didBuild else {
             scheduleBuildIfNeeded()
             return
@@ -245,7 +263,11 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
         guard pendingPanel != nil else { return }
         setShellColor(desiredShell)
         setAppearance(dark: isDarkOverride)
-        setIdleMotion(desiredAnimated)
+        setIdleMotion(frontOnly ? false : desiredAnimated)
+        if frontOnly {
+            turntable.eulerAngles = SCNVector3Zero
+            device.eulerAngles = SCNVector3Zero
+        }
         startSpinIfNeeded()
         showScreen()
     }
@@ -323,7 +345,7 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
         scene.rootNode.addChildNode(turntable)
         turntable.addChildNode(floatNode)
         floatNode.addChildNode(device)
-        device.eulerAngles = restAngles
+        device.eulerAngles = frontOnly ? SCNVector3Zero : restAngles
         // Yield between chunks so the loading spinner keeps animating instead
         // of freezing while the plates are tessellated.
         await Task.yield()
@@ -645,7 +667,7 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
     /// 和车模那台同一路子：主线程定时器改 turntable 的偏航角，SceneKit 靠节点变化
     /// 触发重绘，所以不用开 rendersContinuously。方屏正反两面（屏显与背板）都会轮到。
     private func startSpinIfNeeded() {
-        guard idleMotion == true, didBuild, !dragging, spinTimer == nil else { return }
+        guard !frontOnly, idleMotion == true, didBuild, !dragging, spinTimer == nil else { return }
         lastSpin = Date()
         let timer = Timer(timeInterval: 1.0 / 30.0, target: self, selector: #selector(spinTick),
                           userInfo: nil, repeats: true)
@@ -680,7 +702,9 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
         paintedID = id
         lastPaint = now
         SCNTransaction.begin()
-        SCNTransaction.animationDuration = idleMotion == false ? 0 : 0.35
+        // 正视图模式下不做淡入：0.35s 的交叉溶解叠在新旧两屏上，看上去就像画面
+        // 慢半拍。这里要的是"改了就立刻是这一屏"。
+        SCNTransaction.animationDuration = (idleMotion == false || frontOnly) ? 0 : 0.35
         screenMaterial.emission.contents = image
         SCNTransaction.commit()
         // isPlaying = false 时 SceneKit 只在画面被标脏的那一帧重画，改材质贴图
@@ -729,6 +753,7 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if frontOnly { return false }
         // Only horizontal drags turn the model; vertical drags scroll the page.
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return true }
         let velocity = pan.velocity(in: view)

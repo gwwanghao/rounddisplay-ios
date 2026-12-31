@@ -1396,70 +1396,107 @@ private struct SquareWaitingScrim: View {
 
 // MARK: - 设置页（settings.html，12-31 十轮需求）
 
-/// 弹层当前调的那一项。nil = 列表态。
+/// 弹层当前调的那一项。nil = 列表态。区间与固件 `settings_popup_open` 一致：
+/// 亮度 5~100（%）、弹窗停留 1~30（秒），两者都走「点行弹大横条」这条路径。
 enum SquareSettingsPopup: String, Equatable {
-    case brightness, volume
-    var title: String { self == .brightness ? "屏幕亮度" : "提示音量" }
-}
+    case brightness, noticeHold
 
-/// 设置页数据。设备侧由 `mosaico_settings` 组件持有同样的字段，这里镜像一份
-/// 给「固件模拟」用。卫星数是 iOS 拿不到的量，只在模拟里作为预制值出现。
-struct SquareSettingsFace: Equatable {
-    var clockText = "10:24"
-    var versionText = "v1.2.0"
-    var brightness = 70
-    var volume = 40
-    var bluetoothOn = true
-    var bluetoothName = "MOTO-X · 已连接"
-    var locationOn = true
-    var satellites = 14
-    var signalText = "信号良好"
-    var units = "km/h"
-    var popup: SquareSettingsPopup?
-    /// 弹层里正在拖的那一项的百分比；nil 时按 popup 对应的行值取。
-    var popupValue: Int?
+    var title: String { self == .brightness ? "屏幕亮度" : "弹窗停留" }
+    var range: ClosedRange<Int> { self == .brightness ? 5 ... 100 : 1 ... 30 }
 
-    var popupPercent: Int {
-        popupValue ?? (popup == .volume ? volume : brightness)
+    /// 行尾与弹层右上角那段文案，与固件 `settings_slider_text` 逐字一致。
+    func text(_ amount: Int) -> String {
+        self == .brightness ? "\(amount)%" : "\(amount) 秒"
+    }
+
+    /// 横条填充比例：按各自区间折算，不是简单百分比。
+    func fraction(_ amount: Int) -> CGFloat {
+        let lo = CGFloat(range.lowerBound)
+        let hi = CGFloat(range.upperBound)
+        return max(0, min(1, (CGFloat(amount) - lo) / (hi - lo)))
     }
 }
 
-/// 设置页画布：三组五项 + 亮度/音量大横条弹层。纯函数式——弹层开合、开关
+/// 设置页数据：固件 `create_settings_page` 那九行一一对应（三组 4/3/2）。
+/// 设备侧的值来自 BLE 下发与本地持久化，这里镜像同样一组字段给「固件模拟」用；
+/// 文案与 `settings_value_text` 保持一致，改一边记得同步另一边。
+struct SquareSettingsFace: Equatable {
+    var clockText = "10:24"
+    /// 顶栏右上角是真实连接态，不是稿面那个假的 v1.2.0。
+    var phoneLinked = true
+    // 显示与提示
+    var brightness = 70
+    var noticeSeconds = 5
+    var themeText = "经典夜"
+    var bootLogoText = "品牌"
+    // 导航与地图（行尾开关）
+    var amapMirrorOn = false
+    var buildingsOn = true
+    var mapMinimalOn = false
+    // 系统
+    var vehicleConnected = false
+    var rebootText = "点击重启"
+    var popup: SquareSettingsPopup?
+
+    var vehicleText: String { vehicleConnected ? "已连接" : "未连接" }
+    var linkText: String { phoneLinked ? "手机已连" : "手机未连" }
+
+    /// 弹层里的数值就是那一行的当前值——调用方拖横条时直接改行值，这里不再另存一份。
+    func popupAmount(_ popup: SquareSettingsPopup) -> Int {
+        popup == .brightness ? brightness : noticeSeconds
+    }
+}
+
+/// 设置页画布：三组九项 + 亮度/停留时间大横条弹层。纯函数式——弹层开合、开关
 /// 翻转都由调用方改 `SquareSettingsFace` 后重画，画布自己不管手势。
 struct SquareSettingsCanvas: View {
     let face: SquareSettingsFace
 
-    // 数值出处：settings.html 的 .screen/.topbar/.list/.row/.popup 与交接文档
-    // 「一屏布局」表（顶栏 54、列表 left/right 16、行高 56、卡片 448 r18、
-    // 弹层 360×156、大横条 312×44）。
+    // 数值出处：settings.html 的 .screen/.topbar/.list/.glabel/.card/.row/.popup
+    // 与固件同名常量（列表 left/right 16 → 448 宽、列表顶 58、标签块 18 =
+    // 10px 字 + 6px 下内边距、组间距 10、行高 56、卡片 r18、弹层 360×156、
+    // 大横条 312×44）。九行总高 9×56+3×18+2×10 = 578 > 可视 408，所以列表
+    // 纵向滚动，和固件那侧的 LVGL 滚动同一处理。
     static let listWidth: CGFloat = 448
-    static let firstLabelTop: CGFloat = 60
-    static let labelBlock: CGFloat = 26
+    static let listTop: CGFloat = 58
+    static let labelBlock: CGFloat = 18
     static let rowHeight: CGFloat = 56
-    static let groupGap: CGFloat = 12
+    static let groupGap: CGFloat = 10
+    /// 可视区高度：480 − 列表顶 58 − 稿面 .list 下边距 14。
+    static let listViewport: CGFloat = SquarePaint.side - 58 - 14
 
     var body: some View {
         ZStack {
             backdrop
             topBar
-            VStack(alignment: .leading, spacing: Self.groupGap) {
-                group(label: "显示与提示") {
-                    sliderRow(.sun, name: "屏幕亮度", percent: face.brightness)
-                    sliderRow(.speaker, name: "提示音量", percent: face.volume, separator: true)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: Self.groupGap) {
+                    group(label: "显示与提示") {
+                        amountRow(.sun, name: "亮度显示", amount: "\(face.brightness)%")
+                        amountRow(.clock, name: "消息弹窗停留",
+                                  amount: "\(face.noticeSeconds) 秒", separator: true)
+                        valueRow(.theme, name: "主题选择", value: face.themeText, separator: true)
+                        valueRow(.image, name: "开机画面", value: face.bootLogoText, separator: true)
+                    }
+                    group(label: "导航与地图") {
+                        switchRow(.nav, name: "高德导航投屏", on: face.amapMirrorOn)
+                        switchRow(.buildings, name: "导航建筑显影", on: face.buildingsOn,
+                                  separator: true)
+                        switchRow(.map, name: "极简地图", on: face.mapMinimalOn, separator: true)
+                    }
+                    group(label: "系统") {
+                        valueRow(.car, name: "车辆信息", value: face.vehicleText,
+                                 valueColor: face.vehicleConnected
+                                     ? SquarePaint.color(0x5AD07E, 0.75) : nil,
+                                 separator: false)
+                        valueRow(.power, name: "重启", value: face.rebootText, separator: true)
+                    }
                 }
-                group(label: "连接") {
-                    switchRow(.bluetooth, name: "蓝牙",
-                              subtitle: face.bluetoothName, on: face.bluetoothOn, dot: false)
-                    switchRow(.pin, name: "定位服务",
-                              subtitle: "\(face.satellites) 颗卫星 · \(face.signalText)",
-                              on: face.locationOn, dot: face.locationOn, separator: true)
-                }
-                group(label: "通用") {
-                    valueRow(.gauge, name: "单位制", value: face.units)
-                }
+                .padding(.bottom, 14)
+                .frame(width: Self.listWidth, alignment: .leading)
             }
-            .frame(width: Self.listWidth, alignment: .leading)
-            .position(x: 240, y: Self.firstLabelTop + totalListHeight / 2)
+            .frame(width: Self.listWidth, height: Self.listViewport, alignment: .top)
+            .position(x: 240, y: Self.listTop + Self.listViewport / 2)
             if let popup = face.popup {
                 popupLayer(popup)
             }
@@ -1467,16 +1504,6 @@ struct SquareSettingsCanvas: View {
         .frame(width: SquarePaint.side, height: SquarePaint.side)
         .clipShape(RoundedRectangle(cornerRadius: SquarePaint.corner, style: .continuous))
     }
-
-    /// 整列高度：三个标签块 + 三张卡（卡高 = 行数×56 + 上下 1px 描边）+ 两处间距。
-    static func listHeight(rowsPerGroup: [Int]) -> CGFloat {
-        CGFloat(rowsPerGroup.count) * labelBlock
-            + CGFloat(rowsPerGroup.reduce(0) { $0 + $1 }) * rowHeight
-            + CGFloat(rowsPerGroup.count * 2)
-            + CGFloat(max(0, rowsPerGroup.count - 1)) * groupGap
-    }
-
-    private var totalListHeight: CGFloat { Self.listHeight(rowsPerGroup: [2, 2, 1]) }
 
     /// 稿内 .screen 的底：168° 三段竖向渐变 + 左上/底部两层径向光晕。
     private var backdrop: some View {
@@ -1517,10 +1544,12 @@ struct SquareSettingsCanvas: View {
                 .tracking(3)
                 .foregroundColor(SquarePaint.color(0xF0F7FC))
                 .position(x: 240, y: 27)
-            Text(face.versionText)
-                .font(SquarePaint.numeral(11))
+            Text(face.linkText)
+                .font(.system(size: 11, weight: .medium))
                 .tracking(0.5)
-                .foregroundColor(SquarePaint.color(0xC4DAEA, 0.55))
+                .foregroundColor(face.phoneLinked
+                    ? SquarePaint.color(0x5AD07E, 0.8)
+                    : SquarePaint.color(0xB4CEE0, 0.55))
                 .frame(width: 140, alignment: .trailing)
                 .position(x: 458 - 70, y: 27)
         }
@@ -1554,28 +1583,20 @@ struct SquareSettingsCanvas: View {
         .frame(width: Self.listWidth, alignment: .leading)
     }
 
-    /// 行外壳：图标砖 + 文案 + 右侧内容。分隔线走稿内 `.row + .row::before`：
+    /// 行外壳：图标砖 + 名称 + 右侧内容。分隔线走稿内 `.row + .row::before`：
     /// 只有非首行有，贴在行顶，左起 62（= 14 内边距 + 36 图标砖 + 12 间距）、右止 14。
-    private func row<Trailing: View>(icon: SquareSettingsIcon, name: String, subtitle: String?,
+    /// 稿面开关行另有一行副标题，固件那三项没有对应的可显示数据，这里也不编造。
+    private func row<Trailing: View>(icon: SquareSettingsIcon, name: String,
                                      separator: Bool = false,
                                      @ViewBuilder trailing: () -> Trailing) -> some View {
         HStack(spacing: 12) {
             brick(icon)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                    .font(.system(size: 15))
-                    .tracking(0.5)
-                    .foregroundColor(SquarePaint.color(0xEDF5FB))
-                    .lineLimit(1)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 10))
-                        .tracking(0.3)
-                        .foregroundColor(SquarePaint.color(0xB4CEE0, 0.5))
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(name)
+                .font(.system(size: 15))
+                .tracking(0.5)
+                .foregroundColor(SquarePaint.color(0xEDF5FB))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             trailing()
         }
         .padding(.horizontal, 14)
@@ -1592,6 +1613,7 @@ struct SquareSettingsCanvas: View {
         }
     }
 
+    /// 图标砖：36×36 r12，稿面 .ic（淡蓝渐变底 + #74B7E2 18% 描边），里面 18×18 手绘图。
     private func brick(_ icon: SquareSettingsIcon) -> some View {
         icon.frame(width: 18, height: 18)
             .frame(width: 36, height: 36)
@@ -1604,45 +1626,44 @@ struct SquareSettingsCanvas: View {
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    /// 亮度/音量行：右侧只有百分比 + 箭头（细滑杆在屏上划不准，稿里改成点行弹层）。
-    private func sliderRow(_ icon: SquareSettingsIcon, name: String, percent: Int,
+    private var chevron: some View {
+        Chevron()
+            .frame(width: 8, height: 8)
+            .padding(.leading, 8)
+    }
+
+    /// 亮度/停留时间行：右侧只有数值文案 + 箭头（细滑杆在屏上划不准，稿里改成点行弹层）。
+    /// DIN Alternate 没有汉字，「5 秒」里的「秒」由系统字库兜底。
+    private func amountRow(_ icon: SquareSettingsIcon, name: String, amount: String,
                            separator: Bool = false) -> some View {
-        row(icon: icon, name: name, subtitle: nil, separator: separator) {
-            Text("\(percent)%")
+        row(icon: icon, name: name, separator: separator) {
+            Text(amount)
                 .font(SquarePaint.numeral(13))
                 .tracking(0.5)
                 .foregroundColor(SquarePaint.color(0xC4DAEA, 0.75))
                 .fixedSize()
-            Chevron()
-                .frame(width: 8, height: 8)
-                .padding(.leading, 8)
+            chevron
         }
     }
 
-    /// 单位制行：右侧是文本而不是百分比。
-    private func valueRow(_ icon: SquareSettingsIcon, name: String, value: String) -> some View {
-        row(icon: icon, name: name, subtitle: nil) {
+    /// 非开关、非弹层行：右侧是选项文案 + 箭头。车辆信息连上盒子时换稿面那颗信号绿，
+    /// 与固件 `settings_value_color` 同一规则。
+    private func valueRow(_ icon: SquareSettingsIcon, name: String, value: String,
+                          valueColor: Color? = nil, separator: Bool = false) -> some View {
+        row(icon: icon, name: name, separator: separator) {
             Text(value)
-                .font(SquarePaint.numeral(13))
+                .font(.system(size: 13, weight: .medium))
                 .tracking(0.5)
-                .foregroundColor(SquarePaint.color(0xC4DAEA, 0.75))
+                .foregroundColor(valueColor ?? SquarePaint.color(0xC4DAEA, 0.75))
                 .fixedSize()
-            Chevron()
-                .frame(width: 8, height: 8)
-                .padding(.leading, 8)
+            chevron
         }
     }
 
-    private func switchRow(_ icon: SquareSettingsIcon, name: String, subtitle: String,
-                           on: Bool, dot: Bool, separator: Bool = false) -> some View {
-        row(icon: icon, name: name, subtitle: subtitle, separator: separator) {
-            if dot {
-                Circle()
-                    .fill(SquarePaint.color(0x5AD07E))
-                    .frame(width: 7, height: 7)
-                    .shadow(color: SquarePaint.color(0x5AD07E, 0.8), radius: 4)
-                    .padding(.trailing, 8)
-            }
+    /// 三个布尔项走行尾开关（固件同理：lv_switch 与整行点击共用同一个写入点）。
+    private func switchRow(_ icon: SquareSettingsIcon, name: String, on: Bool,
+                           separator: Bool = false) -> some View {
+        row(icon: icon, name: name, separator: separator) {
             SquareSettingsSwitch(on: on)
         }
     }
@@ -1650,7 +1671,9 @@ struct SquareSettingsCanvas: View {
     // MARK: 弹层
 
     private func popupLayer(_ popup: SquareSettingsPopup) -> some View {
-        let percent = max(0, min(100, face.popupPercent))
+        let amount = max(popup.range.lowerBound,
+                         min(popup.range.upperBound, face.popupAmount(popup)))
+        let ratio = popup.fraction(amount)
         let cardWidth: CGFloat = 360
         let barWidth: CGFloat = 312
         return ZStack {
@@ -1662,8 +1685,12 @@ struct SquareSettingsCanvas: View {
                         .tracking(1.5)
                         .foregroundColor(SquarePaint.color(0xEDF5FB))
                     Spacer(minLength: 8)
-                    Text("\(percent)%")
-                        .font(SquarePaint.numeral(30).weight(.bold))
+                    // 「5 秒」里有汉字，DIN 没有 CJK 字形，停留时间整段改用系统粗体，
+                    // 与固件那边按内容切字库（montserrat_28 / moto_font_cjk_28b）同一做法。
+                    Text(popup.text(amount))
+                        .font(popup == .brightness
+                              ? SquarePaint.numeral(30).weight(.bold)
+                              : .system(size: 27, weight: .bold))
                         .foregroundColor(.white)
                         .shadow(color: SquarePaint.color(0x5FB2E8, 0.45), radius: 9)
                 }
@@ -1677,9 +1704,9 @@ struct SquareSettingsCanvas: View {
                         .fill(LinearGradient(colors: [SquarePaint.color(0x2E6FA3),
                                                       SquarePaint.color(0x5FB2E8)],
                                              startPoint: .leading, endPoint: .trailing))
-                        .frame(width: barWidth * CGFloat(percent) / 100)
+                        .frame(width: barWidth * ratio)
                         .shadow(color: SquarePaint.color(0x5FB2E8, 0.55), radius: 8)
-                    // 稿内 .p-knob：32 白芯 + 4px 深色外圈（box-shadow spread），圆心在 pct% 处，
+                    // 稿内 .p-knob：32 白芯 + 4px 深色外圈（box-shadow spread），圆心在比例处，
                     // 不做边界钳制，和 CSS 的 left:pct% + translate(-50%) 一致。
                     ZStack {
                         Circle().fill(SquarePaint.color(0x0A0E12, 0.92))
@@ -1687,7 +1714,7 @@ struct SquareSettingsCanvas: View {
                     }
                     .frame(width: 40, height: 40)
                     .shadow(color: SquarePaint.color(0x5FB2E8, 0.8), radius: 9)
-                    .offset(x: barWidth * CGFloat(percent) / 100 - 20)
+                    .offset(x: barWidth * ratio - 20)
                 }
                 .frame(width: barWidth, height: 44)
             }
@@ -1747,83 +1774,101 @@ private struct SquareSettingsSwitch: View {
     }
 }
 
-/// 设置页的五个图标。稿内是 24 网格的 SVG 线性图标（stroke 1.9、圆角端点），
-/// 交接文档说明固件侧同样用 lv_draw_* 手绘，所以这里保持同一套路径数据。
+/// 设置页的九个图标，与固件 `kSettingsStyle` 的九个 `kIcon*` 一一对应。稿面 SVG 只给
+/// 了太阳那颗（24 网格、stroke 1.9、圆角端点），另外八种是固件 `settings_icon_draw`
+/// 里按同一套笔画手绘的，这里逐条搬同一批坐标，两端看到的形状一致。
 enum SquareSettingsIcon: String, CaseIterable, View {
-    case sun, speaker, bluetooth, pin, gauge
+    case sun, clock, theme, image, nav, buildings, map, car, power
 
     var body: some View {
         Canvas { context, size in
-            let scale = size.width / 24
             var layer = context
-            layer.scaleBy(x: scale, y: scale)
-            let style = StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round)
+            layer.scaleBy(x: size.width / 24, y: size.height / 24)
             let ink = GraphicsContext.Shading.color(SquarePaint.color(0x74B7E2))
+            let style = StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round)
+
+            func line(_ ax: CGFloat, _ ay: CGFloat, _ bx: CGFloat, _ by: CGFloat) {
+                var path = Path()
+                path.move(to: CGPoint(x: ax, y: ay))
+                path.addLine(to: CGPoint(x: bx, y: by))
+                layer.stroke(path, with: ink, style: style)
+            }
+            func poly(_ points: [CGPoint], closed: Bool = false) {
+                guard points.count > 1 else { return }
+                var path = Path()
+                path.move(to: points[0])
+                for point in points.dropFirst() { path.addLine(to: point) }
+                if closed { path.closeSubpath() }
+                layer.stroke(path, with: ink, style: style)
+            }
+            func ring(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat) {
+                layer.stroke(Path(ellipseIn: CGRect(x: cx - r, y: cy - r,
+                                                    width: r * 2, height: r * 2)),
+                             with: ink, style: style)
+            }
+            func dot(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat) {
+                layer.fill(Path(ellipseIn: CGRect(x: cx - r, y: cy - r,
+                                                  width: r * 2, height: r * 2)), with: ink)
+            }
+            func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) {
+                layer.stroke(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h),
+                                  cornerRadius: r), with: ink, style: style)
+            }
+
             switch self {
             case .sun:
-                layer.stroke(Path(ellipseIn: CGRect(x: 8, y: 8, width: 8, height: 8)),
+                ring(12, 12, 4)
+                for ray in Self.sunRays { poly([ray.0, ray.1]) }
+            case .clock:
+                ring(12, 12, 8)
+                line(12, 12, 12, 6.5)
+                line(12, 12, 16, 12)
+            case .theme:
+                // 外圈 + 左半实心。实心半圆同固件那样用「半径 r/2、线宽 r」的粗弧近似。
+                ring(12, 12, 8)
+                layer.stroke(SquarePaint.arc(4, from: 180, to: 360, center: CGPoint(x: 12, y: 12)),
+                             with: ink, style: StrokeStyle(lineWidth: 8))
+            case .image:
+                box(4, 6, 16, 12, 2)
+                dot(8.5, 10.5, 1.6)
+                poly([CGPoint(x: 6, y: 16), CGPoint(x: 11, y: 11),
+                      CGPoint(x: 15, y: 15), CGPoint(x: 18, y: 12)])
+            case .nav:
+                poly([CGPoint(x: 12, y: 4), CGPoint(x: 19, y: 20), CGPoint(x: 12, y: 16),
+                      CGPoint(x: 5, y: 20)], closed: true)
+            case .buildings:
+                line(4, 20, 20, 20)
+                box(5, 10, 6, 10, 1)
+                box(13, 6, 6, 14, 1)
+                line(7.5, 13, 9, 13)
+                line(7.5, 16.5, 9, 16.5)
+                line(15, 10, 17, 10)
+                line(15, 14, 17, 14)
+            case .map:
+                line(9, 4, 9, 20)
+                line(15, 4, 15, 20)
+                line(4, 9, 20, 9)
+                line(4, 15, 20, 15)
+            case .car:
+                poly([CGPoint(x: 4, y: 15), CGPoint(x: 6, y: 11), CGPoint(x: 12, y: 9.5),
+                      CGPoint(x: 17, y: 11), CGPoint(x: 20, y: 12.5), CGPoint(x: 20, y: 15)])
+                line(4, 15, 4, 16.5)
+                line(4, 16.5, 6.5, 16.5)
+                line(10, 16.5, 14.5, 16.5)
+                line(18, 16.5, 20, 16.5)
+                ring(8, 16.5, 2)
+                ring(16.5, 16.5, 2)
+            case .power:
+                // 缺口朝上的圆 + 中间竖柄。固件那侧是 LVGL 角 290°→250°（顺时针），
+                // 换算成 SquarePaint 的「0° 指 12 点」就是 +90°，即 380°→700°。
+                layer.stroke(SquarePaint.arc(7, from: 380, to: 700, center: CGPoint(x: 12, y: 13)),
                              with: ink, style: style)
-                for ray in Self.sunRays {
-                    var path = Path()
-                    path.move(to: ray.0)
-                    path.addLine(to: ray.1)
-                    layer.stroke(path, with: ink, style: style)
-                }
-            case .speaker:
-                var horn = Path()
-                horn.move(to: CGPoint(x: 4, y: 9))
-                for point in [CGPoint(x: 4, y: 15), CGPoint(x: 8, y: 15), CGPoint(x: 13, y: 19),
-                              CGPoint(x: 13, y: 5), CGPoint(x: 8, y: 9)] {
-                    horn.addLine(to: point)
-                }
-                horn.closeSubpath()
-                layer.stroke(horn, with: ink, style: style)
-                layer.stroke(Self.wave(center: CGPoint(x: 12.95, y: 12), radius: 5, halfDeg: 44.43),
-                             with: ink, style: style)
-                layer.stroke(Self.wave(center: CGPoint(x: 12.98, y: 12), radius: 8.5, halfDeg: 44.71),
-                             with: ink, style: style)
-            case .bluetooth:
-                var mark = Path()
-                mark.move(to: CGPoint(x: 7, y: 7))
-                for point in [CGPoint(x: 17, y: 17), CGPoint(x: 12, y: 21), CGPoint(x: 12, y: 3),
-                              CGPoint(x: 17, y: 7), CGPoint(x: 7, y: 17)] {
-                    mark.addLine(to: point)
-                }
-                layer.stroke(mark, with: ink, style: style)
-            case .pin:
-                // M12 2a8 8 0 0 1 8 8 c0 5 -8 12 -8 12 S4 15 4 10 a8 8 0 0 1 8-8z
-                // 三段分开描（圆角端点接得上），省掉 Path.addArc 的方向歧义。
-                layer.stroke(SquarePaint.arc(8, from: 0, to: 90,
-                                             center: CGPoint(x: 12, y: 10)),
-                             with: ink, style: style)
-                var tip = Path()
-                tip.move(to: CGPoint(x: 20, y: 10))
-                tip.addCurve(to: CGPoint(x: 12, y: 22),
-                             control1: CGPoint(x: 20, y: 15), control2: CGPoint(x: 12, y: 22))
-                tip.addCurve(to: CGPoint(x: 4, y: 10),
-                             control1: CGPoint(x: 12, y: 22), control2: CGPoint(x: 4, y: 15))
-                layer.stroke(tip, with: ink, style: style)
-                layer.stroke(SquarePaint.arc(8, from: 270, to: 360,
-                                             center: CGPoint(x: 12, y: 10)),
-                             with: ink, style: style)
-                layer.stroke(Path(ellipseIn: CGRect(x: 9, y: 7, width: 6, height: 6)),
-                             with: ink, style: style)
-            case .gauge:
-                // M4 16a8 8 0 0 1 16 0 → 圆心 (12,16)、r8 的上半圆
-                layer.stroke(SquarePaint.arc(8, from: -90, to: 90,
-                                             center: CGPoint(x: 12, y: 16)),
-                             with: ink, style: style)
-                var needle = Path()
-                needle.move(to: CGPoint(x: 12, y: 16))
-                needle.addLine(to: CGPoint(x: 16.5, y: 11))
-                layer.stroke(needle, with: ink, style: style)
-                layer.stroke(Path(ellipseIn: CGRect(x: 10.4, y: 14.4, width: 3.2, height: 3.2)),
-                             with: ink, style: style)
+                line(12, 4.5, 12, 13)
             }
         }
     }
 
-    /// 稿内 8 条光芒线。
+    /// 稿内 8 条光芒线（半径 7→9，端点圆角）。
     private static let sunRays: [(CGPoint, CGPoint)] = [
         (CGPoint(x: 12, y: 3), CGPoint(x: 12, y: 5)),
         (CGPoint(x: 12, y: 19), CGPoint(x: 12, y: 21)),
@@ -1834,27 +1879,845 @@ enum SquareSettingsIcon: String, CaseIterable, View {
         (CGPoint(x: 18.4, y: 5.6), CGPoint(x: 17, y: 7)),
         (CGPoint(x: 7, y: 17), CGPoint(x: 5.6, y: 18.4)),
     ]
+}
 
-    /// 声波：以 (center, radius) 为圆心、跨 ±halfDeg 的弧（稿内 `a r r 0 0 1` 的解，
-    /// 半角 = asin(半弦/r)）。按点采样，同 SquarePaint.arc 的做法。
-    private static func wave(center: CGPoint, radius: CGFloat, halfDeg: Double) -> Path {
+// MARK: - 消息通知（notification.html，12-31 十二轮-6 需求）
+
+/// 只圆下两个角。`UnevenRoundedRectangle` 要 iOS 17，侧载包卡在 16.0，
+/// 和 `TopRoundedRectangle`（RoutePreviewScreen）同一个理由手写 Path。
+struct BottomRoundedRectangle: Shape {
+    var radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
         var path = Path()
-        let steps = 12
-        for index in 0 ... steps {
-            let deg = -halfDeg + 2 * halfDeg * Double(index) / Double(steps)
-            let a = deg * Double.pi / 180
-            let point = CGPoint(x: center.x + radius * CGFloat(cos(a)),
-                                y: center.y + radius * CGFloat(sin(a)))
-            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-        }
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.maxX - radius, y: rect.maxY),
+            control: CGPoint(x: rect.maxX, y: rect.maxY - radius)
+        )
+        path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: rect.minX, y: rect.maxY - radius),
+            control: CGPoint(x: rect.minX, y: rect.maxY - radius)
+        )
+        path.closeSubpath()
         return path
+    }
+}
+
+/// 稿子里四类通知的品牌图标。真机上这块砖是手机经 0x1C 推过来的 48×48 应用
+/// 图标，模拟侧没有那条管线，用系统符号顶位（形状对得上就够了）。
+enum SquareNoticeGlyph: String, CaseIterable {
+    case chat, phone, nav, sms
+
+    var systemName: String {
+        switch self {
+        case .chat: return "message.fill"
+        case .phone: return "phone.fill"
+        case .nav: return "location.fill"
+        case .sms: return "text.bubble.fill"
+        }
+    }
+}
+
+/// 一条通知。`detail` 而不是 `body`：`body` 会和 View.body 撞名。
+struct SquareNoticeItem: Equatable, Identifiable {
+    var app: String
+    var time: String
+    var title: String
+    var detail: String
+    var tint: Int
+    var glyph: SquareNoticeGlyph
+
+    var id: String { "\(app)·\(title)" }
+}
+
+struct SquareNotificationFace: Equatable {
+    /// 稿子的两个态：下拉汇总（整页糊掉）/ 到达瞬间（页面仍可读）。
+    enum Mode: String, CaseIterable, Equatable {
+        case sheet, banner
+
+        var title: String { self == .sheet ? "下拉汇总" : "到达瞬间" }
+    }
+
+    var mode: Mode = .sheet
+    var items: [SquareNoticeItem] = SquareNotificationFace.demo
+    /// 到达横幅底部那根剩余停留时长条的占比（0…1），稿子停在 0.72。
+    var hold: Double = 0.72
+
+    var countText: String {
+        items.isEmpty ? "暂无新通知" : "\(items.count) 条新消息"
+    }
+
+    static let demo: [SquareNoticeItem] = [
+        SquareNoticeItem(app: "微信 · 张伟", time: "2分钟前",
+                         title: "晚上聚餐改到 7 点",
+                         detail: "记得过来啊，老地方见，别迟到～",
+                         tint: 0x07C160, glyph: .chat),
+        SquareNoticeItem(app: "来电 · 李娜", time: "5分钟前",
+                         title: "未接来电",
+                         detail: "呼入 2 次 · 手机",
+                         tint: 0x30B14E, glyph: .phone),
+        SquareNoticeItem(app: "导航 · MotoNav", time: "刚刚",
+                         title: "前方 3 公里事故多发路段",
+                         detail: "注意减速慢行，当前路况：拥堵",
+                         tint: 0x3E90C9, glyph: .nav),
+        SquareNoticeItem(app: "短信 · 10690", time: "12分钟前",
+                         title: "【银行】您尾号 6688 账户变动",
+                         detail: "您于今日 14:02 支出 ¥ 128.00",
+                         tint: 0x5E7CE2, glyph: .sms),
+    ]
+}
+
+/// 通知画布。数值全部取自 notification.html 的 .scrim/.sheet/.ncard/.banner
+/// 规则块（面板 480×372 下圆角 28、卡片 448×84 r16 间距 94、横幅 448×120 r20），
+/// 与固件端 moto_nav_ui 的通知版面对应。纯函数式，手势由调用方管。
+struct SquareNotificationCanvas: View {
+    let face: SquareNotificationFace
+
+    // 稿面几何（480 栅格）
+    static let panelHeight: CGFloat = 372
+    static let panelRadius: CGFloat = 28
+    static let cardLeft: CGFloat = 16
+    static let cardWidth: CGFloat = 448
+    static let cardHeight: CGFloat = 84
+    /// 四张卡的槽位，第四张只露出上半截，暗示列表还能往下拉。
+    static let cardTops: [CGFloat] = [56, 150, 244, 338]
+    static let bannerLeft: CGFloat = 16
+    static let bannerTop: CGFloat = 14
+    static let bannerWidth: CGFloat = 448
+    static let bannerHeight: CGFloat = 120
+
+    private var panelShape: BottomRoundedRectangle {
+        BottomRoundedRectangle(radius: Self.panelRadius)
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            switch face.mode {
+            case .sheet: sheetState
+            case .banner: bannerState
+            }
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side)
+        .clipShape(RoundedRectangle(cornerRadius: SquarePaint.corner, style: .continuous))
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: 下拉汇总态
+
+    private var sheetState: some View {
+        ZStack(alignment: .topLeading) {
+            // .scrim：整页糊 16px 再压 rgba(6,9,12,.42)
+            underlay(blur: 16)
+            Rectangle().fill(SquarePaint.color(0x06090C, 0.42))
+            // .sheet：面板 own 那层再糊 24px + saturate，垫 66% 深色
+            underlay(blur: 24)
+                .frame(height: Self.panelHeight, alignment: .topLeading)
+                .clipShape(panelShape)
+            panelShape.fill(SquarePaint.color(0x0E1319, 0.66))
+                .frame(height: Self.panelHeight, alignment: .topLeading)
+                .shadow(color: SquarePaint.color(0x000000, 0.55), radius: 28, y: 24)
+            // BottomRoundedRectangle 不是 InsettableShape，描边只能压在路径上
+            // （1px 的内外偏差在 480 栅格里看不出来）。
+            panelShape.stroke(SquarePaint.color(0xB4CEE2, 0.10), lineWidth: 1)
+                .frame(height: Self.panelHeight, alignment: .topLeading)
+            panelContent
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    private var panelContent: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(SquarePaint.color(0xDCEBF7, 0.28))
+                .frame(width: 44, height: 4)
+                .position(x: 240, y: 12)
+            header
+            if face.items.isEmpty {
+                Text("暂无新通知")
+                    .font(.system(size: 13))
+                    .tracking(1.5)
+                    .foregroundColor(SquarePaint.color(0xB4CEE0, 0.40))
+                    .frame(width: SquarePaint.side, height: Self.panelHeight,
+                           alignment: .center)
+            } else {
+                ForEach(Array(face.items.prefix(Self.cardTops.count).enumerated()),
+                        id: \.element.id) { index, item in
+                    card(item, top: Self.cardTops[index])
+                }
+            }
+            // .sfade：底部渐隐，暗示可继续下拉
+            LinearGradient(colors: [SquarePaint.color(0x0E1319, 0),
+                                   SquarePaint.color(0x0E1319, 0.92)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(width: SquarePaint.side, height: 44)
+                .frame(height: Self.panelHeight, alignment: .bottom)
+        }
+        .frame(width: SquarePaint.side, height: Self.panelHeight, alignment: .topLeading)
+        .clipShape(panelShape)
+    }
+
+    private var header: some View {
+        ZStack {
+            HStack(spacing: 8) {
+                Text("通 知")
+                    .font(.system(size: 16, weight: .semibold))
+                    .tracking(2.5)
+                    .foregroundColor(SquarePaint.color(0xEDF5FB))
+                Text(face.countText)
+                    .font(.system(size: 11))
+                    .tracking(1)
+                    .foregroundColor(SquarePaint.color(0xB4CEE0, 0.45))
+                Spacer(minLength: 0)
+            }
+            if !face.items.isEmpty {
+                Text("全部清除")
+                    .font(.system(size: 11))
+                    .tracking(1)
+                    .foregroundColor(SquarePaint.color(0x5FB2E8, 0.90))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .frame(width: 440, height: 22, alignment: .leading)
+        .position(x: 240, y: 39)   // .shead：top 28、left/right 20
+    }
+
+    private func card(_ item: SquareNoticeItem, top: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(SquarePaint.color(0xB4CEE2, 0.06))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(SquarePaint.color(0xB4CEE2, 0.09), lineWidth: 1))
+            brick(item, left: 14, top: 12, side: 28, radius: 8, symbol: 15)
+            line(item.app, left: 50, top: 17, width: 300, size: 11,
+                 color: SquarePaint.color(0xC4DAEA, 0.75), tracking: 0.5)
+            line(item.time, left: 14, top: 17, width: 420, size: 10,
+                 color: SquarePaint.color(0xB4CEE0, 0.42), tracking: 0, trailing: true)
+            line(item.title, left: 14, top: 46, width: 420, size: 14,
+                 color: SquarePaint.color(0xFFFFFF), weight: .semibold, tracking: 0.5)
+            line(item.detail, left: 14, top: 66, width: 420, size: 12,
+                 color: SquarePaint.color(0xC4DAEA, 0.60), tracking: 0)
+        }
+        .frame(width: Self.cardWidth, height: Self.cardHeight, alignment: .topLeading)
+        .padding(.leading, Self.cardLeft)
+        .padding(.top, top)
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    // MARK: 到达瞬间态
+
+    private var bannerState: some View {
+        ZStack(alignment: .topLeading) {
+            // 这一态页面保持可读，只在顶部压一层 175px 渐隐黑纱
+            underlay(blur: 2)
+            LinearGradient(colors: [SquarePaint.color(0x000000, 0.34),
+                                    SquarePaint.color(0x000000, 0)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(width: SquarePaint.side, height: 175)
+            banner
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    private var banner: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return ZStack(alignment: .topLeading) {
+            underlay(blur: 20)
+                .frame(width: Self.bannerWidth, height: Self.bannerHeight,
+                       alignment: .topLeading)
+                .clipShape(shape)
+            shape.fill(SquarePaint.color(0x0E1319, 0.70))
+            shape.strokeBorder(SquarePaint.color(0xB4CEE2, 0.12), lineWidth: 1)
+            bannerContent
+        }
+        .frame(width: Self.bannerWidth, height: Self.bannerHeight, alignment: .topLeading)
+        .clipShape(shape)
+        .shadow(color: SquarePaint.color(0x000000, 0.55), radius: 22, y: 18)
+        .padding(.leading, Self.bannerLeft)
+        .padding(.top, Self.bannerTop)
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    private var bannerContent: some View {
+        let latest = face.items.first ?? SquareNotificationFace.demo[0]
+        let barWidth = CGFloat(max(0.0, min(1.0, face.hold))) * Self.bannerWidth
+        return ZStack(alignment: .topLeading) {
+            brick(latest, left: 16, top: 16, side: 36, radius: 10, symbol: 19)
+            line(latest.app, left: 64, top: 23, width: 250, size: 11,
+                 color: SquarePaint.color(0xC4DAEA, 0.80), tracking: 0.5)
+            line("刚刚", left: 16, top: 23, width: 416, size: 10,
+                 color: SquarePaint.color(0xB4CEE0, 0.45), tracking: 0, trailing: true)
+            line(latest.title, left: 16, top: 58, width: 416, size: 15,
+                 color: SquarePaint.color(0xFFFFFF), weight: .semibold, tracking: 0)
+            line(latest.detail, left: 16, top: 84, width: 416, size: 13,
+                 color: SquarePaint.color(0xC4DAEA, 0.62), tracking: 0)
+            line("上滑关闭 · 点按查看全部", left: 16, top: 100, width: 416, size: 9,
+                 color: SquarePaint.color(0xB4CEE0, 0.35), tracking: 1, trailing: true)
+            // .bbar：剩余停留时长，越久越短；带外发光
+            LinearGradient(colors: [SquarePaint.color(0x2E6FA3), SquarePaint.color(0x5FB2E8)],
+                           startPoint: .leading, endPoint: .trailing)
+                .frame(width: barWidth, height: 3)
+                .shadow(color: SquarePaint.color(0x5FB2E8, 0.70), radius: 4)
+                .frame(width: Self.bannerWidth, height: Self.bannerHeight,
+                       alignment: .bottomLeading)
+        }
+        .frame(width: Self.bannerWidth, height: Self.bannerHeight, alignment: .topLeading)
+    }
+
+    // MARK: 小件
+
+    /// 品牌色方砖 + 白色图标。真机上是手机推来的应用图标，颜色取不到时按 kind 给。
+    private func brick(_ item: SquareNoticeItem, left: CGFloat, top: CGFloat,
+                       side: CGFloat, radius: CGFloat, symbol: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(SquarePaint.color(item.tint))
+            Image(systemName: item.glyph.systemName)
+                .font(.system(size: symbol, weight: .semibold))
+                .foregroundColor(.white)
+        }
+        .frame(width: side, height: side)
+        .position(x: left + side / 2, y: top + side / 2)
+    }
+
+    /// 单行文字：按 CSS 的 left/top（文本框左上角）落位，超出截断补省略号。
+    private func line(_ text: String, left: CGFloat, top: CGFloat, width: CGFloat,
+                      size: CGFloat, color: Color,
+                      weight: Font.Weight = .regular, tracking: CGFloat,
+                      trailing: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: size, weight: weight))
+            .tracking(tracking)
+            .foregroundColor(color)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(width: width, alignment: trailing ? .trailing : .leading)
+            .position(x: left + width / 2, y: top + size * 0.62)
+    }
+
+    /// 稿子的底层是一张真实页面截图（天气页预览）。这里画一张同色系的抽象页面
+    /// 顶替：顶栏 + 大卡 + 两行，整块按调用方给的半径糊掉当 backdrop-filter。
+    private func underlay(blur: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, size in
+                let ends = SquarePaint.linearEndpoints(168, size: size)
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+                    Gradient(stops: [
+                        .init(color: SquarePaint.color(0x0D1319), location: 0),
+                        .init(color: SquarePaint.color(0x0A0E12), location: 0.55),
+                        .init(color: SquarePaint.color(0x06090C), location: 1),
+                    ]), startPoint: ends.0, endPoint: ends.1))
+                SquarePaint.ellipseGradient(&context,
+                                            center: CGPoint(x: size.width * 0.20, y: size.height * 0.10),
+                                            rx: size.width * 1.1, ry: size.height * 0.7,
+                                            stops: [.init(color: SquarePaint.color(0x4A98D2, 0.20), location: 0),
+                                                    .init(color: SquarePaint.color(0x4A98D2, 0), location: 0.60)])
+            }
+            Text("10:24")
+                .font(SquarePaint.numeral(18))
+                .foregroundColor(SquarePaint.color(0xDEEAF3, 0.86))
+                .position(x: 92, y: 27)
+            Text("天 气")
+                .font(.system(size: 20, weight: .semibold))
+                .tracking(3)
+                .foregroundColor(SquarePaint.color(0xF0F7FC))
+                .position(x: 240, y: 27)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(SquarePaint.color(0xB4CEE2, 0.08))
+                .frame(width: 448, height: 196)
+                .position(x: 240, y: 160)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(SquarePaint.color(0xB4CEE2, 0.06))
+                .frame(width: 448, height: 96)
+                .position(x: 240, y: 320)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(SquarePaint.color(0xB4CEE2, 0.05))
+                .frame(width: 448, height: 72)
+                .position(x: 240, y: 440)
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side)
+        .scaleEffect(1.1)
+        .blur(radius: blur)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 天气页（weather.html，12-31 十一轮-1 需求）
+
+/// 方屏画布的单行文字定位：按稿面 CSS 的 `left`/`top`（文本框左上角）落位。
+/// 纵向取 `top + size * 0.62` —— normal 行高约是字号的 1.2 倍，行框中心落在
+/// 0.6 处；flex 垂直居中的行（顶栏、逐时行）直接给 `centerY`。超宽截断补省略号。
+private func squareText(_ text: String, left: CGFloat, top: CGFloat? = nil,
+                        centerY: CGFloat? = nil, width: CGFloat, size: CGFloat,
+                        color: Color, weight: Font.Weight = .regular,
+                        tracking: CGFloat = 0, alignment: Alignment = .leading,
+                        numeral: Bool = false) -> some View {
+    let anchor = centerY ?? (top ?? 0) + size * 0.62
+    return Text(text)
+        .font(numeral ? SquarePaint.numeral(size) : .system(size: size, weight: weight))
+        .tracking(tracking)
+        .foregroundColor(color)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(width: width, alignment: alignment)
+        .position(x: left + width / 2, y: anchor)
+}
+
+/// 24 网格手绘天气图标，数值与固件 `weather_page.cpp` 的 wx_sun / wx_cloud /
+/// wx_raindrops / wx_snowflakes / wx_bolt 同一套（云 = 1 段底线 + 4 段弧，
+/// 把稿子 SVG 的贝塞尔按弦长解成等价圆弧；太阳 = 半透填充圆 + 8 道射线）。
+/// 天气码也与 BLE 0x26 / `weather_cond_t` 对齐：0 未知 / 1 晴 / 2 多云 / 3 阴 /
+/// 4 雨 / 5 雪 / 6 雷。`stroke` 是屏幕上的绝对线宽（pt），不随方框缩放——
+/// 和固件「大框 4px、小框 2px（折算到 466 画布约 1.5）」同一做法。
+struct SquareWeatherGlyph: View {
+    let cond: Int
+    var stroke: CGFloat = 1.6
+
+    private static let inkSun = 0xFFB000
+    private static let inkCloud = 0xA9DCF7
+    private static let inkRain = 0x5FB2E8
+    private static let inkSnow = 0xE8EEF5
+    private static let inkBolt = 0xFFD54A
+
+    var body: some View {
+        Canvas { context, size in
+            let k = min(size.width, size.height) / 24
+            guard k > 0 else { return }
+            let ox = (size.width - 24 * k) / 2
+            let oy = (size.height - 24 * k) / 2
+            let style = StrokeStyle(lineWidth: stroke, lineCap: .round, lineJoin: .round)
+
+            func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * k, y: oy + y * k)
+            }
+            func segment(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat,
+                         _ color: Int, _ opacity: Double = 1) {
+                var path = Path()
+                path.move(to: at(x1, y1))
+                path.addLine(to: at(x2, y2))
+                context.stroke(path, with: .color(SquarePaint.color(color, opacity)),
+                               style: style)
+            }
+            /// 角度沿用 SVG/LVGL 约定：0° 指 3 点、顺时针为正（y 轴向下）。按 2°
+            /// 采样成折线，省掉 `addArc` 在 y 向下坐标系里的方向歧义。
+            func arc(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, _ from: Double,
+                     _ to: Double, _ color: Int) {
+                var path = Path()
+                let steps = max(2, Int((to - from) / 2.0))
+                for index in 0 ... steps {
+                    let a = (from + (to - from) * Double(index) / Double(steps)) * .pi / 180
+                    let p = at(cx + r * CGFloat(cos(a)), cy + r * CGFloat(sin(a)))
+                    if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                }
+                context.stroke(path, with: .color(SquarePaint.color(color)), style: style)
+            }
+            func dot(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, _ color: Int,
+                     _ opacity: Double = 1) {
+                let center = at(cx, cy)
+                context.fill(Path(ellipseIn: CGRect(x: center.x - r * k, y: center.y - r * k,
+                                                    width: r * 2 * k, height: r * 2 * k)),
+                             with: .color(SquarePaint.color(color, opacity)))
+            }
+            func sun(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat,
+                     _ rIn: CGFloat, _ rOut: CGFloat) {
+                dot(cx, cy, r, Self.inkSun, 0.20)
+                for index in 0 ..< 8 {
+                    let a = Double(index) * 45.0 * .pi / 180
+                    let s = CGFloat(sin(a)), c = CGFloat(cos(a))
+                    segment(cx + rIn * s, cy - rIn * c, cx + rOut * s, cy - rOut * c,
+                            Self.inkSun)
+                }
+            }
+            func cloud() {
+                segment(6, 17, 17, 17, Self.inkCloud)
+                arc(17.25, 13, 4, 274, 359, Self.inkCloud)
+                arc(17.25, 13, 4, 0, 94, Self.inkCloud)
+                arc(11.95, 11.27, 6, 187, 338, Self.inkCloud)
+                arc(7.3, 13.75, 3.5, 112, 248, Self.inkCloud)
+            }
+
+            switch cond {
+            case 1:
+                sun(12, 12, 4.5, 6.5, 9.5)
+            case 2:
+                sun(17.5, 6.5, 2.8, 4.4, 6.4)   // 太阳在云后，叠压顺序同稿子
+                cloud()
+            case 3:
+                cloud()
+            case 4:
+                cloud()
+                segment(9, 18, 8, 21, Self.inkRain)
+                segment(13, 18, 12, 21, Self.inkRain)
+                segment(17, 18, 16, 21, Self.inkRain)
+            case 5:
+                cloud()
+                dot(9, 19.5, 0.75, Self.inkSnow)
+                dot(13, 21.0, 0.75, Self.inkSnow)
+                dot(17, 19.5, 0.75, Self.inkSnow)
+            case 6:
+                cloud()
+                segment(13.4, 17.4, 10.8, 20.2, Self.inkBolt)
+                segment(10.8, 20.2, 13.2, 20.2, Self.inkBolt)
+                segment(13.2, 20.2, 10.6, 23.0, Self.inkBolt)
+            default:
+                break   // WEATHER_UNKNOWN：与固件一样不画图标
+            }
+        }
+    }
+}
+
+/// 逐日预报的一行。0x26 里没有多日字段，`daily` 只在手机侧由高德预报填，
+/// 用来检查这一屏的排版（设备端当前只有「今天」一行）。
+struct SquareWeatherDay: Equatable {
+    var label = ""
+    var cond = 0
+    var lowC = 0
+    var highC = 0
+}
+
+/// 逐时弹层的一格。`rain` 是降水概率 0…100，稿子把 0% 压到 30% 透明度；
+/// 逐时同样是手机侧插出来的（高德 v3 不给逐小时），不下发方屏。
+struct SquareWeatherHour: Equatable {
+    var label = ""
+    var cond = 0
+    var tempC = 0
+    var rain = 0
+}
+
+struct SquareWeatherFace: Equatable {
+    var clockText = "10:24"
+    var city = "北京"
+    var cond = 2
+    var condition = "多云转晴"
+    var tempC = 26
+    var feelsC = 28
+    var highC = 30
+    var lowC = 19
+    var days = SquareWeatherFace.demoDays
+    var hours = SquareWeatherFace.demoHours
+    /// 稿面的第二层：点大卡弹逐时、点任意处返回。
+    var hourlyOpen = false
+    /// 逐时列表里「当前这一小时」的下标，稿子高亮首格。
+    var nowIndex = 0
+
+    var tempText: String { "\(tempC)°" }
+    var subText: String { "体感 \(feelsC)° · 最高 \(highC)° / 最低 \(lowC)°" }
+
+    /// 天气码的中文档位名。0x26 只带码不带原文，稿子那句「多云转晴」是手机侧
+    /// 从高德原文里来的，下发不到方屏，所以实况数据只能用档位名顶位。
+    static func conditionName(_ cond: Int) -> String {
+        switch cond {
+        case 1: return "晴"
+        case 2: return "多云"
+        case 3: return "阴"
+        case 4: return "雨"
+        case 5: return "雪"
+        case 6: return "雷阵雨"
+        default: return "暂无天气数据"
+        }
+    }
+
+    /// 温度区间条的映射域：稿子四行共用同一把尺子（17°~30°），取整组最低/最高。
+    var barLow: Int { min(lowC, days.map(\.lowC).min() ?? lowC) }
+    var barHigh: Int { max(highC, days.map(\.highC).max() ?? highC) }
+
+    /// 某一行区间条在 228pt 轨道上的起点与长度（480 栅格 pt）。
+    func barFrame(of day: SquareWeatherDay) -> (x: CGFloat, width: CGFloat) {
+        let low = CGFloat(barLow)
+        let high = CGFloat(barHigh)
+        guard high > low else { return (SquareWeatherCanvas.barLeft,
+                                        SquareWeatherCanvas.barWidth) }
+        let start = max(0, (CGFloat(day.lowC) - low) / (high - low))
+        let end = min(1, (CGFloat(day.highC) - low) / (high - low))
+        return (SquareWeatherCanvas.barLeft + start * SquareWeatherCanvas.barWidth,
+                max(SquareWeatherCanvas.barHeight,
+                    (end - start) * SquareWeatherCanvas.barWidth))
+    }
+
+    static let demoDays: [SquareWeatherDay] = [
+        SquareWeatherDay(label: "今天", cond: 2, lowC: 19, highC: 30),
+        SquareWeatherDay(label: "明天", cond: 1, lowC: 20, highC: 28),
+        SquareWeatherDay(label: "周四", cond: 4, lowC: 18, highC: 24),
+        SquareWeatherDay(label: "周五", cond: 3, lowC: 17, highC: 22),
+    ]
+
+    static let demoHours: [SquareWeatherHour] = [
+        SquareWeatherHour(label: "14时", cond: 1, tempC: 26, rain: 0),
+        SquareWeatherHour(label: "15时", cond: 2, tempC: 27, rain: 0),
+        SquareWeatherHour(label: "16时", cond: 2, tempC: 27, rain: 0),
+        SquareWeatherHour(label: "17时", cond: 3, tempC: 25, rain: 0),
+        SquareWeatherHour(label: "18时", cond: 4, tempC: 23, rain: 40),
+        SquareWeatherHour(label: "19时", cond: 4, tempC: 21, rain: 30),
+        SquareWeatherHour(label: "20时", cond: 3, tempC: 20, rain: 0),
+        SquareWeatherHour(label: "21时", cond: 3, tempC: 19, rain: 0),
+    ]
+}
+
+/// 天气画布。数值全部取自 weather.html 的 .topbar/.card/.hero/.daily/.hp 规则块
+/// （卡片 448×196 与 448×170 都是 r20、四行各 42 高、逐时弹层 384×384 r24），
+/// 与固件端 `weather_page.cpp` 的详情层对应。纯函数式，手势由调用方管。
+struct SquareWeatherCanvas: View {
+    let face: SquareWeatherFace
+
+    // 稿面几何（480 栅格）
+    static let cardLeft: CGFloat = 16
+    static let cardWidth: CGFloat = 448
+    static let heroTop: CGFloat = 62
+    static let heroHeight: CGFloat = 196
+    static let labelTop: CGFloat = 272
+    static let dailyTop: CGFloat = 294
+    static let dailyHeight: CGFloat = 170
+    static let rowHeight: CGFloat = 42
+    static let barLeft: CGFloat = 148
+    static let barWidth: CGFloat = 228
+    static let barHeight: CGFloat = 6
+    static let popupSide: CGFloat = 384
+    static let popupPadding: CGFloat = 18
+    static let hourRowHeight: CGFloat = 38
+    /// .htitle（padding-top 20 + 15px 行）+ .hlist 的 8px 上边距。
+    static let hourRowsTop: CGFloat = 46
+    static let hourRowCount = 8
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if face.hourlyOpen {
+                // .mask：整页先糊 6px，再压 rgba(0,0,0,.55)
+                detailLayer.blur(radius: 6)
+                SquarePaint.color(0x000000, 0.55)
+                    .frame(width: SquarePaint.side, height: SquarePaint.side)
+                hourlyPopup
+            } else {
+                detailLayer
+            }
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side)
+        .clipShape(RoundedRectangle(cornerRadius: SquarePaint.corner, style: .continuous))
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: 详情层
+
+    private var detailLayer: some View {
+        ZStack(alignment: .topLeading) {
+            backdrop
+            topbar
+            hero
+            squareText("四日预报", left: 22, top: Self.labelTop, width: 200, size: 10,
+                       color: SquarePaint.color(0xB4CEE2, 0.42), tracking: 2.4)
+            daily
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    private var backdrop: some View {
+        Canvas { context, size in
+            let ends = SquarePaint.linearEndpoints(168, size: size)
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+                Gradient(stops: [
+                    .init(color: SquarePaint.color(0x0D1319), location: 0),
+                    .init(color: SquarePaint.color(0x0A0E12), location: 0.55),
+                    .init(color: SquarePaint.color(0x06090C), location: 1),
+                ]), startPoint: ends.0, endPoint: ends.1))
+            // radial-gradient(120% 80% at 18% 0%, rgba(74,152,210,.14), transparent 55%)
+            SquarePaint.ellipseGradient(&context,
+                                        center: CGPoint(x: size.width * 0.18, y: 0),
+                                        rx: size.width * 1.2, ry: size.height * 0.8,
+                                        stops: [.init(color: SquarePaint.color(0x4A98D2, 0.14), location: 0),
+                                                .init(color: SquarePaint.color(0x4A98D2, 0), location: 0.55)])
+            // radial-gradient(110% 70% at 50% 112%, rgba(32,116,182,.16), transparent 60%)
+            SquarePaint.ellipseGradient(&context,
+                                        center: CGPoint(x: size.width * 0.5, y: size.height * 1.12),
+                                        rx: size.width * 1.1, ry: size.height * 0.7,
+                                        stops: [.init(color: SquarePaint.color(0x2074B6, 0.16), location: 0),
+                                                .init(color: SquarePaint.color(0x2074B6, 0), location: 0.60)])
+        }
+        .frame(width: SquarePaint.side, height: SquarePaint.side)
+    }
+
+    private var topbar: some View {
+        ZStack {
+            squareText(face.clockText, left: 22, centerY: 27, width: 70, size: 18,
+                       color: SquarePaint.color(0xDEEAF3, 0.86),
+                       tracking: 0.5, numeral: true)
+            squareText("天 气", left: 0, centerY: 27, width: SquarePaint.side, size: 20,
+                       color: SquarePaint.color(0xF0F7FC),
+                       weight: .semibold, tracking: 3, alignment: .center)
+            squareText(face.city, left: 0, centerY: 27, width: SquarePaint.side - 22,
+                       size: 11, color: SquarePaint.color(0xC4DAEA, 0.55),
+                       tracking: 0.5, alignment: .trailing)
+        }
+        .frame(width: SquarePaint.side, height: 54, alignment: .topLeading)
+    }
+
+    /// `.card` 规则块：r20、纵向 .92→.92 深灰渐变、1px 淡边、0 6 24 黑阴影。
+    private func cardBackground(height: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .fill(LinearGradient(colors: [SquarePaint.color(0x11171D, 0.92),
+                                          SquarePaint.color(0x0D1217, 0.92)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(SquarePaint.color(0xB4CEE2, 0.08), lineWidth: 1))
+            .shadow(color: SquarePaint.color(0x000000, 0.35), radius: 12, y: 6)
+            .frame(width: Self.cardWidth, height: height)
+    }
+
+    private var hero: some View {
+        ZStack(alignment: .topLeading) {
+            cardBackground(height: Self.heroHeight)
+            squareText(face.tempText, left: 28, top: 10, width: 250, size: 88,
+                       color: SquarePaint.color(0xFFFFFF), weight: .bold, tracking: -3,
+                       numeral: true)
+                .shadow(color: SquarePaint.color(0x5FB2E8, 0.35), radius: 16)
+            squareText(face.condition, left: 32, top: 128, width: 250, size: 19,
+                       color: SquarePaint.color(0xEDF5FB), tracking: 3)
+            squareText(face.subText, left: 32, top: 164, width: 300, size: 13,
+                       color: SquarePaint.color(0xC4DAEA, 0.72), tracking: 0.5)
+            SquareWeatherGlyph(cond: face.cond, stroke: 4)
+                .frame(width: 118, height: 118)
+                .position(x: Self.cardWidth - 26 - 59, y: 38 + 59)
+        }
+        .frame(width: Self.cardWidth, height: Self.heroHeight, alignment: .topLeading)
+        .padding(.leading, Self.cardLeft)
+        .padding(.top, Self.heroTop)
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    /// 稿面固定四行；数据不足就按同一天距排下来的真实天数，其余留白。
+    private var rows: [SquareWeatherDay] { Array(face.days.prefix(4)) }
+
+    private var daily: some View {
+        ZStack(alignment: .topLeading) {
+            cardBackground(height: Self.dailyHeight)
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, day in
+                dailyRow(day, index: index)
+            }
+        }
+        .frame(width: Self.cardWidth, height: Self.dailyHeight, alignment: .topLeading)
+        .padding(.leading, Self.cardLeft)
+        .padding(.top, Self.dailyTop)
+        .frame(width: SquarePaint.side, height: SquarePaint.side, alignment: .topLeading)
+    }
+
+    private func dailyRow(_ day: SquareWeatherDay, index: Int) -> some View {
+        let bar = face.barFrame(of: day)
+        return ZStack(alignment: .topLeading) {
+            if index > 0 {
+                LinearGradient(colors: [SquarePaint.color(0xB4CEE2, 0.08),
+                                        SquarePaint.color(0xB4CEE2, 0.02)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Self.cardWidth - 74 - 16, height: 1)
+                    .position(x: 74 + (Self.cardWidth - 74 - 16) / 2, y: 0.5)
+            }
+            squareText(day.label, left: 18, top: 13, width: 52, size: 14,
+                       color: SquarePaint.color(0xEDF5FB), tracking: 1)
+            SquareWeatherGlyph(cond: day.cond, stroke: 1.5)
+                .frame(width: 20, height: 20)
+                .position(x: 86, y: 21)
+            squareText("\(day.lowC)°", left: 106, top: 14, width: 30, size: 13,
+                       color: SquarePaint.color(0xC4DAEA, 0.55), alignment: .trailing,
+                       numeral: true)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(SquarePaint.color(0xB4CEE2, 0.14))
+                .frame(width: Self.barWidth, height: Self.barHeight)
+                .position(x: Self.barLeft + Self.barWidth / 2, y: 22)
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(LinearGradient(colors: [SquarePaint.color(0x2E6FA3),
+                                              SquarePaint.color(0x5FB2E8)],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(width: bar.width, height: Self.barHeight)
+                .shadow(color: SquarePaint.color(0x5FB2E8, 0.5), radius: 4)
+                .position(x: bar.x + bar.width / 2, y: 22)
+            squareText("\(day.highC)°", left: 388, top: 14, width: 44, size: 14,
+                       color: SquarePaint.color(0xFFFFFF), weight: .bold, numeral: true)
+        }
+        .frame(width: Self.cardWidth, height: Self.rowHeight, alignment: .topLeading)
+        .padding(.top, CGFloat(index) * Self.rowHeight)
+        .frame(width: Self.cardWidth, height: Self.dailyHeight, alignment: .topLeading)
+    }
+
+    // MARK: 逐时弹层
+
+    private var hourlyPopup: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let side = Self.popupSide
+        return ZStack(alignment: .topLeading) {
+            shape.fill(LinearGradient(colors: [SquarePaint.color(0x151C23, 0.97),
+                                               SquarePaint.color(0x0D1217, 0.97)],
+                                      startPoint: .top, endPoint: .bottom))
+                .shadow(color: SquarePaint.color(0x000000, 0.60), radius: 30, y: 24)
+            shape.stroke(SquarePaint.color(0xB4CEE2, 0.14), lineWidth: 1)
+            popupContent
+        }
+        .frame(width: side, height: side, alignment: .topLeading)
+        .position(x: SquarePaint.side / 2, y: SquarePaint.side / 2)
+    }
+
+    private var popupContent: some View {
+        let listWidth = Self.popupSide - 2 * Self.popupPadding
+        let shown = Array(face.hours.prefix(Self.hourRowCount))
+        return ZStack(alignment: .topLeading) {
+            squareText("逐 时 预 报", left: Self.popupPadding, top: 20, width: listWidth,
+                       size: 15, color: SquarePaint.color(0xEDF5FB), tracking: 3,
+                       alignment: .center)
+            ForEach(Array(shown.enumerated()), id: \.offset) { index, hour in
+                hourRow(hour, index: index, now: index == face.nowIndex, width: listWidth)
+            }
+            squareText("点击任意处返回", left: 0, centerY: Self.popupSide - 20,
+                       width: Self.popupSide, size: 10,
+                       color: SquarePaint.color(0xB4CEE0, 0.32),
+                       tracking: 2, alignment: .center)
+        }
+        .frame(width: Self.popupSide, height: Self.popupSide, alignment: .topLeading)
+    }
+
+    private func hourRow(_ hour: SquareWeatherHour, index: Int, now: Bool,
+                         width: CGFloat) -> some View {
+        let top = Self.hourRowsTop + CGFloat(index) * Self.hourRowHeight
+        let mid = Self.hourRowHeight / 2
+        // .hrow.now + .hrow::before：紧跟高亮行后面那条分隔线两端各缩 8px
+        let inset: CGFloat = index == face.nowIndex + 1 ? 8 : 0
+        return ZStack(alignment: .topLeading) {
+            if now {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(SquarePaint.color(0x3E90C9, 0.16))
+                    .frame(width: width, height: Self.hourRowHeight)
+                    .position(x: width / 2, y: mid)
+            }
+            if index > 0 {
+                LinearGradient(colors: [SquarePaint.color(0xB4CEE2, 0.08),
+                                        SquarePaint.color(0xB4CEE2, 0.02)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: width - 2 * inset, height: 1)
+                    .position(x: width / 2, y: 0.5)
+            }
+            squareText(hour.label, left: 0, centerY: mid, width: 56, size: 13,
+                       color: now ? SquarePaint.color(0x9FD4F5)
+                                  : SquarePaint.color(0xC4DAEA, 0.75),
+                       tracking: 0.5, numeral: true)
+            SquareWeatherGlyph(cond: hour.cond, stroke: 1.6)
+                .frame(width: 22, height: 22)
+                .position(x: 70, y: mid)
+            squareText("\(hour.rain)%", left: 248, centerY: mid, width: 46, size: 11,
+                       color: SquarePaint.color(0x5FB2E8, hour.rain == 0 ? 0.30 : 0.85),
+                       alignment: .trailing, numeral: true)
+            squareText("\(hour.tempC)°", left: 294, centerY: mid, width: 54, size: 15,
+                       color: SquarePaint.color(0xFFFFFF), weight: .semibold,
+                       alignment: .trailing, numeral: true)
+        }
+        .frame(width: width, height: Self.hourRowHeight, alignment: .topLeading)
+        .padding(.leading, Self.popupPadding)
+        .padding(.top, top)
+        .frame(width: Self.popupSide, height: Self.popupSide, alignment: .topLeading)
     }
 }
 
 // MARK: - 页面派发
 
 /// 方屏上能画出来的页面。导航页直接复用现有的 `RoundFace`，
-/// 其余五页（车速/音乐/姿态/等待导航/设置）用上面按设计稿实现的画布。
+/// 其余七页（车速/音乐/姿态/等待导航/设置/通知/天气）用上面按设计稿实现的画布。
 enum SquarePanelFace: Equatable {
     case navigation(RoundFace)
     case speed(SquareSpeedFace)
@@ -1862,6 +2725,8 @@ enum SquarePanelFace: Equatable {
     case attitude(SquareAttitudeFace)
     case waiting(SquareWaitingFace)
     case settings(SquareSettingsFace)
+    case notifications(SquareNotificationFace)
+    case weather(SquareWeatherFace)
 }
 
 /// 480 原生栅格、不缩放的方屏画面。给 SceneKit 外壳当屏内快照用：
@@ -1885,6 +2750,10 @@ struct SquarePanelNative: View {
                 SquareWaitingCanvas(face: waiting)
             case let .settings(settings):
                 SquareSettingsCanvas(face: settings)
+            case let .notifications(notices):
+                SquareNotificationCanvas(face: notices)
+            case let .weather(weather):
+                SquareWeatherCanvas(face: weather)
             }
         }
         .frame(width: SquarePaint.side, height: SquarePaint.side)

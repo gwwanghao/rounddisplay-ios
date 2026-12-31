@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 首页设置区。整合后这里只留 5 行：4 个一级菜单 + 演示导航按钮。
+/// 首页设置区。整合后这里只留 6 行：5 个一级菜单 + 演示导航按钮。
 /// 原来摊在外面的 12 个入口按分类下沉到各自的二级页，行样式、分组内
 /// 文案与 accessibilityIdentifier 一律沿用改造前的值。
 struct HomeSettingsCards: View {
@@ -20,7 +20,7 @@ struct HomeSettingsCards: View {
             NavigationLink {
                 NavigationSettingsView(model: model)
             } label: {
-                settingsEntryRow("导航", systemImage: "arrow.turn.up.right", value: navigationSummary)
+                settingsEntryRow("导航设置", systemImage: "arrow.turn.up.right")
             }
             .accessibilityIdentifier("navigation-settings")
             NavigationLink {
@@ -35,6 +35,14 @@ struct HomeSettingsCards: View {
                 settingsEntryRow("系统服务", systemImage: "gearshape")
             }
             .accessibilityIdentifier("system-services-settings")
+            // 12-31（十二轮-2）：从「方屏显示」二级页挪到一级菜单，
+            // 不用先进方屏显示再找它。
+            NavigationLink {
+                DisplaySimulatorView(model: model)
+            } label: {
+                settingsEntryRow("固件模拟", systemImage: "square.grid.3x1.below.line.grid.1x2")
+            }
+            .accessibilityIdentifier("display-simulator")
             settingsEntryButton("演示导航", systemImage: "play.circle") {
                 model.startDemoNavigation()
             }
@@ -47,11 +55,6 @@ struct HomeSettingsCards: View {
     private var squareSummary: String {
         let visible = model.displayPages.order.filter { !model.displayPages.hidden.contains($0) }
         return "\(model.displayThemeName) · \(visible.count + 1) 页"
-    }
-
-    private var navigationSummary: String {
-        let timeFormat = model.timeSettings.format == 1 ? "12 小时制" : "24 小时制"
-        return "\(model.speedShowThreshold) km/h · \(timeFormat)"
     }
 
     private var vehicleSummary: String {
@@ -98,14 +101,6 @@ struct SquareDisplaySettingsView: View {
                     settingsEntryRow("首页设置", systemImage: "square.stack", value: pagesSummary)
                 }
                 .accessibilityIdentifier("display-page-settings")
-                // 12-31（八轮-3）：不连方屏也能验页面逻辑。外壳是官方整机建模，
-                // 屏内是固件那几页画布，数据全预制。
-                NavigationLink {
-                    DisplaySimulatorView(model: model)
-                } label: {
-                    settingsEntryRow("固件模拟", systemImage: "square.grid.3x1.below.line.grid.1x2")
-                }
-                .accessibilityIdentifier("display-simulator")
                 NavigationLink {
                     BootLogoView(model: model)
                 } label: {
@@ -212,7 +207,7 @@ struct NavigationSettingsView: View {
         }
         .scrollIndicators(.hidden)
         .motoCanvas()
-        .navigationTitle("导航")
+        .navigationTitle("导航设置")
         .navigationBarTitleDisplayMode(.inline)
     }
 
