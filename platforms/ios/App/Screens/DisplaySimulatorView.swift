@@ -538,28 +538,28 @@ private struct SimulatorNavRows: View {
 
     var body: some View {
         Section {
-            Picker("导航画面") {
-                Text("镜像手机当前画面").tag(false)
-                Text("演示导航画面").tag(true)
-            } selection: Binding(
+            Picker("导航画面", selection: Binding(
                 get: { sim.navDemoScene },
                 set: {
                     sim.navDemoScene = $0
                     if $0, !model.isNavigationActive { model.startDemoNavigation() }
                 }
-            )
+            )) {
+                Text("镜像手机当前画面").tag(false)
+                Text("演示导航画面").tag(true)
+            }
             .pickerStyle(.segmented)
             .font(.caption)
             .accessibilityIdentifier("sim-nav-source")
-            Picker("屏内主题") {
+            Picker("屏内主题", selection: Binding(
+                get: { sim.navTheme },
+                set: { sim.navTheme = $0 }
+            )) {
                 Text("跟随手机").tag(FaceTheme?.none)
                 ForEach(FaceTheme.allCases) { theme in
                     Text(theme.title).tag(FaceTheme?.some(theme))
                 }
-            } selection: Binding(
-                get: { sim.navTheme },
-                set: { sim.navTheme = $0 }
-            )
+            }
             .font(.subheadline)
             .accessibilityIdentifier("sim-nav-theme")
             HStack {
@@ -767,14 +767,14 @@ private struct SimulatorNoticeRows: View {
 
     var body: some View {
         Section {
-            Picker("显示态") {
+            Picker("显示态", selection: Binding(
+                get: { sim.noticeMode },
+                set: { sim.noticeMode = $0 }
+            )) {
                 ForEach(SquareNotificationFace.Mode.allCases, id: \.self) { mode in
                     Text(mode.title).tag(mode)
                 }
-            } selection: Binding(
-                get: { sim.noticeMode },
-                set: { sim.noticeMode = $0 }
-            )
+            }
             .pickerStyle(.segmented)
             .font(.caption)
             .accessibilityIdentifier("sim-notice-mode")
@@ -833,13 +833,13 @@ private struct SimulatorWeatherRows: View {
 
     var body: some View {
         Section {
-            Picker("数据来源") {
-                Text("稿面演示数值").tag(false)
-                Text("手机实况").tag(true)
-            } selection: Binding(
+            Picker("数据来源", selection: Binding(
                 get: { sim.weatherUseLive },
                 set: { sim.weatherUseLive = $0 }
-            )
+            )) {
+                Text("稿面演示数值").tag(false)
+                Text("手机实况").tag(true)
+            }
             .pickerStyle(.segmented)
             .font(.caption)
             .accessibilityIdentifier("sim-weather-source")
@@ -855,13 +855,13 @@ private struct SimulatorWeatherRows: View {
                         .accessibilityIdentifier("sim-weather-refresh")
                 }
             } else {
-                Picker("天气档位") {
+                Picker("天气档位", selection: Binding(
+                    get: { sim.weatherCond }, set: { sim.weatherCond = $0 }
+                )) {
                     ForEach([0, 1, 2, 3, 4, 5, 6], id: \.self) { code in
                         Text(SquareWeatherFace.conditionName(code)).tag(code)
                     }
-                } selection: Binding(
-                    get: { sim.weatherCond }, set: { sim.weatherCond = $0 }
-                )
+                }
                 .font(.subheadline)
                 .accessibilityIdentifier("sim-weather-cond")
                 weatherSlider("当前温度", range: -20 ... 45, binding: $sim.weatherTempC)
