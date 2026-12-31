@@ -872,7 +872,7 @@ final class MosaicoShellController: NSObject, UIGestureRecognizerDelegate {
         let measured = (text as NSString).size(withAttributes: attributes)
         cg.saveGState()
         cg.translateBy(x: point.x, y: point.y)
-        cg.rotate(by: -Float.pi / 2)
+        cg.rotate(by: -CGFloat.pi / 2)
         (text as NSString).draw(
             at: CGPoint(x: -measured.width / 2, y: -measured.height / 2),
             withAttributes: attributes)

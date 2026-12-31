@@ -18,6 +18,10 @@ struct DisplaySimulatorView: View {
     /// 手势归属：false = 左右划屏切页（默认），true = 拖动旋转 3D 外壳。
     @State private var dragToRotate = false
 
+    /// 外壳快照的身份令牌。`SquarePanelFace` 只有 Equatable（内嵌数组多，不便
+    /// 装箱成 AnyHashable），所以画面一变就自增一个版本号交给 panelID。
+    @State private var panelRev = 0
+
     private var shellColor: MosaicoShellColor {
         MosaicoShellColor(rawValue: shellRaw) ?? .black
     }
@@ -86,7 +90,7 @@ struct DisplaySimulatorView: View {
         VStack(spacing: 8) {
             MosaicoShellStage(
                 panel: AnyView(SquarePanelNative(face: face)),
-                panelID: AnyHashable(face),
+                panelID: AnyHashable(panelRev),
                 shellColor: shellColor,
                 interactive: dragToRotate,
                 animated: true,
@@ -96,6 +100,7 @@ struct DisplaySimulatorView: View {
             )
             pageStrip
         }
+        .onChange(of: face) { _ in panelRev &+= 1 }
     }
 
     /// 左右划屏切页。横向位移超过 44pt 且明显比纵向长才算，斜着划和上下滚动

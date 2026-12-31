@@ -91,7 +91,7 @@ enum SquarePaint {
                     // CSS: radial-gradient(rgba(255,255,255,.9) .5px, transparent .6px)
                     let rect = CGRect(x: CGFloat(x * 3) + 1.2, y: CGFloat(y * 3) + 1.2,
                                       width: 0.6, height: 0.6)
-                    ctx.fillEllipse(in: rect)
+                    ctx.cgContext.fillEllipse(in: rect)
                 }
             }
         }
@@ -180,27 +180,27 @@ private struct SquareSpeedPlate: View {
             let ends = SquarePaint.linearEndpoints(165, size: size)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(stops: [
-                    .init(color: SquarePaint.color(0x0B0709), offset: 0),
-                    .init(color: SquarePaint.color(0x070507), offset: 0.52),
-                    .init(color: SquarePaint.color(0x040305), offset: 1),
+                    .init(color: SquarePaint.color(0x0B0709), location: 0),
+                    .init(color: SquarePaint.color(0x070507), location: 0.52),
+                    .init(color: SquarePaint.color(0x040305), location: 1),
                 ]),
-                start: ends.0, end: ends.1))
+                startPoint: ends.0, endPoint: ends.1))
             // radial-gradient(120% 82% at 50% 116%, rgba(255,36,32,.34) → 62% 透明)
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.5, y: size.height * 1.16),
                                         rx: size.width * 1.2, ry: size.height * 0.82,
-                                        stops: [.init(color: Color.red.opacity(0.34), offset: 0),
-                                                .init(color: Color.red.opacity(0), offset: 0.62)])
+                                        stops: [.init(color: Color.red.opacity(0.34), location: 0),
+                                                .init(color: Color.red.opacity(0), location: 0.62)])
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.06, y: size.height * 0.04),
                                         rx: size.width * 0.7, ry: size.height * 0.6,
-                                        stops: [.init(color: SquarePaint.color(0xFF6800, 0.20), offset: 0),
-                                                .init(color: SquarePaint.color(0xFF6800, 0), offset: 0.58)])
+                                        stops: [.init(color: SquarePaint.color(0xFF6800, 0.20), location: 0),
+                                                .init(color: SquarePaint.color(0xFF6800, 0), location: 0.58)])
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.96, y: size.height * 0.88),
                                         rx: size.width * 0.6, ry: size.height * 0.5,
-                                        stops: [.init(color: SquarePaint.color(0xDC0028, 0.20), offset: 0),
-                                                .init(color: SquarePaint.color(0xDC0028, 0), offset: 0.62)])
+                                        stops: [.init(color: SquarePaint.color(0xDC0028, 0.20), location: 0),
+                                                .init(color: SquarePaint.color(0xDC0028, 0), location: 0.62)])
             drawCluster(&context)
         }
         .overlay(
@@ -258,9 +258,9 @@ private struct SquareSpeedPlate: View {
         let dangerStart = start + sweep * (redline / maxV)
         let dangerEnds = SquarePaint.arc(r, from: dangerStart, to: start + sweep, center: center)
         let dangerShading = GraphicsContext.Shading.linearGradient(
-            Gradient(stops: [.init(color: SquarePaint.color(0xFF2A2E), offset: 0),
-                             .init(color: SquarePaint.color(0xFF0018), offset: 1)]),
-            start: CGPoint(x: center.x - r, y: center.y), end: CGPoint(x: center.x + r, y: center.y))
+            Gradient(stops: [.init(color: SquarePaint.color(0xFF2A2E), location: 0),
+                             .init(color: SquarePaint.color(0xFF0018), location: 1)]),
+            startPoint: CGPoint(x: center.x - r, y: center.y), endPoint: CGPoint(x: center.x + r, y: center.y))
         var dangerGlow = context
         dangerGlow.addFilter(.blur(radius: 9))
         dangerGlow.opacity = 0.55
@@ -275,13 +275,13 @@ private struct SquareSpeedPlate: View {
         if f > 0.0001 {
             let prog = SquarePaint.arc(r, from: start, to: start + sweep * f, center: center)
             let shading = GraphicsContext.Shading.linearGradient(
-                Gradient(stops: [.init(color: SquarePaint.color(0xFF3D2E), offset: 0),
-                                 .init(color: SquarePaint.color(0xFF7A18), offset: 0.42),
-                                 .init(color: SquarePaint.color(0xFFC300), offset: 0.78),
-                                 .init(color: SquarePaint.color(0xFFF0B8), offset: 1)]),
+                Gradient(stops: [.init(color: SquarePaint.color(0xFF3D2E), location: 0),
+                                 .init(color: SquarePaint.color(0xFF7A18), location: 0.42),
+                                 .init(color: SquarePaint.color(0xFFC300), location: 0.78),
+                                 .init(color: SquarePaint.color(0xFFF0B8), location: 1)]),
                 // SVG gSpeed：x1=0 y1=1 → x2=1 y2=0，即从左下扫到右上。
-                start: CGPoint(x: center.x - r, y: center.y + r),
-                end: CGPoint(x: center.x + r, y: center.y - r))
+                startPoint: CGPoint(x: center.x - r, y: center.y + r),
+                endPoint: CGPoint(x: center.x + r, y: center.y - r))
             var glow = context
             glow.addFilter(.blur(radius: 9))
             glow.stroke(prog, with: shading, style: StrokeStyle(lineWidth: 12, lineCap: .round))
@@ -294,10 +294,10 @@ private struct SquareSpeedPlate: View {
             halo.scaleBy(x: 15, y: 15)
             halo.fill(Path(ellipseIn: CGRect(x: -1, y: -1, width: 2, height: 2)),
                       with: .radialGradient(
-                          Gradient(stops: [.init(color: SquarePaint.color(0xFFF8EC, 1), offset: 0),
-                                           .init(color: SquarePaint.color(0xFFD8A8, 0.52), offset: 0.38),
-                                           .init(color: SquarePaint.color(0xFF8A3C, 0.16), offset: 0.72),
-                                           .init(color: SquarePaint.color(0xFF6A18, 0), offset: 1)]),
+                          Gradient(stops: [.init(color: SquarePaint.color(0xFFF8EC, 1), location: 0),
+                                           .init(color: SquarePaint.color(0xFFD8A8, 0.52), location: 0.38),
+                                           .init(color: SquarePaint.color(0xFF8A3C, 0.16), location: 0.72),
+                                           .init(color: SquarePaint.color(0xFF6A18, 0), location: 1)]),
                           center: .zero, startRadius: 0, endRadius: 1))
             context.fill(Path(ellipseIn: CGRect(x: tip.x - 5, y: tip.y - 5, width: 10, height: 10)),
                          with: .color(SquarePaint.color(0xFFFCF4)))
@@ -444,22 +444,32 @@ private struct SquareSpeedRim: View {
     let alarm: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: !alarm)) { proxy in
-            let phase = alarm
-                ? 0.5 - 0.5 * cos(proxy.date.timeIntervalSinceReferenceDate / 1.1 * 2 * Double.pi)
-                : 0
-            ZStack {
-                Rectangle().fill(RadialGradient(
-                    stops: [.init(color: .black.opacity(0), offset: 0.62),
-                            .init(color: SquarePaint.color(0xFF1418, 0.16 + 0.18 * phase), offset: 1)],
-                    center: .center, startRadius: 60, endRadius: 300))
-                Rectangle().fill(RadialGradient(
-                    stops: [.init(color: .black.opacity(0), offset: 0.86),
-                            .init(color: .black.opacity(0.92), offset: 1)],
-                    center: .center, startRadius: 60, endRadius: 300))
+        // .animation(minimumInterval:paused:) 的 paused: 是 iOS 17 才有的，
+        // 这里用分支把「不呼吸就不计时」做掉。
+        Group {
+            if alarm {
+                TimelineView(.animation(minimumInterval: 1 / 24)) { proxy in
+                    rim(0.5 - 0.5 * cos(proxy.date.timeIntervalSinceReferenceDate / 1.1 * 2 * Double.pi))
+                }
+            } else {
+                rim(0)
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private func rim(_ phase: Double) -> some View {
+        let lit = SquarePaint.color(0xFF1418, 0.16 + 0.18 * phase)
+        return ZStack {
+            Rectangle().fill(RadialGradient(
+                stops: [Gradient.Stop(color: .black.opacity(0), location: 0.62),
+                        Gradient.Stop(color: lit, location: 1)],
+                center: .center, startRadius: 60, endRadius: 300))
+            Rectangle().fill(RadialGradient(
+                stops: [Gradient.Stop(color: .black.opacity(0), location: 0.86),
+                        Gradient.Stop(color: .black.opacity(0.92), location: 1)],
+                center: .center, startRadius: 60, endRadius: 300))
+        }
     }
 }
 
@@ -607,22 +617,23 @@ struct SquareSunsetBackdrop: View {
     }
 
     private var sky: some View {
-        LinearGradient(stops: [
-            .init(color: SquarePaint.color(0xFFE0AE), offset: 0),
-            .init(color: SquarePaint.color(0xFBAE77), offset: 0.26 / 0.66),
-            .init(color: SquarePaint.color(0xEE7E6B), offset: 0.52 / 0.66),
-            .init(color: SquarePaint.color(0xB0556F), offset: 0.76 / 0.66),
-            .init(color: SquarePaint.color(0x5C3B72), offset: 1),
-        ], startPoint: .top, endPoint: .bottom)
+        let stops: [Gradient.Stop] = [
+            .init(color: SquarePaint.color(0xFFE0AE), location: 0),
+            .init(color: SquarePaint.color(0xFBAE77), location: 0.26 / 0.66),
+            .init(color: SquarePaint.color(0xEE7E6B), location: 0.52 / 0.66),
+            .init(color: SquarePaint.color(0xB0556F), location: 0.76 / 0.66),
+            .init(color: SquarePaint.color(0x5C3B72), location: 1),
+        ]
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
             .frame(width: 480, height: 317)   // height:66%
             .position(x: 240, y: 158.5)
     }
 
     private var sun: some View {
         Circle().fill(RadialGradient(
-            stops: [.init(color: SquarePaint.color(0xFFF7DE), offset: 0),
-                    .init(color: SquarePaint.color(0xFFD79A), offset: 0.44),
-                    .init(color: SquarePaint.color(0xFFD79A, 0), offset: 0.72)],
+            stops: [.init(color: SquarePaint.color(0xFFF7DE), location: 0),
+                    .init(color: SquarePaint.color(0xFFD79A), location: 0.44),
+                    .init(color: SquarePaint.color(0xFFD79A, 0), location: 0.72)],
             center: .center, startRadius: 0, endRadius: 52))
             .frame(width: 104, height: 104)
             .opacity(0.85)
@@ -631,30 +642,36 @@ struct SquareSunsetBackdrop: View {
     }
 
     private var hills: some View {
-        Path { path, size in
-            let pts: [(CGFloat, CGFloat)] = [
-                (0, 0.62), (0.12, 0.40), (0.24, 0.56), (0.36, 0.30), (0.49, 0.50),
-                (0.62, 0.34), (0.74, 0.52), (0.86, 0.38), (1, 0.58), (1, 1), (0, 1),
-            ]
-            for (index, item) in pts.enumerated() {
-                let p = CGPoint(x: item.0 * size.width, y: item.1 * size.height)
-                if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
-            }
-            path.closeSubpath()
+        // Path 的构造闭包只有 (inout Path) -> () 一个参数，画幅尺寸按稿内的
+        // 518.4 × 86.4 直接算，不能像 Canvas 那样从闭包里拿 size。
+        let w: CGFloat = 518.4
+        let h: CGFloat = 86.4
+        let pts: [(CGFloat, CGFloat)] = [
+            (0, 0.62), (0.12, 0.40), (0.24, 0.56), (0.36, 0.30), (0.49, 0.50),
+            (0.62, 0.34), (0.74, 0.52), (0.86, 0.38), (1, 0.58), (1, 1), (0, 1),
+        ]
+        var shape = Path()
+        // Path 的布局尺寸 = 包围盒，先沿 x=0 顶到 (0,0) 把它撑成 518.4 × 86.4，
+        // 这条竖边零面积，形状不变。
+        shape.move(to: CGPoint(x: 0, y: 0))
+        for item in pts {
+            shape.addLine(to: CGPoint(x: item.0 * w, y: item.1 * h))
         }
-        .fill(LinearGradient(colors: [
-            Color(red: 58 / 255, green: 32 / 255, blue: 62 / 255).opacity(0.9),
-            Color(red: 38 / 255, green: 20 / 255, blue: 44 / 255).opacity(0.98),
-        ], startPoint: .top, endPoint: .bottom))
-        .frame(width: 518.4, height: 86.4)     // left/right:-4%，height:18%
-        .position(x: 240, y: 278.4 + 43.2)
+        shape.closeSubpath()
+        return shape
+            .fill(LinearGradient(colors: [
+                Color(red: 58 / 255, green: 32 / 255, blue: 62 / 255).opacity(0.9),
+                Color(red: 38 / 255, green: 20 / 255, blue: 44 / 255).opacity(0.98),
+            ], startPoint: .top, endPoint: .bottom))
+            .frame(width: w, height: h)         // left/right:-4%，height:18%
+            .position(x: 240, y: 278.4 + 43.2)
     }
 
     private var sea: some View {
         LinearGradient(stops: [
-            .init(color: SquarePaint.color(0x43305C), offset: 0),
-            .init(color: SquarePaint.color(0x241A3F), offset: 0.42),
-            .init(color: SquarePaint.color(0x100B22), offset: 1),
+            .init(color: SquarePaint.color(0x43305C), location: 0),
+            .init(color: SquarePaint.color(0x241A3F), location: 0.42),
+            .init(color: SquarePaint.color(0x100B22), location: 1),
         ], startPoint: .top, endPoint: .bottom)
             .frame(width: 480, height: 134.4)  // top:72% → 底部
             .position(x: 240, y: 345.6 + 67.2)
@@ -701,21 +718,21 @@ private struct SquareLyricsScrim: View {
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.32, y: size.height * 0.5),
                                         rx: size.width * 0.64, ry: size.height * 0.7,
-                                        stops: [.init(color: Color(red: 5 / 255, green: 3 / 255, blue: 10 / 255).opacity(0.44), offset: 0),
-                                                .init(color: Color(red: 5 / 255, green: 3 / 255, blue: 10 / 255).opacity(0.20), offset: 0.44),
-                                                .init(color: Color(red: 5 / 255, green: 3 / 255, blue: 10 / 255).opacity(0), offset: 0.70)])
+                                        stops: [.init(color: Color(red: 5 / 255, green: 3 / 255, blue: 10 / 255).opacity(0.44), location: 0),
+                                                .init(color: Color(red: 5 / 255, green: 3 / 255, blue: 10 / 255).opacity(0.20), location: 0.44),
+                                                .init(color: Color(red: 5 / 255, green: 3 / 255, blue: 10 / 255).opacity(0), location: 0.70)])
             SquarePaint.ellipseGradient(&context, center: CGPoint(x: size.width / 2, y: size.height / 2),
                                         rx: size.width * 0.72, ry: size.height * 0.72,
-                                        stops: [.init(color: .black.opacity(0), offset: 0.22),
-                                                .init(color: Color(red: 3 / 255, green: 2 / 255, blue: 6 / 255).opacity(0.58), offset: 1)])
+                                        stops: [.init(color: .black.opacity(0), location: 0.22),
+                                                .init(color: Color(red: 3 / 255, green: 2 / 255, blue: 6 / 255).opacity(0.58), location: 1)])
             let ends = SquarePaint.linearEndpoints(180, size: size)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(stops: [
-                    .init(color: Color(red: 6 / 255, green: 4 / 255, blue: 12 / 255).opacity(0.42), offset: 0),
-                    .init(color: Color(red: 6 / 255, green: 4 / 255, blue: 12 / 255).opacity(0.06), offset: 0.26),
-                    .init(color: Color(red: 6 / 255, green: 4 / 255, blue: 12 / 255).opacity(0.22), offset: 0.60),
-                    .init(color: Color(red: 4 / 255, green: 3 / 255, blue: 9 / 255).opacity(0.90), offset: 1),
-                ]), start: ends.0, end: ends.1))
+                    .init(color: Color(red: 6 / 255, green: 4 / 255, blue: 12 / 255).opacity(0.42), location: 0),
+                    .init(color: Color(red: 6 / 255, green: 4 / 255, blue: 12 / 255).opacity(0.06), location: 0.26),
+                    .init(color: Color(red: 6 / 255, green: 4 / 255, blue: 12 / 255).opacity(0.22), location: 0.60),
+                    .init(color: Color(red: 4 / 255, green: 3 / 255, blue: 9 / 255).opacity(0.90), location: 1),
+                ]), startPoint: ends.0, endPoint: ends.1))
         }
         .allowsHitTesting(false)
     }
@@ -744,12 +761,11 @@ private struct SquareLyricsWall: View {
 
     /// 长句在场时两侧做 34px 文字级渐隐（稿内 .maskwrap.long）。
     private var edgeFade: some View {
-        let long = timeline.current == face.longIndex
-        return LinearGradient(stops: long
-            ? [.init(color: .clear, offset: 0), .init(color: .black, offset: 34 / 480),
-               .init(color: .black, offset: 1 - 34 / 480), .init(color: .clear, offset: 1)]
-            : [.init(color: .black, offset: 0), .init(color: .black, offset: 1)],
-            startPoint: .leading, endPoint: .trailing)
+        let stops: [Gradient.Stop] = timeline.current == face.longIndex
+            ? [.init(color: .clear, location: 0), .init(color: .black, location: 34 / 480),
+               .init(color: .black, location: 1 - 34 / 480), .init(color: .clear, location: 1)]
+            : [.init(color: .black, location: 0), .init(color: .black, location: 1)]
+        return LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
     }
 
     @ViewBuilder
@@ -781,11 +797,11 @@ private struct SquareLyricsWall: View {
         let before = max(split - 0.6, 0) / 100
         let after = min(split + 1.8, 100) / 100
         return LinearGradient(stops: [
-            .init(color: .white, offset: 0),
-            .init(color: SquarePaint.color(0xFFFAF1), offset: before),
-            .init(color: .white.opacity(0.96), offset: split / 100),
-            .init(color: .white.opacity(0.30), offset: after),
-            .init(color: .white.opacity(0.30), offset: 1),
+            .init(color: .white, location: 0),
+            .init(color: SquarePaint.color(0xFFFAF1), location: before),
+            .init(color: .white.opacity(0.96), location: split / 100),
+            .init(color: .white.opacity(0.30), location: after),
+            .init(color: .white.opacity(0.30), location: 1),
         ], startPoint: .leading, endPoint: .trailing)
     }
 }
@@ -914,20 +930,20 @@ private struct SquareAttitudePlate: View {
             let ends = SquarePaint.linearEndpoints(168, size: size)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(stops: [
-                    .init(color: SquarePaint.color(0x0D1319), offset: 0),
-                    .init(color: SquarePaint.color(0x090D12), offset: 0.58),
-                    .init(color: SquarePaint.color(0x06090C), offset: 1),
-                ]), start: ends.0, end: ends.1))
+                    .init(color: SquarePaint.color(0x0D1319), location: 0),
+                    .init(color: SquarePaint.color(0x090D12), location: 0.58),
+                    .init(color: SquarePaint.color(0x06090C), location: 1),
+                ]), startPoint: ends.0, endPoint: ends.1))
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.5, y: size.height * 1.16),
                                         rx: size.width * 1.2, ry: size.height * 0.82,
-                                        stops: [.init(color: SquarePaint.color(0x2074B6, 0.18), offset: 0),
-                                                .init(color: SquarePaint.color(0x2074B6, 0), offset: 0.62)])
+                                        stops: [.init(color: SquarePaint.color(0x2074B6, 0.18), location: 0),
+                                                .init(color: SquarePaint.color(0x2074B6, 0), location: 0.62)])
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.04, y: size.height * 0.02),
                                         rx: size.width * 0.7, ry: size.height * 0.6,
-                                        stops: [.init(color: SquarePaint.color(0x4A98D2, 0.11), offset: 0),
-                                                .init(color: SquarePaint.color(0x4A98D2, 0), offset: 0.58)])
+                                        stops: [.init(color: SquarePaint.color(0x4A98D2, 0.11), location: 0),
+                                                .init(color: SquarePaint.color(0x4A98D2, 0), location: 0.58)])
             context.stroke(Path(ellipseIn: CGRect(x: 240 - 206, y: 238 - 206,
                                                   width: 412, height: 412)),
                            with: .color(Color(red: 180 / 255, green: 206 / 255, blue: 226 / 255).opacity(0.09)),
@@ -964,13 +980,13 @@ private struct SquareAttitudeDial: View {
         let track = SquarePaint.arc(r, from: -60, to: 60)
         let trackShading = GraphicsContext.Shading.linearGradient(
             Gradient(stops: [
-                .init(color: SquarePaint.color(0x9FB6C8, 0.10), offset: 0),
-                .init(color: SquarePaint.color(0xC9DCEA, 0.30), offset: 0.16),
-                .init(color: SquarePaint.color(0xEAF3FA, 0.42), offset: 0.5),
-                .init(color: SquarePaint.color(0xC9DCEA, 0.30), offset: 0.84),
-                .init(color: SquarePaint.color(0x9FB6C8, 0.10), offset: 1),
+                .init(color: SquarePaint.color(0x9FB6C8, 0.10), location: 0),
+                .init(color: SquarePaint.color(0xC9DCEA, 0.30), location: 0.16),
+                .init(color: SquarePaint.color(0xEAF3FA, 0.42), location: 0.5),
+                .init(color: SquarePaint.color(0xC9DCEA, 0.30), location: 0.84),
+                .init(color: SquarePaint.color(0x9FB6C8, 0.10), location: 1),
             ]),
-            start: CGPoint(x: 61.6, y: 135), end: CGPoint(x: 418.4, y: 135))
+            startPoint: CGPoint(x: 61.6, y: 135), endPoint: CGPoint(x: 418.4, y: 135))
         context.stroke(track, with: trackShading, style: StrokeStyle(lineWidth: 12, lineCap: .round))
         context.opacity = 0.5
         context.stroke(track, with: .color(Color(red: 3 / 255, green: 6 / 255, blue: 10 / 255).opacity(0.45)),
@@ -983,10 +999,10 @@ private struct SquareAttitudeDial: View {
             let fill = SquarePaint.arc(r, from: 0, to: roll)
             let end = SquarePaint.point(r, deg: roll)
             let shading = GraphicsContext.Shading.linearGradient(
-                Gradient(stops: [.init(color: SquarePaint.color(0xFFE08A), offset: 0),
-                                 .init(color: SquarePaint.color(0xFFB000), offset: 0.45),
-                                 .init(color: SquarePaint.color(0xFF7A00), offset: 1)]),
-                start: CGPoint(x: 240, y: 32), end: end)
+                Gradient(stops: [.init(color: SquarePaint.color(0xFFE08A), location: 0),
+                                 .init(color: SquarePaint.color(0xFFB000), location: 0.45),
+                                 .init(color: SquarePaint.color(0xFF7A00), location: 1)]),
+                startPoint: CGPoint(x: 240, y: 32), endPoint: end)
             var glow = context
             glow.addFilter(.blur(radius: 3.4))
             glow.stroke(fill, with: shading, style: StrokeStyle(lineWidth: 13, lineCap: .round))
@@ -1041,23 +1057,23 @@ private struct SquareAttitudeDial: View {
         layer.translateBy(x: 0, y: CGFloat(face.clampedPitch * SquareAttitudeFace.pixelsPerDegree))
         let sky = CGRect(x: -60, y: -200, width: 600, height: 438)
         layer.fill(Path(sky), with: .linearGradient(
-            Gradient(stops: [.init(color: SquarePaint.color(0x0C4076), offset: 0),
-                             .init(color: SquarePaint.color(0x1E6FB4), offset: 0.52),
-                             .init(color: SquarePaint.color(0x4098DE), offset: 1)]),
-            start: CGPoint(x: 240, y: -200), end: CGPoint(x: 240, y: 238)))
+            Gradient(stops: [.init(color: SquarePaint.color(0x0C4076), location: 0),
+                             .init(color: SquarePaint.color(0x1E6FB4), location: 0.52),
+                             .init(color: SquarePaint.color(0x4098DE), location: 1)]),
+            startPoint: CGPoint(x: 240, y: -200), endPoint: CGPoint(x: 240, y: 238)))
         let ground = CGRect(x: -60, y: 238, width: 600, height: 300)
         layer.fill(Path(ground), with: .linearGradient(
-            Gradient(stops: [.init(color: SquarePaint.color(0xAD7739), offset: 0),
-                             .init(color: SquarePaint.color(0x7E5426), offset: 0.45),
-                             .init(color: SquarePaint.color(0x472A11), offset: 1)]),
-            start: CGPoint(x: 240, y: 238), end: CGPoint(x: 240, y: 538)))
+            Gradient(stops: [.init(color: SquarePaint.color(0xAD7739), location: 0),
+                             .init(color: SquarePaint.color(0x7E5426), location: 0.45),
+                             .init(color: SquarePaint.color(0x472A11), location: 1)]),
+            startPoint: CGPoint(x: 240, y: 238), endPoint: CGPoint(x: 240, y: 538)))
         // 地平线上下 16px 的柔光带（稿内 hzh1，opacity .30）。
         layer.opacity = 0.30
         layer.fill(Path(CGRect(x: -60, y: 230, width: 600, height: 16)), with: .linearGradient(
-            Gradient(stops: [.init(color: .white.opacity(0), offset: 0),
-                             .init(color: .white, offset: 0.5),
-                             .init(color: .white.opacity(0), offset: 1)]),
-            start: CGPoint(x: 240, y: 230), end: CGPoint(x: 240, y: 246)))
+            Gradient(stops: [.init(color: .white.opacity(0), location: 0),
+                             .init(color: .white, location: 0.5),
+                             .init(color: .white.opacity(0), location: 1)]),
+            startPoint: CGPoint(x: 240, y: 230), endPoint: CGPoint(x: 240, y: 246)))
         layer.opacity = 1
         var horizon = Path()
         horizon.move(to: CGPoint(x: -60, y: 238))
@@ -1107,9 +1123,9 @@ private struct SquareAttitudeDial: View {
     private func drawFeather(_ context: inout GraphicsContext) {
         context.fill(Path(ellipseIn: CGRect(x: 240 - 196, y: 238 - 196, width: 392, height: 392)),
                      with: .radialGradient(
-                         Gradient(stops: [.init(color: .black.opacity(0), offset: 0),
-                                          .init(color: .black.opacity(0), offset: 0.86),
-                                          .init(color: .black.opacity(0.55), offset: 1)]),
+                         Gradient(stops: [.init(color: .black.opacity(0), location: 0),
+                                          .init(color: .black.opacity(0), location: 0.86),
+                                          .init(color: .black.opacity(0.55), location: 1)]),
                          center: CGPoint(x: 240, y: 238), startRadius: 0, endRadius: 196))
     }
 }
@@ -1160,13 +1176,14 @@ private struct SquareAltitudeReadout: View {
 
     var body: some View {
         // 稿内 -webkit-text-stroke:1.2px rgba(4,9,14,.46)，用细黑投影近似。
+        // Text 的 + 只接受 Text，投影必须加在拼接之后。
         (Text(face.hasFix ? "\(face.altitudeM)" : "--")
             .font(SquarePaint.numeral(40))
             .foregroundColor(.white.opacity(0.94))
-            .shadow(color: Color(red: 4 / 255, green: 9 / 255, blue: 14 / 255).opacity(0.46), radius: 0.8)
          + Text("M")
             .font(SquarePaint.numeral(15))
             .foregroundColor(Color(red: 200 / 255, green: 226 / 255, blue: 244 / 255).opacity(0.68)))
+            .shadow(color: Color(red: 4 / 255, green: 9 / 255, blue: 14 / 255).opacity(0.46), radius: 0.8)
             .position(x: 356, y: 196)
             .allowsHitTesting(false)
     }
@@ -1274,9 +1291,9 @@ struct SquareWaitingCanvas: View {
             SquareSunsetBackdrop(blur: 26)
             SquareWaitingScrim()
             Circle().fill(RadialGradient(
-                stops: [.init(color: SquarePaint.color(0x78C8FF, 0.16), offset: 0),
-                        .init(color: SquarePaint.color(0x78C8FF, 0.06), offset: 0.42),
-                        .init(color: SquarePaint.color(0x78C8FF, 0), offset: 0.70)],
+                stops: [.init(color: SquarePaint.color(0x78C8FF, 0.16), location: 0),
+                        .init(color: SquarePaint.color(0x78C8FF, 0.06), location: 0.42),
+                        .init(color: SquarePaint.color(0x78C8FF, 0), location: 0.70)],
                 center: .center, startRadius: 0, endRadius: 150))
                 .frame(width: 300, height: 300)
                 .position(x: 240, y: 240)
@@ -1358,20 +1375,20 @@ private struct SquareWaitingScrim: View {
         Canvas { context, size in
             SquarePaint.ellipseGradient(&context, center: CGPoint(x: size.width / 2, y: size.height / 2),
                                         rx: size.width * 0.72, ry: size.height * 0.72,
-                                        stops: [.init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.50), offset: 0),
-                                                .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.26), offset: 0.40),
-                                                .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0), offset: 0.70)])
+                                        stops: [.init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.50), location: 0),
+                                                .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.26), location: 0.40),
+                                                .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0), location: 0.70)])
             SquarePaint.ellipseGradient(&context, center: CGPoint(x: size.width / 2, y: size.height / 2),
                                         rx: size.width * 0.72, ry: size.height * 0.72,
-                                        stops: [.init(color: .black.opacity(0), offset: 0.30),
-                                                .init(color: Color(red: 3 / 255, green: 2 / 255, blue: 8 / 255).opacity(0.62), offset: 1)])
+                                        stops: [.init(color: .black.opacity(0), location: 0.30),
+                                                .init(color: Color(red: 3 / 255, green: 2 / 255, blue: 8 / 255).opacity(0.62), location: 1)])
             let ends = SquarePaint.linearEndpoints(180, size: size)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(stops: [
-                    .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.40), offset: 0),
-                    .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.06), offset: 0.30),
-                    .init(color: Color(red: 3 / 255, green: 5 / 255, blue: 12 / 255).opacity(0.86), offset: 1),
-                ]), start: ends.0, end: ends.1))
+                    .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.40), location: 0),
+                    .init(color: Color(red: 4 / 255, green: 8 / 255, blue: 18 / 255).opacity(0.06), location: 0.30),
+                    .init(color: Color(red: 3 / 255, green: 5 / 255, blue: 12 / 255).opacity(0.86), location: 1),
+                ]), startPoint: ends.0, endPoint: ends.1))
         }
         .allowsHitTesting(false)
     }
@@ -1467,20 +1484,20 @@ struct SquareSettingsCanvas: View {
             let ends = SquarePaint.linearEndpoints(168, size: size)
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(stops: [
-                    .init(color: SquarePaint.color(0x0D1319), offset: 0),
-                    .init(color: SquarePaint.color(0x0A0E12), offset: 0.55),
-                    .init(color: SquarePaint.color(0x06090C), offset: 1),
-                ]), start: ends.0, end: ends.1))
+                    .init(color: SquarePaint.color(0x0D1319), location: 0),
+                    .init(color: SquarePaint.color(0x0A0E12), location: 0.55),
+                    .init(color: SquarePaint.color(0x06090C), location: 1),
+                ]), startPoint: ends.0, endPoint: ends.1))
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.18, y: 0),
                                         rx: size.width * 1.2, ry: size.height * 0.8,
-                                        stops: [.init(color: SquarePaint.color(0x4A98D2, 0.14), offset: 0),
-                                                .init(color: SquarePaint.color(0x4A98D2, 0), offset: 0.55)])
+                                        stops: [.init(color: SquarePaint.color(0x4A98D2, 0.14), location: 0),
+                                                .init(color: SquarePaint.color(0x4A98D2, 0), location: 0.55)])
             SquarePaint.ellipseGradient(&context,
                                         center: CGPoint(x: size.width * 0.50, y: size.height * 1.12),
                                         rx: size.width * 1.1, ry: size.height * 0.7,
-                                        stops: [.init(color: SquarePaint.color(0x2074B6, 0.16), offset: 0),
-                                                .init(color: SquarePaint.color(0x2074B6, 0), offset: 0.60)])
+                                        stops: [.init(color: SquarePaint.color(0x2074B6, 0.16), location: 0),
+                                                .init(color: SquarePaint.color(0x2074B6, 0), location: 0.60)])
         }
         .allowsHitTesting(false)
     }
