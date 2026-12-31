@@ -265,7 +265,9 @@ struct MotoNavFaceCanvas: View {
     /// nav_core.cpp 的 kBehindRiderM = 55 让折线从骑手后方 55 m 起画（按 0.587 px/m
     /// 折到屏上就是偏低约 32 px），锚点才是骑手自己。没有路线时整枚隐藏，
     /// 不凭空多出一个箭头 —— 固件那边同样是路线点不足 2 个就把 nav_marker 置 HIDDEN
-    /// （moto_nav_ui.cpp:3818 起；:3850 有路线且没顶上来经典 HUD 时才把隐藏位摘掉）。
+    /// （固件 moto_nav_ui.cpp 的 update_route_geometry()：count < 2 就 add_flag HIDDEN，
+///  末尾 if(!classic_root) 才 remove_flag —— 经典 HUD 顶着的时候这枚仍然藏着。
+///  按函数名引用，不钉行号，免得固件那边插几行注释就对不上。）
     /// 尺寸照固件 layout 0 档：half px(10)、tip = half + 4、tail 5，外框各 +2。
     private var positionMarker: some View {
         guard ride.route.count >= 2 else { return AnyView(EmptyView()) }

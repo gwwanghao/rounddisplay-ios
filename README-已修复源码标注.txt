@@ -82,8 +82,12 @@ ESP-Mosaico 480×480 方屏改造 IPA 源码 —— 已修复可编译版标注
       build job 被 GitHub 取消且零步骤，没有出过包；所以六轮改动没有独立 IPA，与七轮一起
       并入本标签构建。本轮同样先排了一次队（attempt 1 才跑通）。
       出包之后分支头又走了一个纯注释提交 f38c6a186947：把注释里一个臆造出来的固件符号名换成真实位置
-      （moto_nav_ui.cpp:3818 那段 count < 2 → nav_marker 置 HIDDEN），删掉所有 // 行
+      （moto_nav_ui.cpp update_route_geometry() :3839 那段 count < 2 → nav_marker 置 HIDDEN），删掉所有 // 行
       后与构建用那份逐字节一致，不动二进制，所以 ios-build/carswitch-1230u 仍是这份源码的产物、无需重编。
+      再往后还有一个只动固件的提交 2bdb75700961：navigation_layout() case 0 内部按 theme 给墨彩
+      （nav_style 20）单开一条车道尺寸分支（lane_height 34 → 38、lane_gap 57 → 55，墨黑不变），
+      用来把设备端和手机端预览对齐。shared/nav_ui 不参与 iOS 编译，所以 1230u 的二进制依旧
+      是这份源码的产物，同样不必重编。
 - 构建脚本自检通过：二进制内不含「暗夜象牙」字符串。
 
 【为兼容 Xcode 14.2 仅修改了以下 3 个源文件（不改功能与视觉样式）】
@@ -673,7 +677,8 @@ f25 圆屏分支任何数值、协议字段（0x25 仍是四轮那版带 progres
 
 【12-31 凌晨 第七轮 UI 改动（carswitch-1230t → 1230u）】
 
-用户一次提了六项，其中两项是排查出来的缺陷。全部落在手机端，固件源码零改动。
+用户一次提了六项，其中两项是排查出来的缺陷，都落在手机端；六项做完出包之后，又按
+「差异对齐」的要求补了固件端一处墨彩车道尺寸分支（见第 3 条），除此之外固件源码没动。
 
 1. 墨彩导航页只剩一条进度条 —— MotoNavFaceCanvas.swift 删掉 countBar
    排查结论：第二轮给墨彩加过一条贴左边缘 6 px 的第二条直条 countBar（当时按「行程条在右、
@@ -684,8 +689,8 @@ f25 圆屏分支任何数值、协议字段（0x25 仍是四轮那版带 progres
 
 2. 墨彩导航页补上当前位置游标 —— MotoNavFaceCanvas.swift 新增 positionMarker
    排查结论：mapLayer 只画路线折线，从来没画过游标；设备端一直有 ——
-   moto_nav_ui.cpp:7752 创建 nav_marker（px(26)×px(29)、pivot 13/14.5、中心跟
-   kClassicRiderX/Y 233,308 走），:883 draw_vehicle_marker() 画深灰套白两层三角。本轮按同样语义补：深灰 #333333 三角套纯白三角（尺寸照固件
+   moto_nav_ui.cpp create_navigation_page() :7769 创建 nav_marker（px(26)×px(29)、pivot 13/14.5、中心跟
+   kClassicRiderX/Y 233,308 走），:899 draw_vehicle_marker() 画深灰套白两层三角。本轮按同样语义补：深灰 #333333 三角套纯白三角（尺寸照固件
    layout 0 档的 half 10 / tip +4 / tail 5，外框各 +2），三角固定朝上、不额外转角度
    —— 地图折线本身已经按 heading 旋过，「上」就是车头方向；route 不足 2 点时整层
    EmptyView。1230t 那版把落点取在了 ride.route[0]，见下面「落点修正」。
@@ -701,14 +706,18 @@ f25 圆屏分支任何数值、协议字段（0x25 仍是四轮那版带 progres
 3. 墨彩车道信息块加高加宽 —— MotoNavFaceCanvas.swift laneH 30 → 38、laneMaxW 260 → 300
    单格上限公式 min(46·laneH/32, laneMaxW/格数) 不用改就随 laneH 自动抬到 54.6，箭头字号
    laneH·0.62 一起变大，三格四格都跟着加宽加高。
-   设备端没跟改，原因写在固件包说明第九节第 3 条：本分支 navigation_layout() case 0 是
-   {372,146, 84,57,34, …}，按 NavLayoutSpec 的字段顺序 372/146 是 compass_x/compass_y
-   （指南针板位置，不是车道宽度），车道那三个数是 lane_base_y 84 / lane_gap 57 /
-   lane_height 34；nav_style 20（墨彩）& 3 = 0 与墨黑共用同一档，抬 lane_height 会连墨黑
-   一起变大，且 lane_base_y 是箭头下边缘、要同步挪。要么给 nav_style 20 单开一档，
-   要么整档改；本轮按「只改手机端」交付，所以手机端 38 比设备端 34 高 4 px 是已知差异。
-   设备端 draw_lane_panel 不画底板（只有 58×110 缩放出来的箭头字形，3 格跨度约 132 px），
-   所以手机端的 laneMaxW 300 没有设备端对应值可比。
+   设备端在 1230u 出包之后按「差异对齐」补了同一档（提交 2bdb75700961，只动固件、不改 IPA）：
+   navigation_layout() case 0 原本是直接 return {372,146, 84,57,34, …} —— 按 NavLayoutSpec
+   字段顺序 372/146 是 compass_x/compass_y（指南针板位置，不是车道宽度），车道那三个数是
+   lane_base_y 84 / lane_gap 57 / lane_height 34。nav_style 20（墨彩）& 3 = 0 落进 case 0、
+   >> 2 = 5 才是 theme，所以在 case 0 内部按 theme 再分一次，墨黑继续走原值：
+       if((nav_style_effective >> 2) == 5) { spec.lane_height = 38; spec.lane_gap = 55; }
+   lane_height 只进 draw_design_lane() 的 58×110 等比缩放、lane_gap 只进 draw_lane_panel()
+   的中心排布（>3 格时它自己覆盖成 30），底边 lane_base_y 84 两档共用，所以墨黑不受任何影响、
+   墨彩也只是箭头往上多长 4 px（顶边 50 → 46，那块是空的，车道画层本来就铺满 480×480）。
+   仍然对不齐的两处属结构差异：设备端 draw_lane_panel 不画底板（手机端多一层 72% 黑底圆角板，
+   所以 laneMaxW 300 没有设备端对应值）；竖向锚点也不同（手机端 laneY 是底板顶边，设备端
+   lane_base_y 是箭头底边）。细节写在固件包说明第九节第 3 条。
 
 4. 车模车身银色压暗偏灰 —— CarStage.swift 取色改 138/138/139（#8A8A8B）
    上一版是 #9C9B9E，本轮亮度 -18 并往中性灰偏（R≈G≈B，去掉之前那点蓝调）。
@@ -734,5 +743,7 @@ f25 圆屏分支任何数值、协议字段（0x25 仍是四轮那版带 progres
    所以这次同步不参与 iOS 编译，只是让仓库不再和包说两套话。
 
 本轮明确没动的东西：协议字段（0x25 仍是四轮那版带 progress_dir 尾巴的定长帧）、f25 圆屏
-分支任何数值、墨黑的 laneY（仍是六轮的 52）、USDZ 模型文件本身、启动图。所以七轮 IPA 与
-四轮、五轮、六轮任意一版固件都能配用，不存在「必须同时升级固件」的约束。
+分支任何数值、墨黑的 laneY 与车道尺寸（手机端仍是六轮的 52，设备端仍是 34 / 57）、导航页其它
+图元坐标、USDZ 模型文件本身、启动图。所以七轮 IPA 与四轮、五轮、六轮任意一版固件都能配用，
+不存在「必须同时升级固件」的约束；那一处固件端车道分支只改导航页箭头的绘制尺寸，不进 iOS
+编译、不动任何 BLE 字段，刷不刷都不影响收发。
