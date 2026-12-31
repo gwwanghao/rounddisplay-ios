@@ -460,6 +460,9 @@ NavLayoutSpec navigation_layout() {
     // 弧属于音乐页（music_arc）与罗盘，和导航无关。所以这一条固件端无需跟改。
     // 带贴屏缘边缘环的是 466 圆屏那一代（f25 的 nav_theme_motonav.cpp draw_edge_ring），
     // 那是原版设计，本轮同样不动。
+    // 12-31 七轮补充：从这一版起 case 0 内部按 theme 再分一次 —— 墨彩（nav_style 20，
+    // theme 5）的车道块尺寸改成 38 / 55 跟手机端对齐，墨黑（nav_style 0）仍是 34 / 57。
+    // 底边 84 两边共用，所以两个主题的车道块仍然一起上移、只是箭头更大一号。
     switch(nav_style_effective & 3) {
         case 1:
             return {372,150, 304,30,14, 64,180,120,44,
@@ -480,12 +483,25 @@ NavLayoutSpec navigation_layout() {
                     26,254,100,&lv_font_montserrat_18,LV_TEXT_ALIGN_CENTER,
                     0,0,256, 76,218,16,16,250};
         case 0:
-        default:
-            return {372,146, 84,57,34, 148,196,118,40,
+        default: {
+            NavLayoutSpec spec{372,146, 84,57,34, 148,196,118,40,
                     96,236,34,8,274,&lv_font_montserrat_28,
                     233,323,448,382,240, 246,161,208,0,
                     144,240,120,&lv_font_montserrat_20,LV_TEXT_ALIGN_RIGHT,
                     358,284,192, 290,190,18,18,242};
+            // 12-31 七轮补：墨彩（nav_style 20 = layout 0 + theme 5）车道块尺寸对齐手机端
+            // MotoNavFaceCanvas —— 那边 laneH 38、单格 min(46·38/32, 300/格数) ≈ 54.6。
+            // lane_height 只进 draw_design_lane 的 58×110 等比缩放、lane_gap 只进
+            // draw_lane_panel 的中心排布（>3 格时被它自己的 30 覆盖），改这两个数不牵动
+            // 别的图元。底边 lane_base_y 仍留 84 不动：箭头只是往上多长 4 px（顶边
+            // 50 → 46），而 nav_lane_panel 是铺满整块 480×480 的透明画层，不会裁掉。
+            // 墨黑（nav_style 0，theme 0）走原值 34 / 57，完全不受影响。
+            if((nav_style_effective >> 2) == 5) {
+                spec.lane_height = 38;
+                spec.lane_gap = 55;
+            }
+            return spec;
+        }
     }
 }
 
