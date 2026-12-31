@@ -30,7 +30,6 @@ final class DesignSnapshotTests: XCTestCase {
         XCTAssertTrue(app.buttons["navigation-settings"].exists)
         XCTAssertTrue(app.buttons["vehicle-linkage-settings"].exists)
         XCTAssertTrue(app.buttons["system-services-settings"].exists)
-        XCTAssertTrue(app.buttons["demo-navigation-button"].exists)
         settle(1)
         snapshot(app, "Glimpse-Public-Home")
     }
@@ -74,20 +73,17 @@ final class DesignSnapshotTests: XCTestCase {
     }
 
     func testRideLight() throws {
-        let app = launch(.light, fixture: "--moto-ui-fixture")
-        let demo = app.buttons["demo-navigation-button"]
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
-        demo.tap()
+        // 十四轮-4：一级菜单里那颗「演示导航」删了，骑行屏改由 DEBUG 启动参数起会话。
+        let app = launch(.light, fixture: "--moto-ui-fixture",
+                         extra: ["--moto-demo-on-launch"])
         XCTAssertTrue(app.buttons["结束导航"].waitForExistence(timeout: 10))
         settle(6)
         snapshot(app, "08-ride-light")
     }
 
     func testRideDark() throws {
-        let app = launch(.dark, fixture: "--moto-ui-fixture")
-        let demo = app.buttons["demo-navigation-button"]
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
-        demo.tap()
+        let app = launch(.dark, fixture: "--moto-ui-fixture",
+                         extra: ["--moto-demo-on-launch"])
         XCTAssertTrue(app.buttons["结束导航"].waitForExistence(timeout: 10))
         settle(9)
         snapshot(app, "09-ride-dark")

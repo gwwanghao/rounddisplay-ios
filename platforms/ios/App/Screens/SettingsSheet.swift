@@ -2,9 +2,9 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// 首页设置区。整合后这里只留 6 行：5 个一级菜单 + 演示导航按钮。
-/// 原来摊在外面的 12 个入口按分类下沉到各自的二级页，行样式、分组内
-/// 文案与 accessibilityIdentifier 一律沿用改造前的值。
+/// 首页设置区。整合后这里只留 5 行一级菜单（十四轮-4 起「演示导航」那颗按钮删了，
+/// 见 HomeSettingsCards 里的注释）。原来摊在外面的 12 个入口按分类下沉到各自的
+/// 二级页，行样式、分组内文案与 accessibilityIdentifier 一律沿用改造前的值。
 struct HomeSettingsCards: View {
     @ObservedObject var model: AppModel
     let present: (MotoSheet) -> Void
@@ -43,11 +43,10 @@ struct HomeSettingsCards: View {
                 settingsEntryRow("固件模拟", systemImage: "square.grid.3x1.below.line.grid.1x2")
             }
             .accessibilityIdentifier("display-simulator")
-            settingsEntryButton("演示导航", systemImage: "play.circle") {
-                model.startDemoNavigation()
-            }
-            .disabled(model.isNavigationActive)
-            .accessibilityIdentifier("demo-navigation-button")
+            // 12-31（十四轮-4）：删掉这颗「演示导航」按钮。它一点就把
+            // `isNavigationActive` 置真，ContentView 那条派生路径立刻把栈顶换成骑行页，
+            // 正在看的「固件模拟」当场被打断；而固件模拟页的导航那一屏本来就演的是
+            // 演示导航的版面。要真起一次演示导航，从首页小组件那颗「演示」进去。
         }
     }
 
@@ -325,13 +324,6 @@ private func settingsEntryRow(_ title: String, systemImage: String, value: Strin
     .padding(16)
     .motoCard()
     .contentShape(RoundedRectangle(cornerRadius: Moto.cardRadius, style: .continuous))
-}
-
-private func settingsEntryButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-        settingsEntryRow(title, systemImage: systemImage)
-    }
-    .buttonStyle(MotoPressableStyle())
 }
 
 private func settingsEntryButtonWithAccessory<Accessory: View>(

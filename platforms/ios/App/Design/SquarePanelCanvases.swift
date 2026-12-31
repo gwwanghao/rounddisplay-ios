@@ -1437,6 +1437,9 @@ struct SquareSettingsFace: Equatable {
     var vehicleConnected = false
     var rebootText = "点击重启"
     var popup: SquareSettingsPopup?
+    /// 列表已经滚掉的那一段高度（px），0 = 停在顶部。画布按这个值裁着画，
+    /// 谁在动它由调用方决定：固件侧是 LVGL 自己滚，手机端「固件模拟」由脚本滚。
+    var listScroll: CGFloat = 0
 
     var vehicleText: String { vehicleConnected ? "已连接" : "未连接" }
     var linkText: String { phoneLinked ? "手机已连" : "手机未连" }
@@ -1455,8 +1458,8 @@ struct SquareSettingsCanvas: View {
     // 数值出处：settings.html 的 .screen/.topbar/.list/.glabel/.card/.row/.popup
     // 与固件同名常量（列表 left/right 16 → 448 宽、列表顶 58、标签块 18 =
     // 10px 字 + 6px 下内边距、组间距 10、行高 56、卡片 r18、弹层 360×156、
-    // 大横条 312×44）。九行总高 9×56+3×18+2×10 = 578 > 可视 408，所以列表
-    // 纵向滚动，和固件那侧的 LVGL 滚动同一处理。
+    // 大横条 312×44）。九行总高 598 > 可视 408，所以列表纵向滚动，和固件那侧的
+    // LVGL 滚动同一处理。
     static let listWidth: CGFloat = 448
     static let listTop: CGFloat = 58
     static let labelBlock: CGFloat = 18
@@ -1464,45 +1467,59 @@ struct SquareSettingsCanvas: View {
     static let groupGap: CGFloat = 10
     /// 可视区高度：480 − 列表顶 58 − 稿面 .list 下边距 14。
     static let listViewport: CGFloat = SquarePaint.side - 58 - 14
+    /// 列表真实高度：9 行 ×56 + 三张卡上下描边 1px ×2 ×3 + 三个组标签 ×18
+    /// + 两个组间距 ×10 + 底部留白 14 = 598。
+    static let listContentHeight: CGFloat = 9 * rowHeight + 6 + 3 * labelBlock + 2 * groupGap + 14
+    /// 滚到底时 `listScroll` 该到的值 = 598 − 408 = 190。
+    static var scrollLimit: CGFloat { listContentHeight - listViewport }
 
     var body: some View {
         ZStack {
             backdrop
             topBar
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: Self.groupGap) {
-                    group(label: "显示与提示") {
-                        amountRow(.sun, name: "亮度显示", amount: "\(face.brightness)%")
-                        amountRow(.clock, name: "消息弹窗停留",
-                                  amount: "\(face.noticeSeconds) 秒", separator: true)
-                        valueRow(.theme, name: "主题选择", value: face.themeText, separator: true)
-                        valueRow(.image, name: "开机画面", value: face.bootLogoText, separator: true)
-                    }
-                    group(label: "导航与地图") {
-                        switchRow(.nav, name: "高德导航投屏", on: face.amapMirrorOn)
-                        switchRow(.buildings, name: "导航建筑显影", on: face.buildingsOn,
-                                  separator: true)
-                        switchRow(.map, name: "极简地图", on: face.mapMinimalOn, separator: true)
-                    }
-                    group(label: "系统") {
-                        valueRow(.car, name: "车辆信息", value: face.vehicleText,
-                                 valueColor: face.vehicleConnected
-                                     ? SquarePaint.color(0x5AD07E, 0.75) : nil,
-                                 separator: false)
-                        valueRow(.power, name: "重启", value: face.rebootText, separator: true)
-                    }
-                }
-                .padding(.bottom, 14)
-                .frame(width: Self.listWidth, alignment: .leading)
-            }
-            .frame(width: Self.listWidth, height: Self.listViewport, alignment: .top)
-            .position(x: 240, y: Self.listTop + Self.listViewport / 2)
+            list
+                .frame(width: Self.listWidth, height: Self.listViewport, alignment: .top)
+                .clipped()
+                .position(x: 240, y: Self.listTop + Self.listViewport / 2)
             if let popup = face.popup {
                 popupLayer(popup)
             }
         }
         .frame(width: SquarePaint.side, height: SquarePaint.side)
         .clipShape(RoundedRectangle(cornerRadius: SquarePaint.corner, style: .continuous))
+    }
+
+    /// 十四轮-3：这一段原来是 `ScrollView`。固件模拟页的屏内画面是整屏喂给
+    /// `ImageRenderer` 做一次离屏快照的（`SquarePanelNative` 注释里那套），ScrollView
+    /// 在这种单趟渲染里没有第二趟布局，内容根本画不出来——用户看到的「设置页面看不到
+    /// 设置项」就是这条。九项本来也只靠"滚"多看两三项，改成裁剪 + 位移之后滚动量由
+    /// `listScroll` 给，实时预览（`SquarePanelView`）和快照走的是同一条路径。
+    private var list: some View {
+        VStack(alignment: .leading, spacing: Self.groupGap) {
+            group(label: "显示与提示") {
+                amountRow(.sun, name: "亮度显示", amount: "\(face.brightness)%")
+                amountRow(.clock, name: "消息弹窗停留",
+                          amount: "\(face.noticeSeconds) 秒", separator: true)
+                valueRow(.theme, name: "主题选择", value: face.themeText, separator: true)
+                valueRow(.image, name: "开机画面", value: face.bootLogoText, separator: true)
+            }
+            group(label: "导航与地图") {
+                switchRow(.nav, name: "高德导航投屏", on: face.amapMirrorOn)
+                switchRow(.buildings, name: "导航建筑显影", on: face.buildingsOn,
+                          separator: true)
+                switchRow(.map, name: "极简地图", on: face.mapMinimalOn, separator: true)
+            }
+            group(label: "系统") {
+                valueRow(.car, name: "车辆信息", value: face.vehicleText,
+                         valueColor: face.vehicleConnected
+                             ? SquarePaint.color(0x5AD07E, 0.75) : nil,
+                         separator: false)
+                valueRow(.power, name: "重启", value: face.rebootText, separator: true)
+            }
+        }
+        .padding(.bottom, 14)
+        .frame(width: Self.listWidth, alignment: .leading)
+        .offset(y: -min(max(0, face.listScroll), Self.scrollLimit))
     }
 
     /// 稿内 .screen 的底：168° 三段竖向渐变 + 左上/底部两层径向光晕。

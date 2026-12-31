@@ -88,7 +88,10 @@ private struct ShellSceneView: UIViewRepresentable {
         view.isOpaque = false
         view.antialiasingMode = frontOnly ? .none : .multisampling4X
         // SceneKit draws on changes. A drag raises the frame-rate ceiling.
-        view.preferredFramesPerSecond = frontOnly ? 20 : 30
+        // 十四轮-2：正视图这一档原来压在 20，为的是给屏内快照省帧；固件模拟页现在按
+        // 60Hz 出快照，任何低于它的上限都会把帧并掉，看起来又变成跳。整机渲染只在标脏
+        // 的那一帧发生（isPlaying / rendersContinuously 都是 false），抬到 60 不空转。
+        view.preferredFramesPerSecond = 60
         view.scene = context.coordinator.scene
         view.pointOfView = context.coordinator.cameraNode
         view.isPlaying = false

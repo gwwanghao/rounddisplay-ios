@@ -279,11 +279,10 @@ final class SquareMiniUITests: XCTestCase {
 
     func testBuiltInNavigationDemoStarts() throws {
         let app = XCUIApplication()
+        // 十四轮-4：一级菜单里的「演示导航」入口已删（和固件模拟页导航屏重叠），
+        // 演示会话改由 DEBUG 启动参数直接起。
+        app.launchArguments = ["--moto-demo-on-launch"]
         app.launch()
-
-        let demo = app.buttons["demo-navigation-button"]
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
-        demo.tap()
 
         // Demo may briefly show acquiring/planning before navigating.
         let end = app.buttons["结束导航"]
@@ -294,11 +293,8 @@ final class SquareMiniUITests: XCTestCase {
 
     func testEndingDemoNavigationReturnsToHome() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["--moto-demo-on-launch"]
         app.launch()
-
-        let demo = app.buttons["demo-navigation-button"]
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
-        demo.tap()
 
         let end = app.buttons["结束导航"]
         XCTAssertTrue(end.waitForExistence(timeout: 15))
@@ -307,7 +303,6 @@ final class SquareMiniUITests: XCTestCase {
         // Ending navigation must clear the stuck route-preview state and
         // bring the rider back to the destination-search home screen.
         XCTAssertTrue(app.textFields["destination-search-field"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["demo-navigation-button"].waitForExistence(timeout: 3))
         XCTAssertFalse(end.exists)
         XCTAssertFalse(app.staticTexts["演示中"].exists)
     }
